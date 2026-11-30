@@ -5,7 +5,9 @@ all-features = true
 yanked = "deny"
 unmaintained = "all"
 # RUSTSEC ids and yanked crates that cannot be upgraded yet. Not a lint-level downgrade.
-ignore = []
+ignore = [
+    { id = "RUSTSEC-2026-0542", reason = "humantime, through humantime-serde, is unmaintained with no safe upgrade; the advisory names no fixed release" },
+]
 
 [licenses]
 allow = [
