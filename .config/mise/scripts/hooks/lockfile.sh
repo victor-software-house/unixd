@@ -1,6 +1,4 @@
 #!/bin/sh
-#MISE description="Fail when a mise lockfile no longer matches its config"
-#MISE raw=true
 # pre-push runs this with git's pre-push lines on stdin, one
 # `<local ref> <local sha> <remote ref> <remote sha>` per ref.
 # raw connects that stdin to the task.
@@ -95,10 +93,10 @@ mkdir "$scratch/config" "$scratch/seen" || {
 }
 
 # inputs runs git with the given arguments on the files a lock depends on.
-# Those are the mise configs and locks, .miserc.toml, and mise-tasks/, whose
-# task tools the locks record.
+# Those are the mise configs and locks, .miserc.toml, .config/mise, and
+# mise-tasks/, whose task tools the locks record.
 inputs() {
-  git "$@" -- mise.toml 'mise.*.toml' mise.lock 'mise.*.lock' .miserc.toml mise-tasks
+  git "$@" -- mise.toml 'mise.*.toml' mise.lock 'mise.*.lock' .miserc.toml .config/mise mise-tasks
 }
 
 # check takes a directory and locks each committed profile of the tree there.
@@ -139,7 +137,7 @@ check() (
       exit 1
     }
   # The locks of the profiles locked below; no other lockfile can fail the push.
-  locked=mise.lock
+  locked="mise.lock .config/mise/mise.lock"
   for config in $configs; do
     profile=${config#mise.}
     profile=${profile%.toml}

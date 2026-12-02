@@ -1,5 +1,5 @@
 # Changes here will be overwritten by Copier; edit with `copier update --data`.
-_commit: v0.0.154
+_commit: v0.0.166
 _src_path: https://github.com/victor-software-house/templates.git
 build_os: linux
 cargo_min_publish_age: 3 days
@@ -21,6 +21,7 @@ linux_image: ubuntu-26.04
 max_width: 100
 merge_queue: true
 merge_queue_cancel_lower: true
+mise_experimental: true
 nightly_fmt: true
 pieces:
 - hooks
@@ -47,10 +48,19 @@ project: rust-crate
 published: true
 repository_id: 0
 repository_visibility: public
+rust_asset_modules:
+- '**/src/assets.rs'
+rust_embedded_text_max_lines: 20
+rust_inline_snapshot_max_lines: 10
 rust_nightly: nightly-2026-11-01
+rust_placeholder_names: false
 rust_version: 1.100.0
 test_profiles: []
 tokio: true
+verify_tasks:
+- verify:lint
+- verify:test
+- verify:doc
 verify_timeout: 8
 workflow_policy:
 - drafts
@@ -59,4 +69,5 @@ workflow_policy:
 - permissions
 - pins
 - mise_env
+- scripts
 workflow_policy_namespaces: []

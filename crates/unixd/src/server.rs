@@ -1,5 +1,4 @@
 use std::fmt::Display;
-use std::future::Future;
 
 use futures_util::StreamExt as _;
 use serde::Serialize;
@@ -153,8 +152,8 @@ mod tests {
     struct Never;
 
     impl Display for Never {
-        fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-            formatter.write_str("never")
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("never")
         }
     }
 

@@ -40,9 +40,8 @@ impl Key {
 }
 
 impl fmt::Debug for Key {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("Key")
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Key")
             .field("namespace", &self.namespace)
             .field("digest", &self.digest)
             .finish()

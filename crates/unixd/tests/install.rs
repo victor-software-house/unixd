@@ -94,7 +94,10 @@ fn a_socket_path_over_the_limit_is_refused_before_any_write() {
         let service = Service::new("x".repeat(120), V1);
         let result = install(&service, &PathBuf::from("/bin/false"), &[]);
         assert!(
-            matches!(result, Err(InstallError::SocketPathTooLong { .. })),
+            matches!(
+                result,
+                Err(InstallError::SocketPathTooLong { path: _, limit: _ })
+            ),
             "{result:?}"
         );
         return;

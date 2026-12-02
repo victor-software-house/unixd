@@ -23,7 +23,9 @@ pub struct Request<B> {
 }
 
 /// One response frame.
+// Public wire format kept stable until next minor.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+// ast-grep-ignore: serde-buffered-input
 pub struct Response<R> {
     /// The server's protocol version.
     pub v: Version,

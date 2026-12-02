@@ -4,9 +4,6 @@ on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
   merge_group:
-  # Refresh the default branch's build cache without repeating every push.
-  schedule:
-    - cron: "37 8 * * *"
   workflow_dispatch:
 
 # The shared Verify job reads this run and the runs that replaced it.
@@ -33,25 +30,8 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  refresh:
-    if: github.event_name == 'schedule'
-    # One API call on the runner chosen when this repository was rendered.
-    runs-on: ubuntu-26.04
-    timeout-minutes: 2
-    permissions:
-      actions: write
-    steps:
-      - name: Dispatch CI on the default branch
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REPOSITORY: ${{ github.repository }}
-          WORKFLOW: ${{ github.workflow_ref }}
-        run: |
-          workflow=${WORKFLOW%@*}
-          gh workflow run "${workflow##*/}" --repo "$REPOSITORY" --ref main
-
   verify:
-    if: ${{ !github.event.pull_request.draft && github.event_name != 'schedule' }}
+    if: ${{ !github.event.pull_request.draft }}
     # The shared jobs that install tools download through the release mirror.
     # They exchange the job's OIDC token for a session token, with the
     # organization's mirror key. The caller therefore grants id-token: write.
@@ -60,12 +40,13 @@ jobs:
       contents: read
       id-token: write
       pull-requests: read
-    uses: victor-software-house/actions/.github/workflows/rust-ci.yml@1c7fb4ca1e0acfffa1af42cf289e7ccb74588bff # main, 2026-11-26
+    uses: victor-software-house/actions/.github/workflows/rust-ci.yml@b6bf638dfc9277019761367fc9387a85d899c9da # main, 2026-12-01
     with:
-      mise-version: 2026.11.15
+      mise-version: 2026.11.16
       advisories: true
       semver: true
       timeout-minutes: 8
+      verify-tasks: '["verify:lint", "verify:test", "verify:doc"]'
       build-runner: '["ubuntu-26.04"]'
       read-only-runner: '["ubuntu-26.04"]'
       light-runner: ubuntu-26.04

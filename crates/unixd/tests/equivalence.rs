@@ -79,13 +79,13 @@ impl Handler for Daemon {
     type Response = String;
     type Error = Never;
 
-    async fn handle(&self, query: String) -> Result<String, Never> {
+    async fn handle(&self, request: String) -> Result<String, Never> {
         let cache = Arc::clone(&self.cache);
-        let key = query.clone();
+        let key = request.clone();
         let reply = self
             .flights
             .run(key, move || async move {
-                Ok(spawn_blocking(move || answer(&cache, &query))
+                Ok(spawn_blocking(move || answer(&cache, &request))
                     .await
                     .unwrap())
             })

@@ -24,8 +24,8 @@ const V1: Version = Version { major: 1, minor: 0 };
 struct Missing;
 
 impl fmt::Display for Missing {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("no such thing")
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("no such thing")
     }
 }
 
@@ -216,5 +216,5 @@ fn limits_read_from_a_config_with_defaults_for_the_rest() {
     let limits: Limits = serde_json::from_str(r#"{"read_timeout": "2s"}"#).unwrap();
     assert_eq!(limits.read_timeout, Duration::from_secs(2));
     assert_eq!(limits.max_frame_bytes, Limits::default().max_frame_bytes);
-    assert!(serde_json::from_str::<Limits>(r#"{"read_timeuot": "2s"}"#).is_err());
+    serde_json::from_str::<Limits>(r#"{"read_timeuot": "2s"}"#).unwrap_err();
 }

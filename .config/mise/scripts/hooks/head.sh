@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-#MISE description="Fail a push of commits the checkout does not hold, which the file checks read"
-#MISE raw=true
 # The pre-push file checks lint lefthook's {push_files} as they are in the
 # working tree. They check what the push sends only when the checkout is the
 # pushed commit.

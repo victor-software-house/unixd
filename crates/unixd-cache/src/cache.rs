@@ -228,9 +228,8 @@ pub struct Cache {
 }
 
 impl fmt::Debug for Cache {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("Cache")
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Cache")
             .field("schema", &self.inner.schema)
             .field("limits", &self.inner.limits)
             .finish_non_exhaustive()
@@ -313,7 +312,7 @@ impl Cache {
     /// [`Error::UnsafeRoot`] or [`Error::Io`] when the entry cannot be read
     /// safely.
     pub fn lookup<T: DeserializeOwned>(&self, key: &Key) -> Result<Lookup<T>, Error> {
-        read(&self.inner, key, false)
+        read(&self.inner, key, LockHeld::No)
     }
 
     /// Takes the lock for `key`, blocking until no other process or thread
@@ -411,9 +410,8 @@ pub struct KeyLock {
 }
 
 impl fmt::Debug for KeyLock {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("KeyLock")
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("KeyLock")
             .field("key", &self.key)
             .finish_non_exhaustive()
     }
@@ -430,7 +428,7 @@ impl KeyLock {
     ///
     /// As [`Cache::lookup`].
     pub fn lookup<T: DeserializeOwned>(&self) -> Result<Lookup<T>, Error> {
-        read(&self.inner, &self.key, true)
+        read(&self.inner, &self.key, LockHeld::Yes)
     }
 
     /// Stores `value` atomically under `policy`, then releases the lock.
@@ -529,28 +527,34 @@ struct Value<T> {
     value: T,
 }
 
-fn read<T: DeserializeOwned>(inner: &Inner, key: &Key, locked: bool) -> Result<Lookup<T>, Error> {
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum LockHeld {
+    Yes,
+    No,
+}
+
+fn read<T: DeserializeOwned>(inner: &Inner, key: &Key, lock: LockHeld) -> Result<Lookup<T>, Error> {
     private::ensure_dir(&inner.root.join(ENTRIES))?;
     let path = entry_path(inner, key.digest());
     let Some((bytes, metadata)) = private::read(&path, inner.limits.max_entry_bytes)? else {
-        return Ok(discard(&path, locked));
+        return Ok(discard(&path, lock));
     };
     let Ok(header) = serde_json::from_slice::<Header>(&bytes) else {
-        return Ok(discard(&path, locked));
+        return Ok(discard(&path, lock));
     };
     if header.schema > inner.schema {
         return Ok(Lookup::Miss);
     }
     if !header.consistent() || header.digest != key.digest() || header.namespace != key.namespace()
     {
-        return Ok(discard(&path, locked));
+        return Ok(discard(&path, lock));
     }
     let now = inner.clock.now_ms();
     if now > header.stale_until_ms {
-        return Ok(discard(&path, locked));
+        return Ok(discard(&path, lock));
     }
     let Ok(Value { value }) = serde_json::from_slice::<Value<T>>(&bytes) else {
-        return Ok(discard(&path, locked));
+        return Ok(discard(&path, lock));
     };
     if now.saturating_sub(modified_ms(&metadata)) > millis(inner.limits.touch_after) {
         let _ = private::touch(&path, at(now));
@@ -572,8 +576,8 @@ fn read<T: DeserializeOwned>(inner: &Inner, key: &Key, locked: bool) -> Result<L
 
 /// Removes the entry only under the key lock: unlocked, a writer may be
 /// replacing it.
-fn discard<T>(path: &Path, locked: bool) -> Lookup<T> {
-    if locked {
+fn discard<T>(path: &Path, lock: LockHeld) -> Lookup<T> {
+    if lock == LockHeld::Yes {
         let _ = private::remove(path);
     }
     Lookup::Miss
