@@ -88,20 +88,20 @@ url = "https://github.com/victor-software-house/qctl/releases/download/v0.6.0/qc
 url_api = "https://api.github.com/repos/victor-software-house/qctl/releases/assets/671129358"
 
 [[tools."github:victor-software-house/verctl"]]
-version = "0.8.6-rc.17"
+version = "0.9.0"
 backend = "github:victor-software-house/verctl"
-specifiers = ["0.8.6-rc.17"]
+specifiers = ["0.9.0"]
 
 [tools."github:victor-software-house/verctl"."platforms.linux-x64"]
-checksum = "sha256:31dd3405beb9af0c06966b3f98d6ea4e5d8d8e7997e049125bb0e5c046b67a6b"
-url = "https://github.com/victor-software-house/verctl/releases/download/v0.8.6-rc.17/verctl_0.8.6-rc.17_linux_x64.tar.gz"
-url_api = "https://api.github.com/repos/victor-software-house/verctl/releases/assets/817870456"
+checksum = "sha256:5bb8e14b9bd3ed118dd8d062eff3eb5a0c6e014d100e9b082ccc3e7d60d157ff"
+url = "https://github.com/victor-software-house/verctl/releases/download/v0.9.0/verctl_0.9.0_linux_x64.tar.gz"
+url_api = "https://api.github.com/repos/victor-software-house/verctl/releases/assets/820303957"
 provenance = "github-attestations"
 
 [tools."github:victor-software-house/verctl"."platforms.macos-arm64"]
-checksum = "sha256:825f86282336aae21a99450ba532fdb5ea42b06f11d290d572c420d68dd1cac4"
-url = "https://github.com/victor-software-house/verctl/releases/download/v0.8.6-rc.17/verctl_0.8.6-rc.17_macos_arm64.tar.gz"
-url_api = "https://api.github.com/repos/victor-software-house/verctl/releases/assets/817870111"
+checksum = "sha256:d96178e83e24b409c516fc536aec809a32bc3d68aba866568a0cc3282ce9d02b"
+url = "https://github.com/victor-software-house/verctl/releases/download/v0.9.0/verctl_0.9.0_macos_arm64.tar.gz"
+url_api = "https://api.github.com/repos/victor-software-house/verctl/releases/assets/820303762"
 provenance = "github-attestations"
 
 [[tools.jactionlint]]
@@ -185,20 +185,22 @@ url = "https://github.com/rvben/rumdl/releases/download/v0.3.10/rumdl-v0.3.10-aa
 url_api = "https://api.github.com/repos/rvben/rumdl/releases/assets/809471385"
 provenance = "github-attestations"
 
-[[tools.taplo]]
-version = "0.10.0"
-backend = "aqua:tamasfe/taplo"
-specifiers = ["0.10.0"]
+[[tools.tombi]]
+version = "1.11.3"
+backend = "aqua:tombi-toml/tombi"
+specifiers = ["1.11.3"]
 
-[tools.taplo."platforms.linux-x64"]
-checksum = "sha256:8fe196b894ccf9072f98d4e1013a180306e17d244830b03986ee5e8eabeb6156"
-url = "https://github.com/tamasfe/taplo/releases/download/0.10.0/taplo-linux-x86_64.gz"
-url_api = "https://api.github.com/repos/tamasfe/taplo/releases/assets/257322600"
+[tools.tombi."platforms.linux-x64"]
+checksum = "sha256:36672279d05f093455f01fa5a2799a8cc2162a9195cbbb23f0f8d1107d0de497"
+url = "https://github.com/tombi-toml/tombi/releases/download/v1.11.3/tombi-cli-1.11.3-x86_64-unknown-linux-musl.tar.gz"
+url_api = "https://api.github.com/repos/tombi-toml/tombi/releases/assets/755626452"
+provenance = "github-attestations"
 
-[tools.taplo."platforms.macos-arm64"]
-checksum = "sha256:713734314c3e71894b9e77513c5349835eefbd52908445a0d73b0c7dc469347d"
-url = "https://github.com/tamasfe/taplo/releases/download/0.10.0/taplo-darwin-aarch64.gz"
-url_api = "https://api.github.com/repos/tamasfe/taplo/releases/assets/257323110"
+[tools.tombi."platforms.macos-arm64"]
+checksum = "sha256:4e7daae9197910fe3717d241e5ca85cafd0f7f0ead988056fdd0b2cf2a447600"
+url = "https://github.com/tombi-toml/tombi/releases/download/v1.11.3/tombi-cli-1.11.3-aarch64-apple-darwin.tar.gz"
+url_api = "https://api.github.com/repos/tombi-toml/tombi/releases/assets/755626399"
+provenance = "github-attestations"
 
 [[tools.typos]]
 version = "1.52.2"

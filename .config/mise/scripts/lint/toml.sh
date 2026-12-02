@@ -1,18 +1,5 @@
 #!/usr/bin/env bash
-# taplo walks every directory below the root and follows links.
-# A tracked link to the repository root makes it walk the repository again
-# inside the link, until the path is too long.
-# A benchmark package's path dependency is one such link.
-#
-# The script passes taplo the tracked TOML files that are regular files.
-# .taplo.toml's exclude still applies to them.
-# A git failure stops the script, because the list goes through a file.
-# With files as arguments, it reads those instead of the tracked ones,
-# and the exclude applies to them too.
-#
-# taplo reads each argument as a glob, so x[ab].toml would match xa.toml and
-# miss itself. The script wraps each glob character in brackets, which matches
-# it literally.
+# Lint tracked or named TOML files with tombi.
 set -euo pipefail
 tracked=$(mktemp)
 trap 'rm -f "$tracked"' EXIT
@@ -23,7 +10,7 @@ else
 fi
 files=()
 while IFS= read -r -d '' file; do
-  [ -f "$file" ] || continue
+  if [ ! -f "$file" ] || [ -L "$file" ]; then continue; fi
   literal=""
   for ((i = 0; i < ${#file}; i++)); do
     char=${file:i:1}
@@ -35,5 +22,5 @@ while IFS= read -r -d '' file; do
   files+=("$literal")
 done <"$tracked"
 if [ "${#files[@]}" -gt 0 ]; then
-  taplo fmt --check "${files[@]}"
+  tombi lint --offline "${files[@]}"
 fi

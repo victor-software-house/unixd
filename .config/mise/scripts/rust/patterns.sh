@@ -1,11 +1,9 @@
 #!/usr/bin/env bash
-# Runs every Rust ast-grep practice rule rendered under .ast-grep/rules/.
+# Runs every Rust ast-grep practice rule configured in sgconfig.yml.
 set -euo pipefail
 
-status=0
-for rule in .ast-grep/rules/rust-*.yml; do
-  if [ -f "$rule" ]; then
-    ast-grep scan --rule "$rule" "$@" || status=$?
-  fi
-done
-exit "$status"
+if [ ! -f sgconfig.yml ] || ! compgen -G '.ast-grep/rules/rust-*.yml' >/dev/null; then
+  exit 0
+fi
+
+exec ast-grep scan --globs '*.rs' --error=unused-suppression --error=no-suppress-all "$@"

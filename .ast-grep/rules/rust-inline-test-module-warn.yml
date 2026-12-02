@@ -1,7 +1,8 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/ast-grep/ast-grep/main/schemas/rust_rule.json
 id: inline-test-module-warn
 language: rust
 severity: warning
-message: Inline #[cfg(test)] module exceeds 40 lines
+message: "Inline #[cfg(test)] module exceeds 40 lines"
 note: >-
   Move growing unit tests into a sibling file (for example foo/tests.rs) and
   declare #[cfg(test)] mod tests; here. Modules over 100 lines fail lint.

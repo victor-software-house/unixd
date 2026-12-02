@@ -1,8 +1,14 @@
-[tasks."format:toml"]
-description = "TOML formatting check"
+[tasks."lint:toml"]
+description = "TOML lint (tombi)"
 tags = ["check"]
-tools = { taplo = "0.10.0" }
+tools = { tombi = "1.11.3" }
 file = ".config/mise/scripts/lint/toml.sh"
+
+[tasks."format:toml"]
+description = "TOML format check (tombi)"
+tags = ["check"]
+tools = { tombi = "1.11.3" }
+file = ".config/mise/scripts/lint/toml-fmt.sh"
 
 [tasks."lint:md"]
 description = "Markdown lint"

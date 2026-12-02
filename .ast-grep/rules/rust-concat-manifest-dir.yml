@@ -1,3 +1,4 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/ast-grep/ast-grep/main/schemas/rust_rule.json
 id: concat-manifest-dir
 language: rust
 severity: error
@@ -9,6 +10,7 @@ ignores:
   - "**/tests.rs"
   - "**/tests/**"
   - "**/benches/**"
+  - "**/examples/**"
 rule:
   all:
     - kind: macro_invocation
@@ -29,18 +31,18 @@ rule:
               - kind: inner_attribute_item
               - regex: |
                   (?x)^\#!\[cfg\((?:(?:[^]"]|"[^"]*")*[(,\s])?
-                  test(?:[,\s)](?:[^]"]|"[^"]*")*)?\)\]$
+                  (?:test|doctest)(?:[,\s)](?:[^]"]|"[^"]*")*)?\)\]$
               - not:
-                  regex: '\bnot\s*\((?:(?:[^)"]|"[^"]*")*[(,\s])?test[),\s]'
+                  regex: '\bnot\s*\((?:(?:[^)"]|"[^"]*")*[(,\s])?(?:test|doctest)[),\s]'
     - not:
         follows:
           all:
             - kind: attribute_item
             - regex: |
                 (?x)^\#\[cfg\((?:(?:[^]"]|"[^"]*")*[(,\s])?
-                test(?:[,\s)](?:[^]"]|"[^"]*")*)?\)\]$
+                (?:test|doctest)(?:[,\s)](?:[^]"]|"[^"]*")*)?\)\]$
             - not:
-                regex: '\bnot\s*\((?:(?:[^)"]|"[^"]*")*[(,\s])?test[),\s]'
+                regex: '\bnot\s*\((?:(?:[^)"]|"[^"]*")*[(,\s])?(?:test|doctest)[),\s]'
           stopBy:
             not:
               any:
@@ -55,9 +57,27 @@ rule:
               - kind: attribute_item
               - regex: |
                   (?x)^\#\[cfg\((?:(?:[^]"]|"[^"]*")*[(,\s])?
-                  test(?:[,\s)](?:[^]"]|"[^"]*")*)?\)\]$
+                  (?:test|doctest)(?:[,\s)](?:[^]"]|"[^"]*")*)?\)\]$
               - not:
-                  regex: '\bnot\s*\((?:(?:[^)"]|"[^"]*")*[(,\s])?test[),\s]'
+                  regex: '\bnot\s*\((?:(?:[^)"]|"[^"]*")*[(,\s])?(?:test|doctest)[),\s]'
+            stopBy:
+              not:
+                any:
+                  - kind: attribute_item
+                  - kind: line_comment
+                  - kind: block_comment
+    - not:
+        inside:
+          stopBy: end
+          kind: attribute_item
+          precedes:
+            all:
+              - kind: attribute_item
+              - regex: |
+                  (?x)^\#\[cfg\((?:(?:[^]"]|"[^"]*")*[(,\s])?
+                  (?:test|doctest)(?:[,\s)](?:[^]"]|"[^"]*")*)?\)\]$
+              - not:
+                  regex: '\bnot\s*\((?:(?:[^)"]|"[^"]*")*[(,\s])?(?:test|doctest)[),\s]'
             stopBy:
               not:
                 any:
