@@ -1,0 +1,66 @@
+id: concat-manifest-dir
+language: rust
+severity: error
+message: CARGO_MANIFEST_DIR include path used outside test code
+note: >-
+  Move production embedded files under src/assets/ and include them with a
+  relative literal from an asset module instead of concat!(env!("CARGO_MANIFEST_DIR"), ...).
+ignores:
+  - "**/tests.rs"
+  - "**/tests/**"
+  - "**/benches/**"
+rule:
+  all:
+    - kind: macro_invocation
+    - has:
+        field: macro
+        regex: '^(?:(?:core|std)::)?include(?:_str|_bytes)?$'
+    - has:
+        kind: token_tree
+        regex: |
+          (?x)^\(\s*(?:(?:core|std)::)?concat!\s*\(\s*
+          (?:(?:core|std)::)?env!\s*\(\s*"CARGO_MANIFEST_DIR"\s*\)
+    - not:
+        inside:
+          kind: source_file
+          stopBy: end
+          has:
+            all:
+              - kind: inner_attribute_item
+              - regex: |
+                  (?x)^\#!\[cfg\((?:(?:[^]"]|"[^"]*")*[(,\s])?
+                  test(?:[,\s)](?:[^]"]|"[^"]*")*)?\)\]$
+              - not:
+                  regex: '\bnot\s*\((?:(?:[^)"]|"[^"]*")*[(,\s])?test[),\s]'
+    - not:
+        follows:
+          all:
+            - kind: attribute_item
+            - regex: |
+                (?x)^\#\[cfg\((?:(?:[^]"]|"[^"]*")*[(,\s])?
+                test(?:[,\s)](?:[^]"]|"[^"]*")*)?\)\]$
+            - not:
+                regex: '\bnot\s*\((?:(?:[^)"]|"[^"]*")*[(,\s])?test[),\s]'
+          stopBy:
+            not:
+              any:
+                - kind: attribute_item
+                - kind: line_comment
+                - kind: block_comment
+    - not:
+        inside:
+          stopBy: end
+          follows:
+            all:
+              - kind: attribute_item
+              - regex: |
+                  (?x)^\#\[cfg\((?:(?:[^]"]|"[^"]*")*[(,\s])?
+                  test(?:[,\s)](?:[^]"]|"[^"]*")*)?\)\]$
+              - not:
+                  regex: '\bnot\s*\((?:(?:[^)"]|"[^"]*")*[(,\s])?test[),\s]'
+            stopBy:
+              not:
+                any:
+                  - kind: attribute_item
+                  - kind: line_comment
+                  - kind: block_comment

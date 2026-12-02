@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-#MISE description="Lint the message of each pushed commit and scan those commits for credentials"
-#MISE raw=true
 # pre-push runs this with git's pre-push lines on stdin, one
 # `<local ref> <local sha> <remote ref> <remote sha>` per ref.
 # raw connects that stdin to the task.
