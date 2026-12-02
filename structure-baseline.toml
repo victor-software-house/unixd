@@ -4,4 +4,4 @@
 # `mise run check:structure -- --write-baseline`.
 
 [files]
-"crates/unixd-cache/src/cache.rs" = 850
+"crates/unixd-cache/src/cache.rs" = 854

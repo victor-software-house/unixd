@@ -234,12 +234,12 @@ fn unlocked_lookup_keeps_and_locked_lookup_removes_invalid_entries() {
     fs::remove_file(&path).unwrap();
     symlink(cache.entry_path(&other), &path).unwrap();
     assert_eq!(cache.lookup::<String>(&key).unwrap(), Lookup::Miss);
-    assert!(fs::symlink_metadata(&path).is_ok());
+    fs::symlink_metadata(&path).unwrap();
     assert_eq!(
         cache.lock(&key).unwrap().lookup::<String>().unwrap(),
         Lookup::Miss
     );
-    assert!(fs::symlink_metadata(&path).is_err());
+    fs::symlink_metadata(&path).unwrap_err();
 
     // An entry path is longer than a socket address allows, so bind short and
     // move it.
@@ -247,12 +247,12 @@ fn unlocked_lookup_keeps_and_locked_lookup_removes_invalid_entries() {
     let socket = UnixListener::bind(&short).unwrap();
     fs::rename(&short, &path).unwrap();
     assert_eq!(cache.lookup::<String>(&key).unwrap(), Lookup::Miss);
-    assert!(fs::symlink_metadata(&path).is_ok());
+    fs::symlink_metadata(&path).unwrap();
     assert_eq!(
         cache.lock(&key).unwrap().lookup::<String>().unwrap(),
         Lookup::Miss
     );
-    assert!(fs::symlink_metadata(&path).is_err());
+    fs::symlink_metadata(&path).unwrap_err();
     drop(socket);
 }
 
@@ -450,16 +450,12 @@ fn a_key_lock_excludes_a_second_holder() {
     let held = cache.lock(&key).unwrap();
 
     let (sender, receiver) = mpsc::channel();
-    let waiter = {
-        let cache = cache.clone();
-        let key = key.clone();
-        thread::spawn(move || {
-            let lock = cache.lock(&key).unwrap();
-            let seen = lock.lookup::<String>().unwrap();
-            sender.send(()).unwrap();
-            seen
-        })
-    };
+    let waiter = thread::spawn(move || {
+        let lock = cache.lock(&key).unwrap();
+        let seen = lock.lookup::<String>().unwrap();
+        sender.send(()).unwrap();
+        seen
+    });
 
     assert!(receiver.recv_timeout(Duration::from_millis(200)).is_err());
     held.store("from the first holder", minute_then_hour())
@@ -726,7 +722,7 @@ fn limits_read_from_a_config_with_defaults_for_the_rest() {
     assert_eq!(limits.unused_after, Duration::from_hours(7 * 24));
     assert_eq!(limits.touch_after, Duration::from_mins(10));
     assert_eq!(limits.hard_bytes, Limits::default().hard_bytes);
-    assert!(serde_json::from_str::<Limits>(r#"{"hard_entires": 50}"#).is_err());
+    serde_json::from_str::<Limits>(r#"{"hard_entires": 50}"#).unwrap_err();
 }
 
 #[test]

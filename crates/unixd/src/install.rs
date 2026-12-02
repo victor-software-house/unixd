@@ -74,22 +74,22 @@ pub enum InstallError {
 }
 
 impl fmt::Display for InstallError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::NoBaseDirectory(variable) => {
-                write!(formatter, "{variable} is unset or not an absolute path")
+                write!(f, "{variable} is unset or not an absolute path")
             }
-            Self::NotUnicode(word) => write!(formatter, "{} is not UTF-8", word.display()),
+            Self::NotUnicode(word) => write!(f, "{} is not UTF-8", word.display()),
             Self::SocketPathTooLong { path, limit } => write!(
-                formatter,
+                f,
                 "the socket path {} is longer than {limit} bytes",
                 path.display()
             ),
             Self::SocketNotReady(path) => {
-                write!(formatter, "launchd did not create {}", path.display())
+                write!(f, "launchd did not create {}", path.display())
             }
-            Self::Command { command, stderr } => write!(formatter, "{command} failed: {stderr}"),
-            Self::Io(error) => write!(formatter, "unit file error: {error}"),
+            Self::Command { command, stderr } => write!(f, "{command} failed: {stderr}"),
+            Self::Io(error) => write!(f, "unit file error: {error}"),
         }
     }
 }
@@ -100,9 +100,12 @@ impl error::Error for InstallError {
             Self::Io(error) => Some(error),
             Self::NoBaseDirectory(_)
             | Self::NotUnicode(_)
-            | Self::SocketPathTooLong { .. }
+            | Self::SocketPathTooLong { path: _, limit: _ }
             | Self::SocketNotReady(_)
-            | Self::Command { .. } => None,
+            | Self::Command {
+                command: _,
+                stderr: _,
+            } => None,
         }
     }
 }

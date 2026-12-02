@@ -1,6 +1,5 @@
 use std::collections::HashMap;
 use std::fmt;
-use std::future::Future;
 use std::hash::Hash;
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -36,10 +35,10 @@ impl<E> Clone for FlightError<E> {
 }
 
 impl<E: fmt::Display> fmt::Display for FlightError<E> {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Failed(error) => error.fmt(formatter),
-            Self::Panicked => formatter.write_str("the shared work panicked"),
+            Self::Failed(error) => error.fmt(f),
+            Self::Panicked => f.write_str("the shared work panicked"),
         }
     }
 }
@@ -71,8 +70,8 @@ impl<K, T, E> Default for SingleFlight<K, T, E> {
 }
 
 impl<K, T, E> fmt::Debug for SingleFlight<K, T, E> {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("SingleFlight")
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("SingleFlight")
     }
 }
 
@@ -102,13 +101,12 @@ where
     {
         let flight = {
             let mut flights = self.flights.lock().unwrap_or_else(PoisonError::into_inner);
-            if let Some(flight) = flights.get(&key) {
-                flight.clone()
-            } else {
+            let existing = flights.get(&key).cloned();
+            existing.unwrap_or_else(|| {
                 let flight = self.start(key.clone(), work());
                 flights.insert(key, flight.clone());
                 flight
-            }
+            })
         };
         flight.await
     }

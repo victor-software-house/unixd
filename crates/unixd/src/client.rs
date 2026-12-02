@@ -127,17 +127,17 @@ pub enum ClientError {
 }
 
 impl fmt::Display for ClientError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Unavailable => formatter.write_str("no daemon is listening"),
-            Self::Timeout => formatter.write_str("the daemon did not answer in time"),
-            Self::PeerMismatch => formatter.write_str("the daemon runs as another user"),
-            Self::FrameTooLarge => formatter.write_str("a frame is larger than the cap"),
-            Self::Encode => formatter.write_str("the request could not be serialized"),
-            Self::Closed => formatter.write_str("the daemon closed the connection"),
-            Self::InvalidFrame => formatter.write_str("the daemon sent an invalid response"),
-            Self::Remote(fault) => write!(formatter, "{}: {}", fault.code, fault.message),
-            Self::Io(error) => write!(formatter, "socket error: {error}"),
+            Self::Unavailable => f.write_str("no daemon is listening"),
+            Self::Timeout => f.write_str("the daemon did not answer in time"),
+            Self::PeerMismatch => f.write_str("the daemon runs as another user"),
+            Self::FrameTooLarge => f.write_str("a frame is larger than the cap"),
+            Self::Encode => f.write_str("the request could not be serialized"),
+            Self::Closed => f.write_str("the daemon closed the connection"),
+            Self::InvalidFrame => f.write_str("the daemon sent an invalid response"),
+            Self::Remote(fault) => write!(f, "{}: {}", fault.code, fault.message),
+            Self::Io(error) => write!(f, "socket error: {error}"),
         }
     }
 }

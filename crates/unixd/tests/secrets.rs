@@ -96,5 +96,5 @@ fn limits_read_from_a_config_with_defaults_for_the_rest() {
     let limits: SecretLimits = serde_json::from_str(r#"{"idle": "5m"}"#).unwrap();
     assert_eq!(limits.idle, Duration::from_mins(5));
     assert_eq!(limits.max_age, Duration::from_hours(2));
-    assert!(serde_json::from_str::<SecretLimits>(r#"{"idel": "5m"}"#).is_err());
+    serde_json::from_str::<SecretLimits>(r#"{"idel": "5m"}"#).unwrap_err();
 }

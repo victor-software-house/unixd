@@ -63,9 +63,8 @@ impl<S: Zeroize> Held<S> {
 }
 
 impl<S: Zeroize> fmt::Debug for SecretStore<S> {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("SecretStore")
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SecretStore")
             .field("secrets", &self.lock().len())
             .finish_non_exhaustive()
     }

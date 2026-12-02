@@ -43,13 +43,13 @@ impl Handler for Echo {
     type Response = Echoed;
     type Error = Never;
 
-    fn handle(&self, text: String) -> impl Future<Output = Result<Echoed, Never>> + Send {
-        if text == "shutdown" {
+    fn handle(&self, request: String) -> impl Future<Output = Result<Echoed, Never>> + Send {
+        if request == "shutdown" {
             self.0.request();
         }
         future::ready(Ok(Echoed {
             pid: process::id(),
-            text,
+            text: request,
         }))
     }
 }

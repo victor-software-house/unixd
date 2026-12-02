@@ -27,13 +27,13 @@ impl Error {
 }
 
 impl fmt::Display for Error {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::UnsafeRoot => formatter.write_str("cache root is not a private directory"),
-            Self::Io(kind) => write!(formatter, "cache I/O failed: {kind}"),
-            Self::Lock => formatter.write_str("cache lock could not be taken"),
-            Self::DuplicateKeyPart(name) => write!(formatter, "key part `{name}` given twice"),
-            Self::Encode => formatter.write_str("value could not be serialized"),
+            Self::UnsafeRoot => f.write_str("cache root is not a private directory"),
+            Self::Io(kind) => write!(f, "cache I/O failed: {kind}"),
+            Self::Lock => f.write_str("cache lock could not be taken"),
+            Self::DuplicateKeyPart(name) => write!(f, "key part `{name}` given twice"),
+            Self::Encode => f.write_str("value could not be serialized"),
         }
     }
 }
