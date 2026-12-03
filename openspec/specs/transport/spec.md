@@ -8,9 +8,7 @@ How one request and one response cross a unixd socket: capped frames, versioned 
 
 ### Requirement: Frames have a size cap
 
-The server SHALL read newline-delimited JSON frames of at most
-`max_frame_bytes`, including the newline, and SHALL close the connection
-without a reply when a frame exceeds the cap or is not valid JSON.
+The server and client SHALL read newline-delimited JSON frames capped at `Limits::max_frame_bytes` before buffering, scanning only newly read bytes, and SHALL shrink drained buffers larger than `Limits::retained_buffer_bytes`.
 
 #### Scenario: Round trip
 
@@ -19,19 +17,27 @@ without a reply when a frame exceeds the cap or is not valid JSON.
 
 #### Scenario: Oversize frame
 
-- **WHEN** `max_frame_bytes` is 1024 and a client writes 64 KiB with no newline
-- **THEN** the server closes the connection with no reply, having read at most about 2 KiB of it
+- **WHEN** `Limits::max_frame_bytes` is 1024 and a peer writes 64 KiB without a newline
+- **THEN** the server closes the connection without a reply after reading at most the cap
 
 ### Requirement: Envelopes carry the protocol version
 
-Every request and response envelope SHALL carry the protocol major and minor
-version and a request id, and the server SHALL reject a request whose major
-version differs from its own.
+Every handshake (`Hello`, `HelloReply`) and RPC (`RpcRequest`, `RpcResponse`) envelope SHALL carry a `Protocol(u32)` version using externally tagged enums with no `#[serde(flatten)]`, and a mismatched protocol SHALL be refused or returned as `unsupported_protocol`.
 
 #### Scenario: Unsupported major
 
-- **WHEN** a v1 server receives a request with major version 2
-- **THEN** it replies with an error envelope whose code is `unsupported_version` and closes
+- **WHEN** a protocol-1 RPC server receives a request carrying protocol 2
+- **THEN** it replies with an error envelope whose code is `unsupported_protocol` and closes
+
+#### Scenario: Newer client replaces older daemon
+
+- **WHEN** a protocol-2 client connects to a protocol-1 managed daemon with `AutoStart`
+- **THEN** the daemon replies `Refused { protocol: 1 }`, the client stops the older daemon and waits on `daemon.lock`, and starts a protocol-2 daemon
+
+#### Scenario: Older client leaves newer daemon running
+
+- **WHEN** a protocol-1 client connects to a protocol-2 daemon
+- **THEN** `Connector` returns `ConnectOutcome::DaemonNewer { daemon_protocol: 2 }` and does not stop the daemon
 
 ### Requirement: The peer is checked before any read
 
@@ -86,3 +92,12 @@ differs from the request.
 
 - **WHEN** the server replies with a different request id
 - **THEN** the client returns `InvalidFrame`
+
+### Requirement: Persistent multiplexed sessions with bounded queues
+
+`Mux` SHALL serve concurrent long-lived bidirectional connections with a per-client outbound cap (`Limits::client_queue`), dropping slow clients on overflow and supporting coalesced snapshot updates via `HubHandle::offer_coalesced`.
+
+#### Scenario: Slow client is dropped without blocking others
+
+- **WHEN** one connected client stops reading and more than `Limits::client_queue` messages are queued for it
+- **THEN** `Mux` closes that client and continues delivering messages to healthy clients

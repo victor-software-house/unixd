@@ -8,23 +8,27 @@ How a unixd daemon runs one upstream call for concurrent identical requests, and
 
 ### Requirement: Identical requests share one run
 
-`SingleFlight` SHALL run the work once for concurrent calls with the same key,
-and SHALL give every caller the same value or the same error.
+`SingleFlight` SHALL deduplicate concurrent synchronous calls with the same key using `Mutex` and `Condvar` without requiring Tokio, returning the same cloned value or shared error to every waiting caller.
 
 #### Scenario: Ten identical calls
 
-- **WHEN** ten tasks call `SingleFlight::run` with one key while the work takes 200 ms
+- **WHEN** ten threads call `SingleFlight::run` with the same key while the work takes 100 ms
 - **THEN** the work runs once and all ten receive its value
 
 #### Scenario: Distinct keys
 
-- **WHEN** two tasks call with different keys
+- **WHEN** two threads call with different keys
 - **THEN** both works run concurrently
 
 #### Scenario: Shared failure
 
 - **WHEN** the work fails with a timeout while three callers wait
 - **THEN** all three receive the timeout error and nothing is cached
+
+#### Scenario: Optional async single-flight
+
+- **WHEN** the `tokio` feature is enabled and ten tasks call `AsyncSingleFlight::run` with the same key
+- **THEN** the work runs once and all ten tasks receive the same value
 
 ### Requirement: A disconnecting caller does not cancel the work
 

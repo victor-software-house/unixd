@@ -1,8 +1,9 @@
 # yaml-language-server: $schema=https://github.com/victor-software-house/qctl/releases/download/v0.6.0/tasks.schema.json
 schema_version: 5
 prefix: UXD
-active: UXD-010
-queue:
+active: null
+queue: []
+archive:
   - id: UXD-010
     title: Overhaul unixd as a zero-Tokio poll daemon core with modular cache
     scope: crates/unixd/, crates/unixd-cache/, docs/design/daemon-and-cache.md, Cargo.toml
@@ -10,14 +11,12 @@ queue:
       unixd provides a zero-Tokio rustix::event::poll daemon runtime supporting both
       persistent push/streaming sessions and one-shot RPC, both socket activation and
       hardened self-spawn, and a modularized unixd-cache.
-    blocked_by: []
-    acceptance:
-      - Default unixd and unixd-cache depend on no async runtime (verified by check:runtime-free)
-      - Mux serves persistent bidirectional NDJSON sessions with peer-UID auth, frame caps, bounded queues, coalescing, idle exit, signal drain, and allocator trim
-      - Both service-manager activation and hardened flock self-spawn with Hello/Refused protocol handoff pass integration tests
-      - Every source file stays under 500 non-test lines, all feature combinations compile, and verify passes in CI
-    plan: openspec/changes/overhaul-unixd/proposal.md
-archive:
+    plan: openspec/changes/archive/2026-12-02-overhaul-unixd/proposal.md
+    completed: 2026-12-03T00:47:01
+    evidence:
+      - 'PR #80 (080b60c); CI run 47005065006'
+    disposition: completed
+
   - id: UXD-009
     title: Only the operator merges the Version PR
     scope: .github/workflows/release.yml, AGENTS.md

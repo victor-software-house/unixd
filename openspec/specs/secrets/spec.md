@@ -8,13 +8,12 @@ How a unixd daemon holds secrets: in memory only, with idle and maximum lifetime
 
 ### Requirement: Secrets stay in memory
 
-The secret store SHALL NOT write a secret to any file, and the daemon SHALL
-write no core dump while a store is registered.
+Under the optional `secrets` feature, `SecretStore` SHALL keep secrets in memory only in `secrecy::SecretBox`, harden the process (`RLIMIT_CORE = 0`, Linux `PR_SET_DUMPABLE = 0`), and sweep expired entries lazily and via a condition-variable thread without Tokio.
 
 #### Scenario: No core dump
 
-- **WHEN** a process creates a store
-- **THEN** `getrlimit(RLIMIT_CORE)` reads 0 for both limits, and on Linux the process is not dumpable
+- **WHEN** a process creates a store with no Tokio runtime
+- **THEN** `getrlimit(RLIMIT_CORE)` reads 0 for both limits, on Linux the process is not dumpable, and the store parks with zero wakeups while empty
 
 ### Requirement: Secrets expire
 

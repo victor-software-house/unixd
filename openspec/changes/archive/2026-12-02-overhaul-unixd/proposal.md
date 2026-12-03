@@ -33,7 +33,7 @@ Meanwhile, `unixd` carries avoidable crate and code debt: `#[serde(flatten)]` on
 - Default `unixd` drops `tokio`, `tokio-util`, `futures-util`, `nix`, `humantime-serde`, `plist`, and `secrecy` from its normal dependency tree.
 - Both persistent push daemons and one-shot cached RPC daemons can share one runtime and cache contract.
 
-[tasks]: ../../../tasks.yaml
+[tasks]: ../../../../tasks.yaml
 [design]: ./design.md
 [tokio]: https://crates.io/crates/tokio
 [rustix]: https://crates.io/crates/rustix
