@@ -1,5 +1,6 @@
 ---
+"unixd": patch!
 "unixd-cache": patch!
 ---
 
-Migrate `unixd-cache` onto shared `unixd-os` primitives, single-pass `RawValue` decoding, and generic `Clock` injection without `Arc<dyn Clock>`.
+Rebuild the workspace into modular leaf crates (`unixd-os`, `unixd-protocol`, `unixd-cache`, `unixd-service`, `unixd-secrets`, `unixd-tokio`) behind the `unixd` facade, fixing audit defects and adding `RuntimeDir`, `ProtocolRange`, pluggable `FrameCodec`, buffered 64 KiB streams, async `RpcClient`, `InstallOptions::env`, and epoch-fenced `SecretStore`.

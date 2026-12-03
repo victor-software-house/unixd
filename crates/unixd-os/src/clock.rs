@@ -66,7 +66,7 @@ impl ManualClock {
     pub fn advance_ms(&self, delta_ms: u64) {
         let _ = self
             .now_ms
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |current| {
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |current| {
                 Some(current.saturating_add(delta_ms))
             });
     }

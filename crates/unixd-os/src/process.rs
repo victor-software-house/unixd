@@ -5,7 +5,7 @@
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
-use std::io::{self, ErrorKind, Read as _};
+use std::io::{self, ErrorKind};
 use std::os::fd::AsFd;
 use std::os::unix::process::ExitStatusExt as _;
 use std::path::PathBuf;
@@ -258,35 +258,30 @@ pub fn spawn_and_wait_ready(
             });
         };
         let ts = duration_to_timespec(left);
-        let mut fds = [
-            PollFd::new(&stdout, PollFlags::IN),
-            PollFd::new(
-                &stderr,
-                if err_closed {
-                    PollFlags::empty()
-                } else {
-                    PollFlags::IN
-                },
-            ),
-        ];
-        match poll(&mut fds, Some(&ts)) {
-            Ok(_) | Err(Errno::INTR) => {}
-            Err(errno) => {
-                terminate_and_reap(&mut child);
-                return Err(SpawnError::Io(errno.into()));
+        let (out_revents, err_revents) = {
+            let mut fds = [
+                PollFd::new(&stdout, PollFlags::IN),
+                PollFd::new(
+                    &stderr,
+                    if err_closed {
+                        PollFlags::empty()
+                    } else {
+                        PollFlags::IN
+                    },
+                ),
+            ];
+            match poll(&mut fds, Some(&ts)) {
+                Ok(_) | Err(Errno::INTR) => (fds[0].revents(), fds[1].revents()),
+                Err(errno) => {
+                    terminate_and_reap(&mut child);
+                    return Err(SpawnError::Io(errno.into()));
+                }
             }
-        }
-        if !err_closed
-            && fds[1]
-                .revents()
-                .intersects(PollFlags::IN | PollFlags::HUP | PollFlags::ERR)
-        {
+        };
+        if !err_closed && err_revents.intersects(PollFlags::IN | PollFlags::HUP | PollFlags::ERR) {
             err_closed = drain_nonblocking(&mut stderr, &mut err_buf, MAX_STDERR_BYTES);
         }
-        if fds[0]
-            .revents()
-            .intersects(PollFlags::IN | PollFlags::HUP | PollFlags::ERR)
-        {
+        if out_revents.intersects(PollFlags::IN | PollFlags::HUP | PollFlags::ERR) {
             out_closed = drain_nonblocking(&mut stdout, &mut out_buf, MAX_STDOUT_BYTES);
             if has_ready_line(&out_buf, &spec.ready_line) {
                 return Ok(());
