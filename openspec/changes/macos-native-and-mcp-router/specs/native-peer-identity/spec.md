@@ -29,10 +29,11 @@ On macOS, signing policies SHALL resolve the peer via `SecCodeCopyGuestWithAttri
 
 ### Requirement: Opt-in macOS debugger attach protection
 
-`unixd-os::hardening` SHALL expose `deny_debugger_attach()`, which calls `ptrace(PT_DENY_ATTACH, 0, 0, 0)` on macOS unless `UNIXD_ALLOW_DEBUG=1` is set.
+`unixd-os::hardening` SHALL expose `deny_debugger_attach()`, which calls `ptrace(PT_DENY_ATTACH, 0, 0, 0)` on macOS.
+Only builds compiled with `cfg(debug_assertions)` or the opt-in `allow-debug` feature SHALL honor `UNIXD_ALLOW_DEBUG=1` as a bypass; release builds SHALL ignore it.
 `harden_process()` SHALL keep `RLIMIT_CORE = 0` without calling `PT_DENY_ATTACH` implicitly.
 
-#### Scenario: Debug bypass env var skips PT_DENY_ATTACH
+#### Scenario: Debug bypass env var skips PT_DENY_ATTACH in debug builds only
 
-- **WHEN** `UNIXD_ALLOW_DEBUG=1` is set and `deny_debugger_attach()` runs on macOS
-- **THEN** the call returns `Ok(())` without blocking a debugger
+- **WHEN** `UNIXD_ALLOW_DEBUG=1` is set and `deny_debugger_attach()` runs in a debug build on macOS
+- **THEN** the call returns `Ok(())` without blocking a debugger, while a release build without `allow-debug` still applies `PT_DENY_ATTACH`

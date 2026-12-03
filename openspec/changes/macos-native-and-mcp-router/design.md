@@ -55,9 +55,9 @@ unixd-mcp  unixd-tokio unixd-service unixd-secrets unixd-cache unixd-protocol   
    - Optional rules: require valid code signature, exact macOS Team ID, exact signing identifier, exact CDHash, or allowed executable paths.
    - Override: `ServerConfig::with_peer_policy(policy)`.
 3. **Opt-in macOS `PT_DENY_ATTACH`:**
-   - [`hardening::harden_process`][hardening-rs] keeps `RLIMIT_CORE = 0` on both OSes and `PR_SET_DUMPABLE = 0` on Linux so local debuggers still work in tests.
+   - [`hardening::harden_process`][hardening-rs] keeps `RLIMIT_CORE = 0` on both OSes and `PR_SET_DUMPABLE = 0` on Linux (which already blocks same-UID ptrace on Linux); macOS debuggers still work in tests because `PT_DENY_ATTACH` is not applied implicitly.
    - New `hardening::deny_debugger_attach()` calls `ptrace(PT_DENY_ATTACH, 0, 0, 0)` on macOS (no-op on Linux where `PR_SET_DUMPABLE` already blocks ptrace).
-     Disable: do not call it or set `UNIXD_ALLOW_DEBUG=1` in dev builds.
+     Disable: do not call it; only debug builds (`cfg(debug_assertions)`) or the opt-in `allow-debug` feature honor `UNIXD_ALLOW_DEBUG=1`, and release builds always ignore it.
 
 ### 3.1 Alternatives considered
 
@@ -94,13 +94,17 @@ Agent (stdio MCP) ─► thin stdio bridge (`tool mcp --stdio`) ─────�
 2. **Shared local Streamable HTTP router:**
    - One local router process (socket-activated or managed) listens on `127.0.0.1:<port>` (ephemeral by default, recorded in a `0600` runtime discovery file; override: `--listen` or `UNIXD_MCP_LISTEN`).
    - Routes `/mcp/<tool>` to `<runtime-dir>/<tool>/<tool>-mcp.sock`, waking idle tool daemons on first request.
+     Rejects (HTTP `400`) any percent-decoded `<tool>` not matching `^[a-z0-9][a-z0-9_-]{0,63}$` and verifies the resolved socket path stays under `<runtime-dir>`.
+   - **Confused-deputy boundary:** because the router opens `<tool>-mcp.sock`, the tool daemon's `PeerPolicy` sees the router's peer identity rather than the HTTP client's.
+     Tools requiring per-client code-signing `PeerPolicy` SHALL either reject router-proxied sockets (accepting direct Unix socket clients only) or require an equivalent per-tool `RouterPolicy` check before forwarding.
    - **Security checks (enabled by default):**
-     - Rejects any request whose `Host` header is not `127.0.0.1` or `localhost` (stops DNS rebinding).
+     - Rejects any request whose `Host` header is not exactly `127.0.0.1:<port>` or `localhost:<port>` for the bound port (stops DNS rebinding).
      - Rejects any request with an `Origin` header outside `RouterPolicy::allowed_origins` (empty by default, rejecting all browser origins).
-     - Requires `Authorization: Bearer <token>` using a random 256-bit secret held in [`unixd-secrets`][unixd-secrets] and written `0600` to the runtime dir.
+     - Requires `Authorization: Bearer <token>` using a random 256-bit secret held in [`unixd-secrets`][unixd-secrets], written `0600` to the runtime dir, and compared in constant time.
        Disable auth only via explicit `RouterPolicy::without_bearer_auth()` for local tests.
 3. **Stateless stdio-to-UDS bridge (`unixd_mcp::stdio_bridge`):**
-   - Connects to the tool's `unixd` socket (triggering `launchd`/`systemd` activation or `AutoStart`), forwards newline-delimited JSON-RPC frames between `stdin`/`stdout` and the daemon, and exits with status `0` as soon as `stdin` reaches EOF.
+   - Connects to the tool's `<tool>-mcp.sock` (triggering `launchd`/`systemd` activation or `AutoStart`), translates each newline-delimited JSON-RPC frame from `stdin` into a Streamable HTTP `POST` (reusing `Mcp-Session-Id`), and writes response or SSE JSON-RPC messages back to `stdout`.
+   - On `stdin` EOF, stops reading new requests, drains in-flight daemon responses to `stdout` (bounded by a configurable drain timeout, default `10 s`), then exits `0` without terminating the shared daemon.
    - Ten agent sessions running stdio MCP against one tool spawn ten tiny bridges (<2 MiB each) and **one** shared daemon process.
 
 ### 5.1 Alternatives considered

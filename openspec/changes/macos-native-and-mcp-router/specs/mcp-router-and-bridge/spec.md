@@ -24,9 +24,19 @@ Define local Streamable HTTP MCP over Unix sockets, one shared loopback MCP rout
 - **WHEN** an MCP client sends `POST http://127.0.0.1:<port>/mcp/kiban` while the `kiban` daemon is idle
 - **THEN** the router connects to `kiban`'s socket, `launchd` or `systemd` starts one `kiban` daemon, and the response returns to the client
 
+### Requirement: Tool path validation and confused-deputy boundary
+
+The router SHALL reject (HTTP `400`) any percent-decoded `<tool>` segment not matching `^[a-z0-9][a-z0-9_-]{0,63}$` and SHALL verify the resolved socket path stays under `<runtime-dir>`.
+Because proxied connections carry the router's own UID and code signature, tools enforcing per-client code-signing `PeerPolicy` SHALL either reject router-proxied sockets or require a matching per-tool `RouterPolicy`.
+
+#### Scenario: Path traversal tool segment is rejected
+
+- **WHEN** a client requests `POST http://127.0.0.1:<port>/mcp/..%2Fother`
+- **THEN** the router returns HTTP `400 Bad Request` without opening any socket
+
 ### Requirement: DNS-rebinding, origin, and bearer-token defense
 
-The loopback router SHALL reject requests whose `Host` is not `127.0.0.1` or `localhost`, reject requests with any disallowed `Origin` header (empty allowlist by default), and require a 256-bit `Authorization: Bearer <token>` stored in `unixd-secrets` unless explicitly disabled with `RouterPolicy::without_bearer_auth()`.
+The loopback router SHALL reject requests whose `Host` is not exactly `127.0.0.1:<port>` or `localhost:<port>` for the bound port, reject requests with any disallowed `Origin` header (empty allowlist by default), and require a 256-bit `Authorization: Bearer <token>` stored in `unixd-secrets` and compared in constant time, unless explicitly disabled with `RouterPolicy::without_bearer_auth()`.
 
 #### Scenario: Cross-origin browser request is rejected
 
@@ -40,9 +50,10 @@ The loopback router SHALL reject requests whose `Host` is not `127.0.0.1` or `lo
 
 ### Requirement: Stateless stdio-to-UDS bridge
 
-`unixd-mcp::stdio_bridge` SHALL connect a stdio MCP client to a tool's `unixd` socket, forward JSON-RPC lines bidirectionally, and exit `0` on `stdin` EOF without terminating the shared daemon.
+`unixd-mcp::stdio_bridge` SHALL connect a stdio MCP client to a tool's `<tool>-mcp.sock`, translate newline-delimited JSON-RPC frames from `stdin` into Streamable HTTP `POST` requests (reusing `Mcp-Session-Id`), and write response or SSE JSON-RPC messages to `stdout`.
+On `stdin` EOF, the bridge SHALL flush pending in-flight daemon responses to `stdout` (bounded by a configurable drain timeout) and then exit `0` without terminating the shared daemon.
 
 #### Scenario: Multiple stdio sessions share one daemon process
 
 - **WHEN** three stdio MCP clients run `stdio_bridge` against the same tool socket concurrently
-- **THEN** all three talk to the single shared daemon PID and each bridge exits `0` when its `stdin` closes
+- **THEN** all three talk to the single shared daemon PID and each bridge flushes pending responses and exits `0` when its `stdin` closes
