@@ -1,5 +1,5 @@
 [workspace]
-members = ["unixd", "unixd-cache"]
+members = ["crates/unixd", "crates/unixd-cache"]
 resolver = "3"
 
 [workspace.package]
@@ -14,7 +14,7 @@ rustix = { version = "1.1.6", default-features = false, features = ["std"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 tempfile = "3.27.0"
-unixd-cache = { version = "0.0", path = "unixd-cache" }
+unixd-cache = { version = "0.0", path = "crates/unixd-cache" }
 
 [workspace.lints.rust]
 # deny instead of forbid, because forbid refuses the item-level

@@ -2,9 +2,9 @@
 
 ## 1. Template, Workspace, and OpenSpec Setup
 
-- [ ] 1.1 Update Copier template to `v0.0.170`, regenerate mise locks, and register `UXD-010` in [`tasks.yaml`][tasks].
+- [ ] 1.1 Update Copier template to `v0.0.171`, regenerate mise locks, and register `UXD-010` in [`tasks.yaml`][tasks].
   - Verify: `mise run lint:toml && mise run lint:mise-layout && mise run specs && mise run specs:budget`.
-- [ ] 1.2 Move workspace crates to `unixd/` and `unixd-cache/`, update root [`Cargo.toml`][cargo], [`.ctl/ver.yaml`][ver], and `check:runtime-free` to cover both `unixd-cache` and default `unixd`.
+- [ ] 1.2 Update root [`Cargo.toml`][cargo], [`.ctl/ver.yaml`][ver], and `check:runtime-free` to cover both `unixd-cache` and default `unixd`.
   - Verify: `mise run check:runtime-free` and `mise run deny` pass in CI.
 
 ## 2. Modularize `unixd-cache`

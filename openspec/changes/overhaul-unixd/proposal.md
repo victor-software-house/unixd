@@ -14,7 +14,7 @@ Meanwhile, `unixd` carries avoidable crate and code debt: `#[serde(flatten)]` on
 2. Support both persistent bidirectional NDJSON sessions (with bounded per-client outbound queues, coalescing updates, slow-client drop, and [`ReconnectingLink`][design]) and one-shot RPC (`RpcServer`, `RpcClient`, synchronous `SingleFlight`).
 3. Support both startup models behind one `ListenerSource`: service-manager socket activation on stdin (`launchd` and `systemd --user`) and hardened self-spawn behind verified kernel `flock` locks (`start.lock`, `daemon.lock`), atomic `0600` socket creation, readiness pipe, and integer `Protocol` `Hello`/`Refused` handoff.
 4. Keep `service`, `secrets`, and `tokio` as independent opt-in Cargo features on `unixd`, each verified alone by `check:features`.
-5. Modularize `unixd-cache` under `unixd-cache/` (and `unixd` under `unixd/`) with every source file under 500 non-test lines, a zero-dependency duration parser, single `tests/it/main.rs` integration binaries, and `patch!` release fragments for both crates.
+5. Modularize `unixd-cache` under `crates/unixd-cache/` (and `unixd` under `crates/unixd/`) with every source file under 500 non-test lines, a zero-dependency duration parser, single `tests/it/main.rs` integration binaries, and `patch!` release fragments for both crates.
 
 ## Capabilities
 

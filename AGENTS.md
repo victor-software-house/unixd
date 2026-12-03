@@ -11,9 +11,9 @@ This repo's queue is [`tasks.yaml`](tasks.yaml) (`UXD-###`), run with [qctl](htt
 ## Layout
 
 ```text
-Cargo.toml     # workspace root, no root package
-unixd/         # zero-Tokio poll daemon runtime (opt-in service, secrets, tokio features)
-unixd-cache/   # bounded on-disk cache policy, no async runtime
+Cargo.toml          # workspace root, no root package
+crates/unixd/       # zero-Tokio poll daemon runtime (opt-in service, secrets, tokio features)
+crates/unixd-cache/ # bounded on-disk cache policy, no async runtime
 docs/design/
 ```
 

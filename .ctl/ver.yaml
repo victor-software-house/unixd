@@ -6,9 +6,9 @@ prepare:
 # Published in this order: unixd's tests depend on unixd-cache.
 packages:
   - name: unixd-cache
-    path: unixd-cache/Cargo.toml
+    path: crates/unixd-cache/Cargo.toml
   - name: unixd
-    path: unixd/Cargo.toml
+    path: crates/unixd/Cargo.toml
 
 # The crates version separately, so each gets its own tag and Release.
 tags:

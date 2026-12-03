@@ -17,6 +17,8 @@ lockfile_platforms = ["linux-x64", "macos-arm64"]
 [settings.task]
 # Keep user-global tasks out of repository task listings.
 ls_global = false
+# Require explicit usage specs instead of inferring them from run text.
+disable_spec_from_run_scripts = true
 
 # Every tool this root declares must match mise.lock or mise.<env>.lock.
 [tool_config]

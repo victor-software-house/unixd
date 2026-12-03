@@ -10,7 +10,7 @@ Current `unixd` (`0.0.5`) forces [Tokio][tokio] on every consumer, closes every 
 
 ### 1. Workspace layout and opt-in feature tiers
 
-Move workspace members to root `unixd/` and `unixd-cache/` so each folder matches its package name.
+Keep workspace members under `crates/unixd/` and `crates/unixd-cache/` so existing crate changelogs stay at their paths for `verctl check --versions`.
 Keep `unixd-cache` completely synchronous and independent of `unixd`.
 Keep `unixd` default features free of any async runtime, using [`rustix`][rustix], [`signal-hook`][signal-hook], [`memchr`][memchr], [`serde`][serde], and [`serde_json`][serde-json].
 

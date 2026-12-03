@@ -1,7 +1,7 @@
 # Design: a zero-Tokio per-user Unix-socket daemon runtime and bounded on-disk cache
 
 - **Status:** Active contract, revised 2026-12-02 (`UXD-010`)
-- **Scope:** both crates in this workspace (`unixd/` and `unixd-cache/`)
+- **Scope:** both crates in this workspace (`crates/unixd/` and `crates/unixd-cache/`)
 - **Platforms:** macOS on Apple Silicon and Linux
 
 ## What this decides

@@ -5,7 +5,7 @@ active: UXD-010
 queue:
   - id: UXD-010
     title: Overhaul unixd as a zero-Tokio poll daemon core with modular cache
-    scope: unixd/, unixd-cache/, docs/design/daemon-and-cache.md, Cargo.toml
+    scope: crates/unixd/, crates/unixd-cache/, docs/design/daemon-and-cache.md, Cargo.toml
     outcome: >-
       unixd provides a zero-Tokio rustix::event::poll daemon runtime supporting both
       persistent push/streaming sessions and one-shot RPC, both socket activation and
