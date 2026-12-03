@@ -133,13 +133,13 @@ where
     pub fn run(&self, key: &K, work: impl FnOnce() -> Result<T, E>) -> Result<T, FlightError<E>> {
         let (slot, is_leader) = {
             let mut flights = self.flights.lock().unwrap_or_else(PoisonError::into_inner);
-            flights.get(key).map_or_else(
+            flights.get(key).cloned().map_or_else(
                 || {
                     let created = Arc::new(Slot::new());
                     flights.insert(key.clone(), Arc::clone(&created));
                     (created, true)
                 },
-                |existing| (Arc::clone(existing), false),
+                |existing| (existing, false),
             )
         };
         if !is_leader {
