@@ -160,7 +160,7 @@ impl RuntimeDir {
     ///
     /// If `<dir>/<socket>` would exceed [`MAX_SOCKET_PATH`] (common with
     /// macOS's long per-user `TMPDIR`), falls back to
-    /// `/tmp/<app>-<euid>/<8-hex-hash>` so socket binding always fits.
+    /// `/tmp/<app>-<euid>-<8-hex-hash>` so socket binding always fits.
     #[must_use]
     pub fn resolve(app: &str, env: &RuntimeEnv) -> Self {
         let preferred = env.xdg_runtime_dir.as_ref().map_or_else(
@@ -173,9 +173,7 @@ impl RuntimeDir {
         let mut hasher = Fnv1a64::new();
         hasher.write_field(preferred.as_os_str().as_encoded_bytes());
         let short = format!("{:016x}", hasher.finish());
-        let fallback = PathBuf::from("/tmp")
-            .join(format!("{app}-{}", env.euid))
-            .join(&short[..8]);
+        let fallback = PathBuf::from("/tmp").join(format!("{app}-{}-{}", env.euid, &short[..8]));
         Self { path: fallback }
     }
 

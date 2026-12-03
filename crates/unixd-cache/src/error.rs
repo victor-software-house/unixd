@@ -30,10 +30,6 @@ impl Error {
 }
 
 impl From<PathError> for Error {
-    #[expect(
-        clippy::wildcard_enum_match_arm,
-        reason = "unixd_os::private::PathError is non_exhaustive across crate boundaries"
-    )]
     fn from(error: PathError) -> Self {
         match error {
             PathError::UnsafePath => Self::UnsafeRoot,
@@ -44,16 +40,11 @@ impl From<PathError> for Error {
 }
 
 impl From<LockError> for Error {
-    #[expect(
-        clippy::wildcard_enum_match_arm,
-        reason = "unixd_os::lock::LockError is non_exhaustive across crate boundaries"
-    )]
     fn from(error: LockError) -> Self {
         match error {
-            LockError::AlreadyHeld => Self::Lock,
             LockError::UnsafePath => Self::UnsafeRoot,
             LockError::Io(io_error) => Self::io(&io_error),
-            _ => Self::Lock,
+            LockError::AlreadyHeld | _ => Self::Lock,
         }
     }
 }

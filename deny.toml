@@ -30,6 +30,13 @@ highlight = "all"
 deny = [
     { crate = "openssl", reason = "TLS is rustls" },
     { crate = "native-tls", reason = "TLS is rustls" },
+    { crate = "tokio", wrappers = ["unixd-tokio", "tokio-util"], reason = "only unixd-tokio may depend on tokio so every other crate stays runtime-free" },
+    { crate = "tokio-util", wrappers = ["unixd-tokio"], reason = "only unixd-tokio may depend on tokio-util" },
+    { crate = "secrecy", wrappers = ["unixd-secrets"], reason = "only unixd-secrets may depend on secrecy" },
+    { crate = "plist", wrappers = ["unixd-service"], reason = "only unixd-service may depend on plist" },
+    { crate = "indoc", wrappers = ["unixd-service"], reason = "only unixd-service may depend on indoc" },
+    { crate = "sha2", wrappers = ["unixd-cache"], reason = "only unixd-cache may depend on sha2" },
+    { crate = "signal-hook", wrappers = ["unixd"], reason = "only unixd server features may depend on signal-hook so thin clients never pull it" },
 ]
 
 # Declarations repeated outside [workspace.dependencies], and unused entries.

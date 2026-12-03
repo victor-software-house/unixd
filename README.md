@@ -1,65 +1,56 @@
 # unixd
 
-Two independent Rust libraries for local per-user background daemons and bounded on-disk caching on macOS and Linux.
+A modular Rust workspace for local per-user background daemons and bounded on-disk caching on macOS and Linux.
 
-Neither crate pulls in an async runtime by default.
-A CLI can use `unixd-cache` directly with no daemon, a daemon can use `unixd` with no disk cache, or both can share the same cache root so daemon and direct calls return identical results.
+No crate in the default dependency graph pulls in an async runtime.
+Thin clients link only `unixd-os` and `unixd-protocol` (no `signal-hook`, no server threads, no Tokio), while daemons opt into only the leaf crates they need through the `unixd` facade or by depending on leaves directly.
 
 ## Crates
 
 | Crate | Role | Async runtime | Docs |
 |:--|:--|:--|:--|
-| [`unixd`](crates/unixd/README.md) | Per-user Unix-socket daemon runtime | None by default | [docs.rs](https://docs.rs/unixd) |
-| [`unixd-cache`](crates/unixd-cache/README.md) | Bounded on-disk response cache | None | [docs.rs](https://docs.rs/unixd-cache) |
+| [`unixd`](crates/unixd/README.md) | Facade plus sync `Mux`, `RpcServer`, `RpcClient`, `Connector`, `ReconnectingLink`, `SingleFlight` | None by default | [docs.rs](https://docs.rs/unixd) |
+| [`unixd-os`](crates/unixd-os/README.md) | `RuntimeDir`, `SocketKey`, private sockets and files, verified locks, `SpawnSpec`, hardening, `Clock`, `Shutdown`, `Duration` | None | [docs.rs](https://docs.rs/unixd-os) |
+| [`unixd-protocol`](crates/unixd-protocol/README.md) | `ProtocolRange`, externally-tagged envelopes, `FrameCodec` (`Ndjson`, `LengthPrefixed`), 64 KiB `FrameStream`, `FrameBuffer`, `Limits` | None | [docs.rs](https://docs.rs/unixd-protocol) |
+| [`unixd-cache`](crates/unixd-cache/README.md) | Bounded on-disk response cache with two freshness horizons and cross-process key locks | None | [docs.rs](https://docs.rs/unixd-cache) |
+| [`unixd-service`](crates/unixd-service/README.md) | `launchd` and `systemd --user` unit install with `env` and verified stdin activation | None | [docs.rs](https://docs.rs/unixd-service) |
+| [`unixd-secrets`](crates/unixd-secrets/README.md) | In-memory zeroized `SecretStore` with epoch fencing and core-dump hardening | None | [docs.rs](https://docs.rs/unixd-secrets) |
+| [`unixd-tokio`](crates/unixd-tokio/README.md) | `Semaphore`-bounded `AsyncRpcServer`, native `AsyncRpcClient`, lock-safe `AsyncSingleFlight`, `AsyncFrameStream` | Tokio | [docs.rs](https://docs.rs/unixd-tokio) |
 
-The two crates version independently because `unixd` does not depend on `unixd-cache` at runtime.
+Dependency boundaries are enforced mechanically by `cargo-deny` `wrappers` and `mise run check:runtime-free`.
 
-## `unixd`
+## Picking a profile
 
-A single `rustix::event::poll` thread multiplexes the listening socket, wakeups, `SIGINT`/`SIGTERM`, and connected clients over capped newline-delimited JSON.
-Every accepted peer is verified against the same effective UID before any byte is read.
-
-- **Persistent sessions (`Mux`, `HubHandle`, `ReconnectingLink`):** long-lived bidirectional connections with an integer `Protocol(u32)` handshake, bounded outbound queues, coalesced updates, slow-client eviction, and zero-polling reconnects.
-- **One-shot RPC (`RpcServer`, `RpcClient`, `SingleFlight`):** bounded worker-pool request handling paired with synchronous single-flight deduplication.
-- **Two startup modes (`ListenerSource`, `Connector`, `AutoStart`):** service-manager socket activation via [launchd][launchd] or [`systemd --user`][systemd], or hardened on-demand self-spawn behind verified `flock` locks (`start.lock` and `daemon.lock`) and atomic `0600` socket creation.
-- **Idle hygiene:** configurable idle exit, bounded shutdown drain, and OS allocator trim when active work drops to zero.
-
-### Features
-
-| Feature | Adds | Pulls |
+| Consumer shape | Cargo dependency | What it pulls |
 |:--|:--|:--|
-| (default) | `Mux`, `ListenerSource`, `RpcServer`, `RpcClient`, `SingleFlight`, `Connector`, `AutoStart`, `ReconnectingLink` | `memchr`, `rustix`, `serde`, `serde_json`, `signal-hook` |
-| `service` | `launchd` and `systemd --user` unit installation and removal | `plist` (macOS), `indoc` (Linux) |
-| `secrets` | In-memory zeroized `SecretStore` with core-dump hardening (`RLIMIT_CORE=0`, `PR_SET_DUMPABLE=0`) | `secrecy` |
-| `tokio` | `AsyncRpcHandler`, `serve_async`, and `AsyncSingleFlight` | `tokio`, `tokio-util` |
-
-## `unixd-cache`
-
-A synchronous, filesystem-backed cache built for CLIs and local daemons that share one store safely across processes.
-
-- **Two freshness horizons:** serve fresh entries without hitting upstream, and serve stale entries only when upstream fails with a transient error (timeout, network error, HTTP `429`, or HTTP `5xx`).
-- **Cross-process locking:** per-key exclusive file locks prevent stampedes across separate processes, and a maintenance lock isolates `prune` and `clear`.
-- **Crash-safe private storage:** atomic rename writes with `0600` files inside `0700` `O_NOFOLLOW` directories, `CACHEDIR.TAG`, and bounded size/age LRU pruning.
-- **Zero-dependency duration config:** parses compact duration strings (`30d`, `24h`, `10m`, `0s`) directly in `Limits`.
+| Thin sync client | `unixd = { default-features = false, features = ["client"] }` | `unixd-os`, `unixd-protocol` (no `signal-hook`, no server loops) |
+| Persistent push session daemon | `unixd = { default-features = false, features = ["mux"] }` | Single-threaded `poll` `Mux`, `HubHandle`, `Connector`, `AutoStart`, `ReconnectingLink` |
+| Sync one-shot RPC daemon | `unixd = { default-features = false, features = ["rpc"] }` | Bounded worker-pool `RpcServer`, `RpcClient`, `SingleFlight` |
+| Async secret or broker daemon | `unixd = { default-features = false, features = ["tokio", "service", "secrets"] }` | `AsyncRpcServer`, `AsyncRpcClient`, `AsyncSingleFlight`, `launchd`/`systemd`, `SecretStore` |
+| Direct CLI disk cache (no daemon) | `unixd-cache` | `unixd-os`, `sha2`, `serde`, `serde_json`, `tempfile` |
 
 ## Adding to a project
 
 ```sh
 cargo add unixd
-cargo add unixd-cache
 ```
 
-Enable optional daemon capabilities only when needed:
+For a thin client with no server or signal dependencies:
 
 ```sh
-cargo add unixd --features service,secrets
+cargo add unixd --no-default-features --features client
+```
+
+For an async socket-activated daemon with cache and service install:
+
+```sh
+cargo add unixd --no-default-features --features tokio,service,cache
 ```
 
 ## Documentation
 
-- [`crates/unixd/README.md`](crates/unixd/README.md): daemon API overview and minimal RPC server example.
-- [`crates/unixd-cache/README.md`](crates/unixd-cache/README.md): cache API overview and lookup/store example.
-- [`docs/design/daemon-and-cache.md`](docs/design/daemon-and-cache.md): full architecture contract, wire protocol, and invariants.
+- [`crates/unixd/README.md`](crates/unixd/README.md): facade overview, feature table, and minimal server example.
+- [`docs/design/daemon-and-cache.md`](docs/design/daemon-and-cache.md): full architecture contract, wire envelopes, and invariants.
 - [`docs/research/`](docs/research/): historical design benchmarks and measurements.
 
 ## Platform support
@@ -69,6 +60,3 @@ macOS on Apple Silicon and Linux.
 ## License
 
 MIT.
-
-[launchd]: https://keith.github.io/xcode-man-pages/launchd.plist.5.html
-[systemd]: https://www.freedesktop.org/software/systemd/man/latest/systemd.socket.html

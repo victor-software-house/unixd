@@ -1,13 +1,17 @@
-//! Shared client queue state and thread-safe [`HubHandle`] for [`super::Mux`].
+//! Shared client queue state and thread-safe, deadlock-free [`HubHandle`] for
+//! [`super::Mux`].
 
 use std::collections::HashMap;
+use std::collections::hash_map::DefaultHasher;
 use std::fmt;
+use std::hash::{Hash, Hasher as _};
 use std::io::Write as _;
 use std::os::unix::net::UnixStream;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use unixd_os::shutdown::Shutdown;
+
 use super::conn::{ClientId, OutboundQueue};
-use crate::Shutdown;
 
 pub(crate) struct SharedState<M> {
     pub(crate) clients: HashMap<ClientId, OutboundQueue<M>>,
@@ -40,6 +44,8 @@ pub(crate) struct HubInner<M> {
 
 /// Thread-safe handle for pushing frames to connected clients and requesting
 /// daemon shutdown from any worker or feed thread.
+///
+/// Never invokes caller closures while holding its internal mutex.
 pub struct HubHandle<M> {
     pub(crate) inner: Arc<HubInner<M>>,
 }
@@ -56,7 +62,7 @@ impl<M> fmt::Debug for HubHandle<M> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("HubHandle")
             .field("clients", &self.client_count())
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
@@ -71,8 +77,8 @@ impl<M> HubHandle<M> {
         }
     }
 
-    /// Queues `message` for `id`. Returns `false` if the client is gone or
-    /// its outbound queue overflowed.
+    /// Queues `message` for `id`. Returns `false` if the client is gone or its
+    /// outbound queue overflowed.
     pub fn send(&self, id: ClientId, message: M) -> bool {
         let ok = lock(&self.inner.state)
             .clients
@@ -82,21 +88,21 @@ impl<M> HubHandle<M> {
         ok
     }
 
-    /// Offers a replaceable snapshot to `id` without disconnecting a slow
-    /// reader: replaces an existing matching queued frame, or skips once the
-    /// queue passes half capacity.
-    pub fn offer_coalesced(
-        &self,
-        id: ClientId,
-        matches: impl FnMut(&M) -> bool,
-        message: M,
-    ) -> bool {
+    /// Offers a replaceable snapshot tagged with `slot` (such as a file path
+    /// or view key) without disconnecting a slow reader: replaces any queued
+    /// frame for the same `slot`, or skips once the queue passes half
+    /// capacity.
+    ///
+    /// Computes the slot hash outside the internal lock so no caller `Hash`
+    /// impl runs under the mutex.
+    pub fn offer_coalesced(&self, id: ClientId, slot: impl Hash, message: M) -> bool {
+        let mut hasher = DefaultHasher::new();
+        slot.hash(&mut hasher);
+        let key = hasher.finish();
         let (alive, wake) = lock(&self.inner.state)
             .clients
             .get_mut(&id)
-            .map_or((false, false), |queue| {
-                queue.offer_coalesced(matches, message)
-            });
+            .map_or((false, false), |queue| queue.offer_coalesced(key, message));
         if wake {
             self.wake();
         }
@@ -117,14 +123,20 @@ impl<M> HubHandle<M> {
     }
 
     /// Queues a clone of `message` for every admitted client accepted by
-    /// `predicate`.
+    /// `predicate`. Evaluates `predicate` outside the internal mutex so
+    /// re-entrant calls into `HubHandle` cannot deadlock.
     pub fn send_matching(&self, mut predicate: impl FnMut(ClientId) -> bool, message: &M)
     where
         M: Clone,
     {
+        let mut targets: Vec<ClientId> = lock(&self.inner.state).clients.keys().copied().collect();
+        targets.retain(|&id| predicate(id));
+        if targets.is_empty() {
+            return;
+        }
         let mut state = lock(&self.inner.state);
-        for (&id, queue) in &mut state.clients {
-            if predicate(id) {
+        for id in targets {
+            if let Some(queue) = state.clients.get_mut(&id) {
                 let _ = queue.push(message.clone());
             }
         }

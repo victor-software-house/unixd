@@ -1,5 +1,5 @@
 # Changes here will be overwritten by Copier; edit with `copier update --data`.
-_commit: v0.0.171
+_commit: v0.0.175
 _src_path: https://github.com/victor-software-house/templates.git
 build_os: linux
 cargo_min_publish_age: 3 days
@@ -9,7 +9,37 @@ ci_runner: github-hosted
 clippy_disallowed_methods: []
 clippy_disallowed_types: []
 default_branch: main
-deny_bans: []
+deny_bans:
+-   crate: tokio
+    reason: only unixd-tokio may depend on tokio so every other crate stays runtime-free
+    wrappers:
+    - unixd-tokio
+    - tokio-util
+-   crate: tokio-util
+    reason: only unixd-tokio may depend on tokio-util
+    wrappers:
+    - unixd-tokio
+-   crate: secrecy
+    reason: only unixd-secrets may depend on secrecy
+    wrappers:
+    - unixd-secrets
+-   crate: plist
+    reason: only unixd-service may depend on plist
+    wrappers:
+    - unixd-service
+-   crate: indoc
+    reason: only unixd-service may depend on indoc
+    wrappers:
+    - unixd-service
+-   crate: sha2
+    reason: only unixd-cache may depend on sha2
+    wrappers:
+    - unixd-cache
+-   crate: signal-hook
+    reason: only unixd server features may depend on signal-hook so thin clients never
+        pull it
+    wrappers:
+    - unixd
 deny_ignore: []
 deny_licenses: []
 feature_sets: []

@@ -77,7 +77,7 @@ fn length_prefixed_codec_round_trips_and_rejects_oversize_before_buffering() {
         codec.decode(&mut wire, 0, 16 * 1024),
         DecodeStep::Frame(payload)
     );
-    assert!(wire.is_empty());
+    assert_eq!(wire, b"");
 
     // Header announcing 32 KiB under a 16 KiB cap fails immediately with only 4
     // bytes received.

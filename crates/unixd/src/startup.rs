@@ -1,4 +1,4 @@
-//! Unified listener acquisition for both service-manager socket activation
+//! Unified listener acquisition for verified service-manager socket activation
 //! (`launchd` / `systemd --user`) and hardened self-spawn behind verified
 //! kernel flocks.
 
@@ -8,58 +8,64 @@ use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::{env, error, fmt, fs, io, path};
 
-use crate::platform::lock::{InstanceLock, LockError};
-use crate::platform::socket::{SocketProbe, bind_private_socket, ensure_private_dir, probe_socket};
-use crate::platform::sys::{detach_session, raise_nofile_limit};
+use unixd_os::hardening::{detach_session, raise_nofile_limit};
+use unixd_os::lock::{InstanceLock, LockError};
+use unixd_os::private::{PathError, ensure_private_dir};
+use unixd_os::socket::{SocketProbe, bind_private_socket, probe_socket, verify_activated_socket};
 
-/// Readiness line written to stdout by a managed daemon once its socket is
-/// bound and accepting connections.
+/// Readiness line written by a managed daemon once its socket is bound.
 pub(crate) const READY_LINE: &str = "ready";
 
-/// Default lock file name held by a managed daemon in its runtime directory.
+/// Instance lock file name held by a managed daemon inside its runtime dir.
 pub(crate) const DAEMON_LOCK_NAME: &str = "daemon.lock";
 
-/// Default lock file name held by a client while spawning a managed daemon.
-pub(crate) const START_LOCK_NAME: &str = "start.lock";
+/// How a managed daemon announces that its listening socket is ready.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ReadyNotify {
+    /// Do not write any readiness line (for interactive runs or tests).
+    None,
+    /// Write `ready\n` to standard output and flush once bound.
+    #[default]
+    Stdout,
+}
 
 /// How a daemon obtains its listening Unix socket.
 #[derive(Debug)]
 pub enum ListenerSource {
-    /// Adopt the listening socket passed on standard input by `launchd`
-    /// (`inetdCompatibility` `Wait = true`) or `systemd --user`
-    /// (`StandardInput=socket`). Changes working directory to `/` and never
-    /// unlinks the socket on exit.
+    /// Adopt and verify the listening socket passed on standard input by
+    /// `launchd` (`inetdCompatibility` `Wait = true`) or `systemd --user`
+    /// (`StandardInput=socket`). Verifies `0600` socket permissions inside a
+    /// `0700` user-owned directory, moves to `/`, raises `RLIMIT_NOFILE`, and
+    /// never unlinks the socket on exit.
     Activated,
     /// Bind and own a private `0600` socket inside a `0700` runtime directory
-    /// under a verified `daemon.lock` instance lock. Unlinks the socket on
-    /// clean exit while still holding the lock.
+    /// under a verified `daemon.lock` instance lock with host listen backlog.
+    /// Unlinks the socket on clean exit while still holding the lock.
     Managed {
         /// Private runtime directory holding the socket and `daemon.lock`.
         dir: PathBuf,
         /// Socket file name inside `dir` (for example `daemon.sock`).
         socket_name: String,
-        /// Detach session with `setsid` and change working directory to `/`.
-        /// Set to `true` for real daemons and `false` for in-process tests.
+        /// Detach session with `setsid` and move to `/`.
         detach: bool,
-        /// Write `ready\n` to stdout once bound so a spawning client can
-        /// connect immediately without polling.
-        notify_ready: bool,
+        /// Readiness notification policy.
+        ready_notify: ReadyNotify,
     },
-    /// Serve an already-bound `UnixListener` (useful for tests or custom
-    /// supervisor integrations). Never unlinks any socket path.
+    /// Serve an already-bound `UnixListener` (for tests or custom
+    /// supervisors). Never unlinks any socket path.
     Bound(UnixListener),
 }
 
 impl ListenerSource {
     /// Standard production self-spawn configuration: detaches into its own
-    /// session, moves to `/`, binds `<dir>/<socket_name>`, and prints `ready`
-    /// on stdout.
+    /// session, moves to `/`, binds `<dir>/<socket_name>`, and writes `ready`
+    /// to stdout.
     pub fn managed(dir: impl Into<PathBuf>, socket_name: impl Into<String>) -> Self {
         Self::Managed {
             dir: dir.into(),
             socket_name: socket_name.into(),
             detach: true,
-            notify_ready: true,
+            ready_notify: ReadyNotify::Stdout,
         }
     }
 
@@ -69,8 +75,8 @@ impl ListenerSource {
     ///
     /// [`StartupError::AlreadyRunning`] if another managed daemon holds
     /// `daemon.lock` or answers on the socket, [`StartupError::UnsafePath`] if
-    /// the directory or lock is a symlink or owned by another user, or
-    /// [`StartupError::Io`] on OS failure.
+    /// the directory, lock, or activated socket is not private to the current
+    /// user, or [`StartupError::Io`] on OS failure.
     pub fn bind(self) -> Result<BoundListener, StartupError> {
         match self {
             Self::Activated => {
@@ -78,6 +84,7 @@ impl ListenerSource {
                 let _ = raise_nofile_limit();
                 let owned = io::stdin().as_fd().try_clone_to_owned()?;
                 let listener = UnixListener::from(owned);
+                verify_activated_socket(&listener)?;
                 listener.set_nonblocking(true)?;
                 Ok(BoundListener {
                     listener,
@@ -91,12 +98,12 @@ impl ListenerSource {
                 dir,
                 socket_name,
                 detach,
-                notify_ready,
+                ready_notify,
             } => bind_managed(&ManagedConfig {
                 dir: &dir,
                 socket_name: &socket_name,
                 detach,
-                notify_ready,
+                ready_notify,
             }),
             Self::Bound(listener) => {
                 listener.set_nonblocking(true)?;
@@ -116,7 +123,7 @@ struct ManagedConfig<'a> {
     dir: &'a Path,
     socket_name: &'a str,
     detach: bool,
-    notify_ready: bool,
+    ready_notify: ReadyNotify,
 }
 
 fn bind_managed(cfg: &ManagedConfig<'_>) -> Result<BoundListener, StartupError> {
@@ -140,10 +147,13 @@ fn bind_managed(cfg: &ManagedConfig<'_>) -> Result<BoundListener, StartupError> 
         SocketProbe::Live => return Err(StartupError::AlreadyRunning),
     }
     let listener = bind_private_socket(&socket_path)?;
-    if cfg.notify_ready {
-        let mut out = io::stdout();
-        writeln!(out, "{READY_LINE}")?;
-        out.flush()?;
+    match cfg.ready_notify {
+        ReadyNotify::None => {}
+        ReadyNotify::Stdout => {
+            let mut out = io::stdout();
+            writeln!(out, "{READY_LINE}")?;
+            out.flush()?;
+        }
     }
     Ok(BoundListener {
         listener,
@@ -155,8 +165,7 @@ fn bind_managed(cfg: &ManagedConfig<'_>) -> Result<BoundListener, StartupError> 
 }
 
 /// An acquired non-blocking `UnixListener` together with any managed instance
-/// lock and owned socket path. Dropping it removes the socket file (for
-/// [`ListenerSource::Managed`] only) before releasing `daemon.lock`.
+/// lock and owned socket path.
 #[derive(Debug)]
 pub struct BoundListener {
     listener: UnixListener,
@@ -176,16 +185,11 @@ impl BoundListener {
         self.guard.owned_socket.as_deref()
     }
 
-    /// Consumes the wrapper and returns its parts so a server can drop the
-    /// listener (stopping accept) before draining connections and releasing
-    /// the lock.
     pub(crate) fn into_parts(self) -> (UnixListener, ListenerGuard) {
         (self.listener, self.guard)
     }
 }
 
-/// Holds the managed socket path and instance lock across drain so the socket
-/// is removed and `daemon.lock` is released only once drain completes.
 #[derive(Debug)]
 pub(crate) struct ListenerGuard {
     owned_socket: Option<PathBuf>,
@@ -200,14 +204,14 @@ impl Drop for ListenerGuard {
     }
 }
 
-/// Why starting or running a daemon failed.
+/// Why acquiring a listener or starting a daemon failed.
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum StartupError {
     /// Another daemon already holds `daemon.lock` or answers on the socket.
     AlreadyRunning,
-    /// The runtime directory or lock path is a symlink or owned by another
-    /// user.
+    /// The runtime directory, lock path, or activated socket is not private to
+    /// the current user.
     UnsafePath,
     /// An underlying OS error.
     Io(io::Error),
@@ -238,12 +242,21 @@ impl From<io::Error> for StartupError {
     }
 }
 
+impl From<PathError> for StartupError {
+    fn from(error: PathError) -> Self {
+        match error {
+            PathError::Io(io_error) => Self::Io(io_error),
+            PathError::UnsafePath | _ => Self::UnsafePath,
+        }
+    }
+}
+
 impl From<LockError> for StartupError {
     fn from(error: LockError) -> Self {
         match error {
             LockError::AlreadyHeld => Self::AlreadyRunning,
-            LockError::UnsafePath => Self::UnsafePath,
             LockError::Io(io_error) => Self::Io(io_error),
+            LockError::UnsafePath | _ => Self::UnsafePath,
         }
     }
 }

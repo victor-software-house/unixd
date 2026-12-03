@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::fs::File;
 use std::io::{BufRead as _, BufReader, Read as _};
 use std::path::Path;
@@ -71,7 +72,8 @@ pub(crate) struct Written<'a, T: ?Sized> {
 pub(crate) struct RawEntry<'a> {
     pub(crate) format: u8,
     pub(crate) schema: u32,
-    pub(crate) namespace: &'a str,
+    #[serde(borrow)]
+    pub(crate) namespace: Cow<'a, str>,
     pub(crate) digest: &'a str,
     pub(crate) stored_at_ms: u64,
     pub(crate) fresh_until_ms: u64,

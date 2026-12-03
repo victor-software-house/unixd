@@ -1,73 +1,79 @@
-//! Blocking session connector with peer-UID verification, `Hello`/`HelloReply`
-//! protocol handshake, safe older-daemon replacement, and `start.lock`
-//! auto-start.
+//! Blocking session connector with peer-UID verification, `ProtocolRange`
+//! handshake, hardened `AutoStart`, and 64 KiB buffered [`SessionClient`].
 
-use std::cmp::Ordering;
 use std::ffi::OsString;
-use std::io::{BufRead as _, BufReader};
-use std::net::Shutdown;
-use std::os::unix::net::UnixStream;
+use std::io;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::sync::mpsc;
 use std::time::{Duration, Instant};
-use std::{io, thread};
 
 use serde::Serialize;
 use serde::de::DeserializeOwned;
+use unixd_os::identity::{peer_uid, trusted_listener};
+use unixd_os::lock::{StartLock, wait_for_release, wait_for_socket_closed};
+use unixd_os::process::{SpawnSpec, spawn_and_wait_ready};
+use unixd_os::socket::connect_with_timeout;
+use unixd_protocol::stream::remaining;
+use unixd_protocol::{
+    FrameCodec, FrameStream, FrameWriter, Hello, HelloReply, Limits, NdjsonCodec, Protocol, Refusal,
+};
 
-use super::error::{ConnectError, encode_frame, map_frame_err};
-use crate::Limits;
-use crate::frame::{read_blocking_exact, remaining, write_blocking};
-use crate::platform::lock::{StartLock, wait_for_release, wait_for_socket_closed};
-use crate::platform::sys::{connect_with_timeout, peer_uid, trusted_listener};
-use crate::server::{DAEMON_LOCK_NAME, READY_LINE, START_LOCK_NAME};
-use crate::wire::{Hello, HelloReply, Protocol};
+use super::error::{ConnectError, map_frame_err};
 
-/// Configuration for spawning a managed daemon when no daemon answers on the
-/// socket or after an older-protocol daemon stops.
-#[derive(Clone, Debug)]
+const DAEMON_LOCK_NAME: &str = "daemon.lock";
+const START_LOCK_NAME: &str = "start.lock";
+
+/// Configuration for spawning a managed daemon behind `start.lock` when no
+/// daemon listens or after an older-protocol daemon exits.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AutoStart {
-    /// Executable path to launch (for example `std::env::current_exe()`).
-    pub program: PathBuf,
-    /// Arguments passed to `program` (for example `["daemon"]`).
-    pub args: Vec<OsString>,
-    /// Environment variables removed from the spawned daemon so terminal or
-    /// caller-specific variables do not leak into it.
-    pub env_remove: Vec<OsString>,
-    /// Maximum wait for the spawned daemon to print its `ready` line.
-    pub ready_timeout: Duration,
+    /// Hardened process spawn specification (`program`, `args`, `cwd`,
+    /// `env_policy`, `env_set`, `detach`, `ready_line`, `ready_timeout`).
+    pub spec: SpawnSpec,
     /// Optional runtime directory holding `start.lock` and `daemon.lock`.
     /// Defaults to the parent directory of the socket path.
     pub runtime_dir: Option<PathBuf>,
 }
 
 impl AutoStart {
-    /// Creates an auto-start configuration with a 5-second readiness timeout.
+    /// Creates an auto-start configuration from `program` and `args` with
+    /// hardened defaults (`cwd = "/"`, `detach = true`, 5-second timeout).
     pub fn new(
         program: impl Into<PathBuf>,
         args: impl IntoIterator<Item = impl Into<OsString>>,
     ) -> Self {
         Self {
-            program: program.into(),
-            args: args.into_iter().map(Into::into).collect(),
-            env_remove: Vec::new(),
-            ready_timeout: Duration::from_secs(5),
+            spec: SpawnSpec::new(program, args),
             runtime_dir: None,
         }
     }
 
-    /// Adds environment variable names to strip from the spawned daemon.
+    /// Creates an auto-start configuration from a pre-built [`SpawnSpec`].
+    #[must_use]
+    pub const fn from_spec(spec: SpawnSpec) -> Self {
+        Self {
+            spec,
+            runtime_dir: None,
+        }
+    }
+
+    /// Strips the named environment variables from the spawned daemon.
     #[must_use]
     pub fn remove_env(mut self, names: impl IntoIterator<Item = impl Into<OsString>>) -> Self {
-        self.env_remove.extend(names.into_iter().map(Into::into));
+        self.spec = self.spec.remove_env(names);
+        self
+    }
+
+    /// Sets an environment variable on the spawned daemon.
+    #[must_use]
+    pub fn env(mut self, key: impl Into<OsString>, value: impl Into<OsString>) -> Self {
+        self.spec = self.spec.env(key, value);
         self
     }
 
     /// Overrides the readiness wait timeout.
     #[must_use]
     pub const fn with_ready_timeout(mut self, timeout: Duration) -> Self {
-        self.ready_timeout = timeout;
+        self.spec.ready_timeout = timeout;
         self
     }
 
@@ -78,39 +84,9 @@ impl AutoStart {
         self
     }
 
-    pub(crate) fn spawn_and_wait(&self) -> Result<(), ConnectError> {
-        let mut command = Command::new(&self.program);
-        command
-            .args(&self.args)
-            .current_dir("/")
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null());
-        for name in &self.env_remove {
-            command.env_remove(name);
-        }
-        let mut child = command.spawn().map_err(ConnectError::Spawn)?;
-        let Some(stdout) = child.stdout.take() else {
-            return Err(ConnectError::NotReady);
-        };
-        let (tx, rx) = mpsc::channel();
-        thread::spawn(move || {
-            let mut reader = BufReader::new(stdout);
-            let mut line = String::new();
-            let ready = loop {
-                line.clear();
-                match reader.read_line(&mut line) {
-                    Ok(0) | Err(_) => break false,
-                    Ok(_) if line.trim() == READY_LINE => break true,
-                    Ok(_) => {}
-                }
-            };
-            let _ = tx.send(ready);
-        });
-        match rx.recv_timeout(self.ready_timeout) {
-            Ok(true) => Ok(()),
-            Ok(false) | Err(_) => Err(ConnectError::NotReady),
-        }
+    pub(crate) fn spawn_and_wait(&self, deadline: Option<Instant>) -> Result<(), ConnectError> {
+        spawn_and_wait_ready(&self.spec, deadline)?;
+        Ok(())
     }
 
     pub(crate) fn resolve_dir(&self, socket_path: &Path) -> Option<PathBuf> {
@@ -122,50 +98,71 @@ impl AutoStart {
 
 /// Result of attempting to connect and complete a [`Hello`] handshake.
 #[derive(Debug)]
-pub enum ConnectOutcome<W> {
-    /// Connected and welcomed by a matching-protocol daemon.
+pub enum ConnectOutcome<W, C = NdjsonCodec> {
+    /// Connected and welcomed at `protocol`.
     Welcomed {
-        /// Connected session stream for sending and receiving NDJSON frames.
-        client: SessionClient,
-        /// Welcome payload returned by [`crate::SessionHandler::on_connect`].
+        /// Negotiated protocol version.
+        protocol: Protocol,
+        /// 64 KiB buffered session stream retaining any pipelined server
+        /// frames.
+        client: SessionClient<C>,
+        /// Welcome metadata returned by the daemon handler.
         welcome: W,
     },
-    /// A newer-protocol daemon is running; this client must stay quiet and
-    /// not stop it.
+    /// A newer-protocol daemon is running (`min > client_protocol`); stay
+    /// quiet and do not stop it.
     DaemonNewer {
-        /// Protocol version spoken by the running daemon.
-        daemon_protocol: Protocol,
+        /// Minimum protocol spoken by the running daemon.
+        min: Protocol,
+        /// Maximum protocol spoken by the running daemon.
+        max: Protocol,
     },
-    /// An older-protocol daemon refused this client and no replacement
-    /// shutdown callback or auto-start stopped it.
+    /// An older-protocol daemon refused this client (`max < client_protocol`)
+    /// and no replacement stopped it.
     DaemonOlder {
-        /// Protocol version spoken by the running daemon.
-        daemon_protocol: Protocol,
+        /// Minimum protocol spoken by the running daemon.
+        min: Protocol,
+        /// Maximum protocol spoken by the running daemon.
+        max: Protocol,
     },
-    /// The daemon speaks the same protocol but its handler returned
-    /// [`crate::Refuse`].
-    Refused,
+    /// The daemon speaks a compatible protocol but its application handler
+    /// rejected this client.
+    Rejected {
+        /// Machine-readable rejection code.
+        code: String,
+        /// Human-readable reason.
+        message: String,
+    },
 }
 
-/// Connects to a persistent [`crate::Mux`] daemon socket, validating peer
-/// identity, performing the [`Hello`]/[`HelloReply`] handshake, and optionally
+/// Connects to a persistent session daemon socket, validating peer UID,
+/// performing the [`Hello`]/[`HelloReply`] handshake, and optionally
 /// auto-starting a managed daemon.
 #[derive(Clone, Debug)]
-pub struct Connector {
+pub struct Connector<C = NdjsonCodec> {
     socket: PathBuf,
     protocol: Protocol,
+    codec: C,
     limits: Limits,
     deadline: Duration,
     auto_start: Option<AutoStart>,
 }
 
-impl Connector {
-    /// Creates a connector for `socket` speaking `protocol`, with default
-    /// [`Limits`] and a 5-second handshake deadline.
+impl Connector<NdjsonCodec> {
+    /// Creates an NDJSON connector for `socket` speaking `protocol`, with
+    /// default [`Limits`] and a 5-second connect/handshake deadline.
     pub fn new(socket: impl Into<PathBuf>, protocol: Protocol) -> Self {
+        Self::with_codec(socket, protocol, NdjsonCodec)
+    }
+}
+
+impl<C: FrameCodec> Connector<C> {
+    /// Creates a connector using a custom [`FrameCodec`].
+    pub fn with_codec(socket: impl Into<PathBuf>, protocol: Protocol, codec: C) -> Self {
         Self {
             socket: socket.into(),
             protocol,
+            codec,
             limits: Limits::default(),
             deadline: Duration::from_secs(5),
             auto_start: None,
@@ -196,24 +193,25 @@ impl Connector {
     /// Connects and completes the [`Hello`] handshake.
     ///
     /// When an older-protocol daemon refuses the handshake and `stop_older`
-    /// returns `true` after requesting it to shut down (for example by sending
-    /// a shutdown frame over the stream or signaling it), `connect` waits for
-    /// `daemon.lock` release and spawns the new daemon through [`AutoStart`].
+    /// returns `true` after requesting shutdown, `connect` waits for
+    /// `daemon.lock` release and starts the replacement daemon through
+    /// [`AutoStart`].
     ///
     /// # Errors
     ///
-    /// [`ConnectError`] on transport, timeout, peer-UID, serialization, or
+    /// [`ConnectError`] on transport, timeout, peer-UID, encoding, or
     /// auto-start failures.
     pub fn connect<M, W>(
         &self,
         meta: &M,
-        mut stop_older: impl FnMut(&mut SessionClient, Protocol) -> bool,
-    ) -> Result<ConnectOutcome<W>, ConnectError>
+        mut stop_older: impl FnMut(&mut SessionClient<C>, Protocol) -> bool,
+    ) -> Result<ConnectOutcome<W, C>, ConnectError>
     where
         M: Serialize,
         W: DeserializeOwned,
     {
-        if let Some(outcome) = self.try_join(meta, &mut stop_older)? {
+        let deadline = Instant::now() + self.deadline;
+        if let Some(outcome) = self.try_join(meta, deadline, &mut stop_older)? {
             return Ok(outcome);
         }
         let Some(auto) = &self.auto_start else {
@@ -223,78 +221,112 @@ impl Connector {
             .resolve_dir(&self.socket)
             .ok_or(ConnectError::Unavailable)?;
         let _start_lock = StartLock::acquire(dir.join(START_LOCK_NAME))?;
-        if let Some(outcome) = self.try_join(meta, &mut stop_older)? {
+        if let Some(outcome) = self.try_join(meta, deadline, &mut stop_older)? {
             return Ok(outcome);
         }
-        auto.spawn_and_wait()?;
-        self.try_join_once(meta)?.ok_or(ConnectError::Unavailable)
+        let spawn_deadline = Instant::now() + auto.spec.ready_timeout.max(self.deadline);
+        #[cfg(feature = "tracing")]
+        tracing::debug!("unixd.client.autostart");
+        auto.spawn_and_wait(Some(spawn_deadline))?;
+        self.try_join_once(meta, spawn_deadline)?
+            .ok_or(ConnectError::Unavailable)
     }
 
     fn try_join<M, W>(
         &self,
         meta: &M,
-        stop_older: &mut impl FnMut(&mut SessionClient, Protocol) -> bool,
-    ) -> Result<Option<ConnectOutcome<W>>, ConnectError>
+        deadline: Instant,
+        stop_older: &mut impl FnMut(&mut SessionClient<C>, Protocol) -> bool,
+    ) -> Result<Option<ConnectOutcome<W, C>>, ConnectError>
     where
         M: Serialize,
         W: DeserializeOwned,
     {
-        let Some(outcome) = self.try_join_raw(meta)? else {
+        let Some(outcome) = self.try_join_raw(meta, deadline)? else {
             return Ok(None);
         };
         match outcome {
-            RawJoin::Welcomed(client, welcome) => {
-                Ok(Some(ConnectOutcome::Welcomed { client, welcome }))
+            RawJoin::Welcomed {
+                protocol,
+                client,
+                welcome,
+            } => Ok(Some(ConnectOutcome::Welcomed {
+                protocol,
+                client,
+                welcome,
+            })),
+            RawJoin::Rejected { code, message } => {
+                Ok(Some(ConnectOutcome::Rejected { code, message }))
             }
-            RawJoin::Refused(mut client, theirs) => match theirs.cmp(&self.protocol) {
-                Ordering::Greater => Ok(Some(ConnectOutcome::DaemonNewer {
-                    daemon_protocol: theirs,
-                })),
-                Ordering::Equal => Ok(Some(ConnectOutcome::Refused)),
-                Ordering::Less => {
-                    if self.auto_start.is_none() || !stop_older(&mut client, theirs) {
-                        return Ok(Some(ConnectOutcome::DaemonOlder {
-                            daemon_protocol: theirs,
-                        }));
+            RawJoin::ProtocolMismatch {
+                mut client,
+                min,
+                max,
+            } => {
+                if min > self.protocol {
+                    return Ok(Some(ConnectOutcome::DaemonNewer { min, max }));
+                }
+                if max < self.protocol {
+                    if self.auto_start.is_none() || !stop_older(&mut client, max) {
+                        return Ok(Some(ConnectOutcome::DaemonOlder { min, max }));
                     }
                     drop(client);
-                    self.wait_for_old_daemon_exit()?;
-                    Ok(None)
+                    self.wait_for_old_daemon_exit(deadline)?;
+                    return Ok(None);
                 }
-            },
+                Ok(Some(ConnectOutcome::DaemonNewer { min, max }))
+            }
         }
     }
 
-    fn try_join_once<M, W>(&self, meta: &M) -> Result<Option<ConnectOutcome<W>>, ConnectError>
+    fn try_join_once<M, W>(
+        &self,
+        meta: &M,
+        deadline: Instant,
+    ) -> Result<Option<ConnectOutcome<W, C>>, ConnectError>
     where
         M: Serialize,
         W: DeserializeOwned,
     {
-        let Some(outcome) = self.try_join_raw(meta)? else {
+        let Some(outcome) = self.try_join_raw(meta, deadline)? else {
             return Ok(None);
         };
         match outcome {
-            RawJoin::Welcomed(client, welcome) => {
-                Ok(Some(ConnectOutcome::Welcomed { client, welcome }))
+            RawJoin::Welcomed {
+                protocol,
+                client,
+                welcome,
+            } => Ok(Some(ConnectOutcome::Welcomed {
+                protocol,
+                client,
+                welcome,
+            })),
+            RawJoin::Rejected { code, message } => {
+                Ok(Some(ConnectOutcome::Rejected { code, message }))
             }
-            RawJoin::Refused(_, theirs) => match theirs.cmp(&self.protocol) {
-                Ordering::Greater => Ok(Some(ConnectOutcome::DaemonNewer {
-                    daemon_protocol: theirs,
-                })),
-                Ordering::Less => Ok(Some(ConnectOutcome::DaemonOlder {
-                    daemon_protocol: theirs,
-                })),
-                Ordering::Equal => Ok(Some(ConnectOutcome::Refused)),
-            },
+            RawJoin::ProtocolMismatch {
+                client: _,
+                min,
+                max,
+            } => {
+                if max < self.protocol {
+                    Ok(Some(ConnectOutcome::DaemonOlder { min, max }))
+                } else {
+                    Ok(Some(ConnectOutcome::DaemonNewer { min, max }))
+                }
+            }
         }
     }
 
-    fn try_join_raw<M, W>(&self, meta: &M) -> Result<Option<RawJoin<W>>, ConnectError>
+    fn try_join_raw<M, W>(
+        &self,
+        meta: &M,
+        deadline: Instant,
+    ) -> Result<Option<RawJoin<W, C>>, ConnectError>
     where
         M: Serialize,
         W: DeserializeOwned,
     {
-        let deadline = Instant::now() + self.deadline;
         let timeout = remaining(Some(deadline)).map_err(map_frame_err)?;
         let stream = match connect_with_timeout(&self.socket, timeout) {
             Ok(stream) => stream,
@@ -312,34 +344,41 @@ impl Connector {
         if !trusted_listener(uid) {
             return Err(ConnectError::PeerMismatch);
         }
+        let mut framed = FrameStream::with_codec(
+            stream,
+            self.codec.clone(),
+            self.limits.max_frame_bytes,
+            self.limits.retained_buffer_bytes,
+        );
         let hello = Hello {
             protocol: self.protocol,
             meta,
         };
-        let frame = encode_frame(&hello, self.limits.max_frame_bytes)?;
-        write_blocking(&stream, Some(deadline), &frame).map_err(map_frame_err)?;
-        let line = read_blocking_exact(&stream, Some(deadline), self.limits.max_frame_bytes)
+        framed
+            .write_json(&hello, Some(deadline))
             .map_err(map_frame_err)?;
-        let _ = stream.set_read_timeout(None);
-        let _ = stream.set_write_timeout(None);
-        #[expect(
-            clippy::map_err_ignore,
-            reason = "parser errors can quote peer bytes, which transport errors must not echo"
-        )]
-        let reply: HelloReply<W> =
-            serde_json::from_slice(&line).map_err(|_| ConnectError::InvalidFrame)?;
-        let client = SessionClient {
-            stream,
-            max_frame_bytes: self.limits.max_frame_bytes,
-        };
+        let reply: HelloReply<W> = framed.read_json(Some(deadline)).map_err(map_frame_err)?;
+        framed.clear_timeouts();
+        let client = SessionClient { stream: framed };
         match reply {
-            HelloReply::Welcome(welcome) => Ok(Some(RawJoin::Welcomed(client, welcome))),
-            HelloReply::Refused { protocol } => Ok(Some(RawJoin::Refused(client, protocol))),
+            HelloReply::Welcome {
+                protocol,
+                meta: welcome,
+            } => Ok(Some(RawJoin::Welcomed {
+                protocol,
+                client,
+                welcome,
+            })),
+            HelloReply::Refused(Refusal::ProtocolMismatch { min, max }) => {
+                Ok(Some(RawJoin::ProtocolMismatch { client, min, max }))
+            }
+            HelloReply::Refused(Refusal::Rejected { code, message }) => {
+                Ok(Some(RawJoin::Rejected { code, message }))
+            }
         }
     }
 
-    fn wait_for_old_daemon_exit(&self) -> Result<(), ConnectError> {
-        let deadline = Instant::now() + self.deadline;
+    fn wait_for_old_daemon_exit(&self, deadline: Instant) -> Result<(), ConnectError> {
         let dir = self
             .auto_start
             .as_ref()
@@ -347,8 +386,7 @@ impl Connector {
         if let Some(dir) = dir {
             let lock_path = dir.join(DAEMON_LOCK_NAME);
             if lock_path.exists() {
-                let released = wait_for_release(&lock_path, deadline)?;
-                if !released {
+                if !wait_for_release(&lock_path, deadline)? {
                     return Err(ConnectError::Timeout);
                 }
                 return Ok(());
@@ -362,39 +400,51 @@ impl Connector {
     }
 }
 
-enum RawJoin<W> {
-    Welcomed(SessionClient, W),
-    Refused(SessionClient, Protocol),
+enum RawJoin<W, C> {
+    Welcomed {
+        protocol: Protocol,
+        client: SessionClient<C>,
+        welcome: W,
+    },
+    ProtocolMismatch {
+        client: SessionClient<C>,
+        min: Protocol,
+        max: Protocol,
+    },
+    Rejected {
+        code: String,
+        message: String,
+    },
 }
 
-/// Connected bidirectional NDJSON session stream returned by [`Connector`].
+/// 64 KiB buffered bidirectional session stream returned by [`Connector`].
 #[derive(Debug)]
-pub struct SessionClient {
-    stream: UnixStream,
-    max_frame_bytes: usize,
+pub struct SessionClient<C = NdjsonCodec> {
+    stream: FrameStream<C>,
 }
 
-impl SessionClient {
+impl<C: FrameCodec> SessionClient<C> {
     /// Sends one JSON frame with an optional write timeout.
     ///
     /// # Errors
     ///
-    /// [`ConnectError`] if encoding, size cap, timeout, or socket write fails.
+    /// [`ConnectError`] on encoding, cap, timeout, or write failure.
     pub fn send<T: Serialize>(
         &mut self,
         message: &T,
         timeout: Option<Duration>,
     ) -> Result<(), ConnectError> {
-        let frame = encode_frame(message, self.max_frame_bytes)?;
         let deadline = timeout.map(|d| Instant::now() + d);
-        write_blocking(&self.stream, deadline, &frame).map_err(map_frame_err)
+        self.stream
+            .write_json(message, deadline)
+            .map_err(map_frame_err)
     }
 
     /// Reads the next JSON frame with an optional read timeout.
     ///
     /// # Errors
     ///
-    /// [`ConnectError::Closed`] on clean EOF, [`ConnectError::Timeout`],
+    /// [`ConnectError::Closed`], [`ConnectError::Timeout`],
     /// [`ConnectError::FrameTooLarge`], [`ConnectError::InvalidFrame`], or
     /// [`ConnectError::Io`].
     pub fn recv<T: DeserializeOwned>(
@@ -402,29 +452,21 @@ impl SessionClient {
         timeout: Option<Duration>,
     ) -> Result<T, ConnectError> {
         let deadline = timeout.map(|d| Instant::now() + d);
-        let line = read_blocking_exact(&self.stream, deadline, self.max_frame_bytes)
-            .map_err(map_frame_err)?;
-        #[expect(
-            clippy::map_err_ignore,
-            reason = "parser errors can quote peer bytes, which transport errors must not echo"
-        )]
-        serde_json::from_slice(&line).map_err(|_| ConnectError::InvalidFrame)
+        self.stream.read_json(deadline).map_err(map_frame_err)
     }
 
-    /// Splits into independent cloned reader and writer handles.
+    /// Clones the write half into an independent [`FrameWriter`] while keeping
+    /// buffered unread bytes intact on this reader.
     ///
     /// # Errors
     ///
-    /// An I/O error if cloning the underlying socket descriptor fails.
-    pub fn try_clone(&self) -> io::Result<Self> {
-        Ok(Self {
-            stream: self.stream.try_clone()?,
-            max_frame_bytes: self.max_frame_bytes,
-        })
+    /// Returns an OS I/O error if cloning the descriptor fails.
+    pub fn clone_writer(&self) -> io::Result<FrameWriter<C>> {
+        self.stream.clone_writer()
     }
 
-    /// Shuts down both directions of the underlying Unix socket.
+    /// Shuts down both directions of the underlying socket.
     pub fn shutdown(&self) {
-        let _ = self.stream.shutdown(Shutdown::Both);
+        self.stream.shutdown_both();
     }
 }

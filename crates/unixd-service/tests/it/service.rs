@@ -45,9 +45,49 @@ fn systemd_units_render_env_working_dir_and_restart_limits() {
     assert!(socket_unit.contains("TriggerLimitBurst=200"));
     assert!(socket_unit.contains("SocketMode=0600"));
     assert!(service_unit.contains("StartLimitBurst=100"));
-    assert!(service_unit.contains(r#"WorkingDirectory="/srv/tether""#));
+    assert!(service_unit.contains("WorkingDirectory=/srv/tether"));
     assert!(service_unit.contains(r#"Environment="PATH=/usr/local/bin:/usr/bin""#));
-    assert!(service_unit.contains(r#"Environment="FOO=a$$b%%c""#));
+    assert!(service_unit.contains(r#"Environment="FOO=a$b%%c""#));
+
+    // Embedded newline in Environment value is rejected to prevent directive
+    // injection.
+    let bad = InstallOptions::new().env("BAD", ["ok", "ExecStartPre=/bin/evil"].join("\n"));
+    let err = unixd_service::render_systemd_units(
+        &service,
+        Path::new("/run/user/1000/tether/tether-v1.sock"),
+        Path::new("/usr/local/bin/tether"),
+        &[],
+        &bad,
+    )
+    .unwrap_err();
+    assert!(matches!(err, InstallError::InvalidUnitValue(_)));
+
+    // Path traversal or specifier characters in label and trailing space in
+    // WorkingDirectory are rejected.
+    for bad_name in ["../escape", "demo%n"] {
+        let bad_label = Service::new(bad_name, Protocol::new(1));
+        assert!(matches!(
+            unixd_service::render_systemd_units(
+                &bad_label,
+                Path::new("/run/user/1000/x.sock"),
+                Path::new("/usr/local/bin/tether"),
+                &[],
+                &InstallOptions::default(),
+            ),
+            Err(InstallError::InvalidUnitValue(_))
+        ));
+    }
+    let bad_dir = InstallOptions::new().with_working_dir("/srv/tether ");
+    assert!(matches!(
+        unixd_service::render_systemd_units(
+            &service,
+            Path::new("/run/user/1000/tether/tether-v1.sock"),
+            Path::new("/usr/local/bin/tether"),
+            &[],
+            &bad_dir,
+        ),
+        Err(InstallError::InvalidUnitValue(_))
+    ));
 }
 
 #[cfg(target_os = "macos")]

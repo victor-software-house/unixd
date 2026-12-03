@@ -23,7 +23,7 @@ impl fmt::Display for Boom {
 }
 
 impl Failure for Boom {
-    fn code(&self) -> &str {
+    fn code(&self) -> &'static str {
         "boom"
     }
 
@@ -97,15 +97,15 @@ async fn async_rpc_range_semaphore_bound_and_unified_shutdown() {
 
     // Launch 6 concurrent calls over AsyncRpcClient at protocol v2 (within
     // 2..=3).
-    let mut handles = Vec::new();
+    let mut tasks = Vec::new();
     for i in 0..6 {
         let client = AsyncRpcClient::new(&sock, Protocol::new(2));
-        handles.push(tokio::spawn(async move {
+        tasks.push(tokio::spawn(async move {
             client.call::<String, String>(&format!("item-{i}")).await
         }));
     }
-    for (i, handle) in handles.into_iter().enumerate() {
-        let reply = handle.await.unwrap().unwrap();
+    for (i, call_task) in tasks.into_iter().enumerate() {
+        let reply = call_task.await.unwrap().unwrap();
         assert_eq!(reply, format!("async:item-{i}"));
     }
     assert!(
@@ -141,12 +141,13 @@ async fn async_single_flight_deduplicates_and_allows_reentrant_work_closure() {
     let mut handles = Vec::new();
     for _ in 0..10 {
         let f = Arc::clone(&flight);
+        let f_dbg = Arc::clone(&flight);
         let r = Arc::clone(&runs);
         handles.push(tokio::spawn(async move {
             f.run("shared".to_owned(), move || {
                 // Re-entering Debug (which locks the internal map) inside
                 // `work` proves the map mutex is NOT held when `work` runs.
-                let _ = format!("{f:?}");
+                let _ = format!("{f_dbg:?}");
                 async move {
                     time::sleep(Duration::from_millis(30)).await;
                     Ok(r.fetch_add(1, Ordering::SeqCst) + 1)

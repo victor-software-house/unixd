@@ -116,7 +116,7 @@ impl<H: AsyncRpcHandler + 'static> AsyncRpcServer<H> {
         let mut interrupt = signal(SignalKind::interrupt())?;
         let shutdown_notify = Arc::new(Notify::new());
         let wake_notify = Arc::clone(&shutdown_notify);
-        let _wake_guard = shutdown.register_callback(move || wake_notify.notify_waiters());
+        let _wake_guard = shutdown.register_callback(move || wake_notify.notify_one());
 
         let permits = Arc::new(Semaphore::new(self.limits.max_concurrent_rpc.max(1)));
         let tracker = TaskTracker::new();
@@ -181,13 +181,11 @@ impl<H: AsyncRpcHandler + 'static> AsyncRpcServer<H> {
 
         drop(listener);
         tracker.close();
-        if lifecycle.drain_timeout.is_zero() {
-            cut.cancel();
-            tracker.wait().await;
-        } else if time::timeout(lifecycle.drain_timeout, tracker.wait())
-            .await
-            .is_err()
-        {
+        let drain_timed_out = lifecycle.drain_timeout.is_zero()
+            || time::timeout(lifecycle.drain_timeout, tracker.wait())
+                .await
+                .is_err();
+        if drain_timed_out {
             cut.cancel();
             tracker.wait().await;
         }
@@ -230,8 +228,11 @@ async fn serve_one<H: AsyncRpcHandler>(
         id: envelope.id,
         outcome,
     };
+    let Ok(payload) = serde_json::to_vec(&response) else {
+        return;
+    };
     let write = async {
-        framed.write_json(&response).await?;
+        framed.write_frame(&payload).await?;
         let _ = framed.shutdown().await;
         Ok::<(), FrameIoError>(())
     };

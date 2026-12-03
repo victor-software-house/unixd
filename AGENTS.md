@@ -1,7 +1,7 @@
 # unixd
 
-Two library crates for per-user Unix-socket daemons and a bounded on-disk cache.
-Library only; this repository ships no command.
+Seven cohesive Rust library crates for per-user background daemons and bounded on-disk caching, with no async runtime required by default.
+Library only; this repository ships no binary command.
 
 Read [`docs/design/daemon-and-cache.md`](docs/design/daemon-and-cache.md) before writing code.
 It is the contract, not a sketch.
@@ -11,23 +11,31 @@ This repo's queue is [`tasks.yaml`](tasks.yaml) (`UXD-###`), run with [qctl](htt
 ## Layout
 
 ```text
-Cargo.toml          # workspace root, no root package
-crates/unixd/       # zero-Tokio poll daemon runtime (opt-in service, secrets, tokio features)
-crates/unixd-cache/ # bounded on-disk cache policy, no async runtime
+Cargo.toml               # virtual workspace root, centralized deps and strict lints
+crates/unixd-os/         # safe OS primitives: RuntimeDir, SocketKey, sockets, locks, SpawnSpec, hardening, Clock, Shutdown, Duration
+crates/unixd-protocol/   # ProtocolRange, envelopes, pluggable FrameCodec, 64 KiB FrameStream, FrameBuffer, Limits
+crates/unixd-cache/      # bounded on-disk stale-if-error cache over unixd-os (no async runtime)
+crates/unixd-service/    # launchd and systemd --user unit install (with env) and verified stdin activation
+crates/unixd-secrets/    # epoch-fenced zeroized SecretStore with Clock injection and core-dump hardening
+crates/unixd-tokio/      # sole Tokio crate: Semaphore-bounded AsyncRpcServer, AsyncRpcClient, AsyncSingleFlight
+crates/unixd/            # bare facade + sync Mux, HubHandle, RpcServer, RpcClient, Connector, ReconnectingLink, SingleFlight
 docs/design/
 ```
 
 ## Rules
 
-1. **No async runtime in default `unixd` or `unixd-cache`.**
-   Both default `unixd` and `unixd-cache` must stay free of Tokio (`mise run check:runtime-free` enforces this).
-   Async RPC lives behind the opt-in `tokio` feature on `unixd`.
-2. **`unsafe` is denied** at the workspace level, and every lint group is denied.
-   Narrow platform FFI wrappers (`getpeereid`, allocator trim) carry item-level `#[expect(unsafe_code, reason = "...")]` and `// SAFETY:` comments.
-3. **Both startup models stay clean and separated.**
-   `ListenerSource::Activated` adopts a `launchd` or `systemd --user` socket from stdin and never unlinks it; `ListenerSource::Managed` binds an atomic `0600` socket under a verified `(dev, ino)` `flock` lock and cleans up stale sockets only after `ConnectionRefused`.
+1. **Zero async runtime outside `unixd-tokio`.**
+   `unixd-os`, `unixd-protocol`, `unixd-cache`, `unixd-service`, `unixd-secrets`, and default `unixd` must never depend on Tokio, and client-only `unixd` must never pull `signal-hook`.
+   `cargo-deny` `wrappers` and `mise run check:runtime-free` enforce these boundaries.
+2. **`unsafe` is denied** at the workspace level; isolated OS FFI wrappers carry item-level `#[expect(unsafe_code, reason = "...")]` and `// SAFETY:` comments inside `unixd-os`.
+   Every lint group is denied, including `print_stdout` and `print_stderr`.
+   Do not relax a lint to land a change.
+3. **Unified startup, no mixed modes.**
+   `ListenerSource::Activated` adopts and verifies a `0600` stdin socket in a `0700` user-owned directory from [launchd][launchd] or [`systemd --user`][systemd].
+   `ListenerSource::Managed` binds an atomic `0600` socket with host listen backlog under a verified `(dev, ino)` `daemon.lock`.
+   Never combine both on one listener.
 4. **No credential, path, or peer identity in a log line, an error, or a cache key.**
-   Every accepted connection verifies same-UID peer credentials before reading a single byte.
+   Cache identity is about what was fetched, never who asked or how it will be rendered.
 5. **Always open PRs.**
    Never push to `main`.
    Branch `type/short-desc`.
@@ -40,16 +48,28 @@ docs/design/
 The repository setup comes from the shared Copier template (`project: rust-crate`, `layout: workspace`): `.copier-answers.yml` records its tag and answers.
 Take a new tag with `copier update --defaults` and check `git diff --check` before committing.
 
-`mise.toml` pins stable `1.100.0` for build, lint, and test, and `nightly-2026-11-01` for `rustfmt.toml` and `doc`.
-`mise-tasks/check/features.sh` checks every feature tier (`default`, `service`, `secrets`, `tokio`, and `--all-features`), and `mise-tasks/check.toml` enforces `check:runtime-free`.
-`mise run verify` is the offline gate.
+`mise.toml` pins stable 1.100.0 for build, lint, and test, and a dated nightly for `rustfmt.toml`'s unstable options and `doc` (building rustdoc as docs.rs does); `rust-toolchain.toml` and `rust-version` match the stable pin.
+`mise-tasks/check/features.sh` verifies every crate and feature tier alone and combined; `mise-tasks/check.toml` runs `check:runtime-free`; `mise-tasks/check/size.sh` measures `.text` per `unixd` tier on `linux-x64`.
+
+```sh
+mise run format
+mise run lint
+mise run test
+mise run verify
+```
+
+Lints are denied, not warned.
+`mise run verify` is the gate.
 
 ## Release
 
-`.github/workflows/release.yml` calls verctl's reusable release workflow on every push to `main`: it publishes each version commit not yet released, then opens or updates the Version PR on `verctl/release/main`.
+`.github/workflows/release.yml` calls verctl's reusable release workflow on every push to `main`: it publishes each version commit not yet released in topological crate order, then opens or updates the Version PR on `verctl/release/main`.
 Only the operator merges the Version PR, so no release happens on its own.
 
 ## Changes
 
 Plan a behaviour or contract change as an OpenSpec change in `openspec/changes/<name>/` before writing code.
-`openspec/config.yaml` holds this repository's context and rules, and `mise run specs` checks the change.
+`openspec/config.yaml` holds this repository's context and rules, and `openspec validate <name>` checks the change.
+
+[launchd]: https://keith.github.io/xcode-man-pages/launchd.plist.5.html
+[systemd]: https://www.freedesktop.org/software/systemd/man/latest/systemd.socket.html
