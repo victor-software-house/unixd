@@ -356,10 +356,12 @@ fn build_command(spec: &SpawnSpec) -> Command {
 fn attach_setsid(cmd: &mut Command) {
     use std::os::unix::process::CommandExt as _;
 
+    use rustix::process::setsid;
+
     // SAFETY: `rustix::process::setsid` calls POSIX `setsid(2)`, which POSIX
     // guarantees is async-signal-safe, and does no heap allocation or locking.
     unsafe {
-        cmd.pre_exec(|| match rustix::process::setsid() {
+        cmd.pre_exec(|| match setsid() {
             Ok(_) | Err(Errno::PERM) => Ok(()),
             Err(errno) => Err(errno.into()),
         });
@@ -407,13 +409,14 @@ fn terminate_and_reap(child: &mut Child) {
 }
 
 fn format_status(status: ExitStatus) -> String {
-    if let Some(code) = status.code() {
-        format!("exit code {code}")
-    } else if let Some(signal) = status.signal() {
-        format!("signal {signal}")
-    } else {
-        status.to_string()
-    }
+    status.code().map_or_else(
+        || {
+            status
+                .signal()
+                .map_or_else(|| status.to_string(), |signal| format!("signal {signal}"))
+        },
+        |code| format!("exit code {code}"),
+    )
 }
 
 fn trim_utf8(bytes: &[u8]) -> String {

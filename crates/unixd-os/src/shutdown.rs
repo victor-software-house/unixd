@@ -45,7 +45,7 @@ impl fmt::Debug for WakeGuard {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("WakeGuard")
             .field("active", &self.id.is_some())
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
@@ -165,17 +165,18 @@ impl Shutdown {
                 None
             }
         };
-        if let Some(waker) = fire_now {
-            waker.wake();
-            WakeGuard {
-                inner: Arc::clone(&self.inner),
-                id: None,
-            }
-        } else {
-            WakeGuard {
+        fire_now.map_or_else(
+            || WakeGuard {
                 inner: Arc::clone(&self.inner),
                 id: Some(id),
-            }
-        }
+            },
+            |waker| {
+                waker.wake();
+                WakeGuard {
+                    inner: Arc::clone(&self.inner),
+                    id: None,
+                }
+            },
+        )
     }
 }

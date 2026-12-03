@@ -148,14 +148,14 @@ pub fn bind_private_socket(path: &Path) -> Result<UnixListener, PathError> {
     check_socket_path(path)?;
     let addr = SocketAddrUnix::new(path).map_err(io::Error::from)?;
     let socket = stream_socket()?;
-    let _guard = UMASK_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+    let guard = UMASK_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
     let previous = umask(Mode::from_bits_truncate(0o177));
-    let _restore = DropGuard::new(previous, |old| {
+    let restore = DropGuard::new(previous, |old| {
         let _ = umask(old);
     });
     net::bind(&socket, &addr).map_err(io::Error::from)?;
-    drop(_restore);
-    drop(_guard);
+    drop(restore);
+    drop(guard);
     net::listen(&socket, host_listen_backlog()).map_err(io::Error::from)?;
     let listener = UnixListener::from(socket);
     listener.set_nonblocking(true)?;
