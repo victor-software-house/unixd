@@ -1,5 +1,5 @@
 # Changes here will be overwritten by Copier; edit with `copier update --data`.
-_commit: v0.0.171
+_commit: v0.0.175
 _src_path: https://github.com/victor-software-house/templates.git
 build_os: linux
 cargo_min_publish_age: 3 days
@@ -46,7 +46,7 @@ platforms:
 - macos-arm64
 project: rust-crate
 published: true
-repository_id: 0
+repository_id: 1375290205
 repository_visibility: public
 rust_asset_modules:
 - '**/src/assets.rs'
