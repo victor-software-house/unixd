@@ -129,7 +129,10 @@ fn managed_startup_refuses_symlinked_runtime_dir() {
         notify_ready: false,
     }
     .bind();
-    assert!(result.is_err());
+    assert!(
+        matches!(result, Err(StartupError::UnsafePath)),
+        "expected UnsafePath for symlinked runtime dir, got {result:?}"
+    );
 }
 
 /// Helper test that doubles as the spawned managed daemon when

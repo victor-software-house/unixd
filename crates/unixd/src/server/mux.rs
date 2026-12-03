@@ -259,8 +259,8 @@ impl<H: SessionHandler> Mux<H> {
 
     fn handle_line(&mut self, conn: &mut Conn, line: &[u8]) {
         match conn.phase {
-            Phase::Handshake { .. } => self.handle_handshake(conn, line),
-            Phase::Refused { .. } => {
+            Phase::Handshake { accepted_at: _ } => self.handle_handshake(conn, line),
+            Phase::Refused { refused_at: _ } => {
                 conn.closed = true;
             }
             Phase::Admitted { id } => {
@@ -323,7 +323,9 @@ impl<H: SessionHandler> Mux<H> {
                 {
                     conn.closed = true;
                 }
-                Phase::Handshake { .. } | Phase::Refused { .. } | Phase::Admitted { .. } => {}
+                Phase::Handshake { accepted_at: _ }
+                | Phase::Refused { refused_at: _ }
+                | Phase::Admitted { id: _ } => {}
             }
         }
     }
@@ -391,7 +393,9 @@ impl<H: SessionHandler> Mux<H> {
             if conn.buffer.has_pending_write() && conn.buffer.flush_nonblocking(&mut conn.stream) {
                 conn.closed = true;
             }
-            if matches!(conn.phase, Phase::Refused { .. }) && !conn.buffer.has_pending_write() {
+            if matches!(conn.phase, Phase::Refused { refused_at: _ })
+                && !conn.buffer.has_pending_write()
+            {
                 conn.closed = true;
             }
             if conn.closed {
@@ -429,7 +433,7 @@ impl<H: SessionHandler> Mux<H> {
             .drain(..)
             .filter_map(|conn| match conn.phase {
                 Phase::Admitted { id } => Some(id),
-                Phase::Handshake { .. } | Phase::Refused { .. } => None,
+                Phase::Handshake { accepted_at: _ } | Phase::Refused { refused_at: _ } => None,
             })
             .collect();
         for id in remaining {
@@ -451,7 +455,7 @@ impl<H: SessionHandler> Mux<H> {
                 let elapsed = match conn.phase {
                     Phase::Handshake { accepted_at } => Some(accepted_at.elapsed()),
                     Phase::Refused { refused_at } => Some(refused_at.elapsed()),
-                    Phase::Admitted { .. } => None,
+                    Phase::Admitted { id: _ } => None,
                 };
                 if let Some(elapsed) = elapsed {
                     let left = hs.saturating_sub(elapsed);

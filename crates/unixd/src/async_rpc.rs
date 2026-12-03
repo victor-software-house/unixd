@@ -2,7 +2,6 @@
 //! consumers whose handlers perform async I/O (such as `reqwest`).
 
 use std::collections::HashMap;
-use std::future::Future;
 use std::hash::Hash;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -303,27 +302,28 @@ where
     {
         let mut rx = {
             let mut flights = self.flights.lock().unwrap_or_else(PoisonError::into_inner);
-            if let Some(existing) = flights.get(&key) {
-                existing.clone()
-            } else {
-                let (tx, rx) = watch::channel(None);
-                flights.insert(key.clone(), rx.clone());
-                let fut = work();
-                let map = Arc::clone(&self.flights);
-                tokio::spawn(async move {
-                    let task = tokio::spawn(fut);
-                    let outcome = match task.await {
-                        Ok(Ok(value)) => Ok(value),
-                        Ok(Err(error)) => Err(FlightError::Failed(Arc::new(error))),
-                        Err(_) => Err(FlightError::Panicked),
-                    };
-                    map.lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .remove(&key);
-                    let _ = tx.send(Some(outcome));
-                });
-                rx
-            }
+            flights.get(&key).map_or_else(
+                || {
+                    let (tx, rx) = watch::channel(None);
+                    flights.insert(key.clone(), rx.clone());
+                    let fut = work();
+                    let map = Arc::clone(&self.flights);
+                    tokio::spawn(async move {
+                        let task = tokio::spawn(fut);
+                        let outcome = match task.await {
+                            Ok(Ok(value)) => Ok(value),
+                            Ok(Err(error)) => Err(FlightError::Failed(Arc::new(error))),
+                            Err(_) => Err(FlightError::Panicked),
+                        };
+                        map.lock()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .remove(&key);
+                        let _ = tx.send(Some(outcome));
+                    });
+                    rx
+                },
+                Clone::clone,
+            )
         };
         loop {
             if let Some(outcome) = rx.borrow().as_ref() {

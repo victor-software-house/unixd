@@ -244,7 +244,7 @@ fn mux_coalesces_snapshots_and_evicts_slow_clients() {
     for seq in 1..=20 {
         let alive = hub.offer_coalesced(
             reader_id,
-            |msg| matches!(msg, ServerMsg::Snapshot { key, .. } if key == "a"),
+            |msg| matches!(msg, ServerMsg::Snapshot { key, seq: _ } if key == "a"),
             ServerMsg::Snapshot {
                 key: "a".to_owned(),
                 seq,
@@ -273,7 +273,7 @@ fn mux_coalesces_snapshots_and_evicts_slow_clients() {
             .recv::<ServerMsg>(Some(Duration::from_secs(2)))
             .unwrap()
         {
-            ServerMsg::Snapshot { key, .. } => {
+            ServerMsg::Snapshot { key, seq: _ } => {
                 assert_eq!(key, "a");
                 snapshots += 1;
             }

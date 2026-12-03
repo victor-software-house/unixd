@@ -25,7 +25,7 @@ fn service_label_carries_protocol_and_rejects_oversized_socket_path() {
         )
         .unwrap_err();
         assert!(
-            matches!(err, InstallError::SocketPathTooLong { .. }),
+            matches!(err, InstallError::SocketPathTooLong { path: _, limit: _ }),
             "expected SocketPathTooLong, got {err:?}"
         );
         return;

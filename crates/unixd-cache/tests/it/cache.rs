@@ -463,7 +463,10 @@ fn a_key_lock_excludes_a_second_holder() {
         seen
     });
 
-    assert!(receiver.recv_timeout(Duration::from_millis(200)).is_err());
+    assert_eq!(
+        receiver.recv_timeout(Duration::from_millis(200)),
+        Err(mpsc::RecvTimeoutError::Timeout)
+    );
     held.store("from the first holder", minute_then_hour())
         .unwrap();
     receiver.recv_timeout(Duration::from_secs(5)).unwrap();

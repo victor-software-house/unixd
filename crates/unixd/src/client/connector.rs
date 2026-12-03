@@ -227,10 +227,7 @@ impl Connector {
             return Ok(outcome);
         }
         auto.spawn_and_wait()?;
-        match self.try_join_once(meta)? {
-            Some(outcome) => Ok(outcome),
-            None => Err(ConnectError::Unavailable),
-        }
+        self.try_join_once(meta)?.ok_or(ConnectError::Unavailable)
     }
 
     fn try_join<M, W>(

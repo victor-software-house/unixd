@@ -122,9 +122,12 @@ impl error::Error for InstallError {
             Self::Io(error) => Some(error),
             Self::NoBaseDirectory(_)
             | Self::NotUnicode(_)
-            | Self::SocketPathTooLong { .. }
+            | Self::SocketPathTooLong { path: _, limit: _ }
             | Self::SocketNotReady(_)
-            | Self::Command { .. } => None,
+            | Self::Command {
+                command: _,
+                stderr: _,
+            } => None,
         }
     }
 }
