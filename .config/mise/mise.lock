@@ -71,21 +71,21 @@ url = "https://github.com/Fission-AI/OpenSpec/releases/download/v2.2.0/openspec-
 url_api = "https://api.github.com/repos/Fission-AI/OpenSpec/releases/assets/788665295"
 
 [[tools."github:victor-software-house/qctl"]]
-version = "0.6.0"
+version = "0.7.0"
 backend = "github:victor-software-house/qctl"
-specifiers = ["0.6.0"]
+specifiers = ["0.7.0"]
 
 [tools."github:victor-software-house/qctl"."platforms.linux-x64"]
-checksum = "sha256:1f175c10b26a4f756b837fa781a5bfd06e8d0c3ffce3f05f5513a7b644a5a91d"
+checksum = "sha256:f40ec6edae7bcb0133165d21f9e08f7f727e293f29acd822bb1d28f5b21edd78"
 checksum_source = "mise-versions"
-url = "https://github.com/victor-software-house/qctl/releases/download/v0.6.0/qctl_0.6.0_linux_x64.tar.gz"
-url_api = "https://api.github.com/repos/victor-software-house/qctl/releases/assets/671129124"
+url = "https://github.com/victor-software-house/qctl/releases/download/v0.7.0/qctl_0.7.0_linux_x64.tar.gz"
+url_api = "https://api.github.com/repos/victor-software-house/qctl/releases/assets/733204095"
 
 [tools."github:victor-software-house/qctl"."platforms.macos-arm64"]
-checksum = "sha256:407793b3a811d4d25f0da008bcead5e3ce9eab18c4554002714c6c288bc662f3"
+checksum = "sha256:47f8300f61f7db51b76678b4afbc403652bfe7c59061ee94d016e678253eae36"
 checksum_source = "mise-versions"
-url = "https://github.com/victor-software-house/qctl/releases/download/v0.6.0/qctl_0.6.0_macos_arm64.tar.gz"
-url_api = "https://api.github.com/repos/victor-software-house/qctl/releases/assets/671129358"
+url = "https://github.com/victor-software-house/qctl/releases/download/v0.7.0/qctl_0.7.0_macos_arm64.tar.gz"
+url_api = "https://api.github.com/repos/victor-software-house/qctl/releases/assets/733207589"
 
 [[tools."github:victor-software-house/verctl"]]
 version = "0.9.0"

@@ -1,5 +1,5 @@
 # yaml-language-server: $schema=https://github.com/victor-software-house/qctl/releases/download/v0.6.0/tasks.schema.json
-schema_version: 5
+schema_version: 6
 prefix: UXD
 active: null
 queue: []
@@ -20,7 +20,7 @@ archive:
   - id: UXD-009
     title: Only the operator merges the Version PR
     scope: .github/workflows/release.yml, AGENTS.md
-    outcome: "No unixd release happens on its own: the release workflow never arms auto-merge on the Version PR."
+    outcome: 'No unixd release happens on its own: the release workflow never arms auto-merge on the Version PR.'
     notes:
       - Operator decision 2026-11-02, no repository releases on its own.
     completed: 2026-11-02T17:30:11

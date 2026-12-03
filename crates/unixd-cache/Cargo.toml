@@ -28,5 +28,5 @@ default = []
 rustix = { workspace = true, features = ["fs", "process"] }
 serde.workspace = true
 serde_json.workspace = true
-sha2 = "0.11.0"
+sha2 = "0.11.3"
 tempfile.workspace = true
