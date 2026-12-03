@@ -22,8 +22,8 @@ fn secret_store_hardens_process_expires_deterministically_and_fences_epochs() {
     let clock = Arc::new(ManualClock::new(10_000));
     let store = SecretStore::with_clock(
         SecretLimits {
-            idle: Duration::from_secs(60),
-            max_age: Duration::from_secs(180),
+            idle: Duration::from_mins(1),
+            max_age: Duration::from_mins(3),
             sweep_every: Duration::ZERO,
         },
         Arc::clone(&clock),

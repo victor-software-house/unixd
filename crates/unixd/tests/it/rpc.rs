@@ -99,7 +99,7 @@ impl RpcHandler for Handler {
                         let value = format!("val:{query}:{n}");
                         lock.store(
                             &value,
-                            Policy::new(Duration::from_secs(60), Duration::from_secs(300)),
+                            Policy::new(Duration::from_mins(1), Duration::from_mins(5)),
                         )
                         .unwrap();
                         Ok(value)

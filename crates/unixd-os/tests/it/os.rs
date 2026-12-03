@@ -47,7 +47,12 @@ fn runtime_dir_falls_back_inside_sun_path_budget_and_lists_sockets() {
         "socket path {} exceeded {MAX_SOCKET_PATH}",
         sock.display()
     );
-    assert!(sock.starts_with("/tmp/demo-501-"));
+    assert!(
+        sock.to_str()
+            .is_some_and(|text| text.starts_with("/tmp/demo-501-")),
+        "unexpected fallback socket path: {}",
+        sock.display()
+    );
 
     // Part order does not change the digest, and length prefixing distinguishes
     // boundaries.
@@ -83,10 +88,7 @@ fn duration_parser_handles_compound_units_and_rejects_bad_input() {
         duration::parse("500ms").unwrap(),
         Duration::from_millis(500)
     );
-    assert_eq!(
-        duration::parse("1h30m").unwrap(),
-        Duration::from_secs(5_400)
-    );
+    assert_eq!(duration::parse("1h30m").unwrap(), Duration::from_mins(90));
     assert_eq!(
         duration::parse("14d").unwrap(),
         Duration::from_hours(14 * 24)
@@ -209,17 +211,16 @@ fn spawn_and_wait_ready_handles_ready_early_exit_and_timeout() {
     let fail_spec = SpawnSpec::new("/bin/sh", ["-c", "echo bad config >&2; exit 2"])
         .with_ready_timeout(Duration::from_secs(2));
     let err = spawn_and_wait_ready(&fail_spec, None).unwrap_err();
-    match err {
-        SpawnError::ExitedEarly {
-            argv: _,
-            status,
-            stderr,
-        } => {
-            assert!(status.contains('2'), "status: {status}");
-            assert_eq!(stderr, "bad config");
-        }
-        other => panic!("expected ExitedEarly, got {other:?}"),
-    }
+    let SpawnError::ExitedEarly {
+        argv: _,
+        status,
+        stderr,
+    } = err
+    else {
+        panic!("expected ExitedEarly, got {err:?}");
+    };
+    assert!(status.contains('2'), "status: {status}");
+    assert_eq!(stderr, "bad config");
 
     // 3. Timeout kills and reaps a stuck child while preserving stderr.
     let slow_spec = SpawnSpec {
@@ -228,12 +229,10 @@ fn spawn_and_wait_ready_handles_ready_early_exit_and_timeout() {
             .with_ready_timeout(Duration::from_millis(120))
     };
     let err = spawn_and_wait_ready(&slow_spec, None).unwrap_err();
-    match err {
-        SpawnError::TimedOut { argv: _, stderr } => {
-            assert_eq!(stderr, "starting");
-        }
-        other => panic!("expected TimedOut, got {other:?}"),
-    }
+    let SpawnError::TimedOut { argv: _, stderr } = err else {
+        panic!("expected TimedOut, got {err:?}");
+    };
+    assert_eq!(stderr, "starting");
 }
 
 #[test]

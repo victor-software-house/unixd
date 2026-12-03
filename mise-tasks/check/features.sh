@@ -20,5 +20,5 @@ cargo check --locked -p unixd --no-default-features --features service
 cargo check --locked -p unixd --no-default-features --features secrets
 cargo check --locked -p unixd --no-default-features --features cache
 cargo check --locked -p unixd --no-default-features --features tokio
-cargo check --locked -p unixd --no-default-features --features tracing
+cargo check --locked -p unixd --no-default-features --features client,tracing
 cargo check --locked -p unixd --all-features

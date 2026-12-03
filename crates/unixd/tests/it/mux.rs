@@ -13,7 +13,7 @@ use rustix::process::{Pid, Signal, kill_process};
 use serde::{Deserialize, Serialize};
 use unixd::{
     ClientId, ConnectError, ConnectOutcome, Connector, HubHandle, Lifecycle, Limits, LinkConfig,
-    LinkEvent, ListenerSource, Mux, Protocol, ProtocolRange, ReconnectingLink, Refusal,
+    LinkEvent, LinkHandle, ListenerSource, Mux, Protocol, ProtocolRange, ReconnectingLink, Refusal,
     SessionHandler, Shutdown,
 };
 
@@ -331,7 +331,8 @@ fn slow_client_beside_idle_client_does_not_livelock_and_coalescing_works() {
                 saw_snapshot = true;
             }
             ServerMsg::Pong(77) => saw_pong = true,
-            other => panic!("unexpected server frame: {other:?}"),
+            ServerMsg::Pong(n) => panic!("unexpected pong: {n}"),
+            ServerMsg::Notice(text) => panic!("unexpected notice: {text:?}"),
         }
     }
     assert!(saw_snapshot);
@@ -551,7 +552,35 @@ fn reconnecting_link_stops_on_callback_false_and_wakes_immediately_from_backoff(
         "returning false from deliver must stop without emitting Lost"
     );
 
-    // 3. Unavailable socket returns Unavailable without waiting for deadline.
+    // 3. Calling close_and_join() from inside the deliver callback on the link
+    //    worker thread must request shutdown without self-joining.
+    let (handle_tx, handle_rx) = mpsc::channel::<LinkHandle<ClientMsg>>();
+    let (self_done_tx, self_done_rx) = mpsc::channel();
+    let link3 = ReconnectingLink::start::<String, u64, ClientMsg, ServerMsg>(
+        Connector::new(&socket, Protocol::new(1)),
+        LinkConfig::default(),
+        || "self-close".to_owned(),
+        |_, _| false,
+        move |event| {
+            if matches!(
+                event,
+                LinkEvent::Connected {
+                    protocol: _,
+                    welcome: _,
+                }
+            ) {
+                let handle = handle_rx.recv().unwrap();
+                handle.close_and_join();
+                let _ = self_done_tx.send(());
+            }
+            true
+        },
+    );
+    handle_tx.send(link3.clone()).unwrap();
+    self_done_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+    link3.close_and_join();
+
+    // 4. Unavailable socket returns Unavailable without waiting for deadline.
     let start = Instant::now();
     let err = Connector::new(&missing, Protocol::new(1))
         .with_deadline(Duration::from_secs(5))

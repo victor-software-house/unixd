@@ -224,6 +224,8 @@ impl<C: FrameCodec> Connector<C> {
         if let Some(outcome) = self.try_join(meta, deadline, &mut stop_older)? {
             return Ok(outcome);
         }
+        #[cfg(feature = "tracing")]
+        tracing::debug!("unixd.client.autostart");
         auto.spawn_and_wait(Some(deadline))?;
         self.try_join_once(meta, deadline)?
             .ok_or(ConnectError::Unavailable)

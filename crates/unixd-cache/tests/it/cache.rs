@@ -42,7 +42,7 @@ fn key(query: &str) -> Key {
 }
 
 fn minute_then_hour() -> Policy {
-    Policy::new(Duration::from_secs(60), Duration::from_secs(3600))
+    Policy::new(Duration::from_mins(1), Duration::from_hours(1))
 }
 
 fn store(cache: &Cache, key: &Key, value: &str) -> Stored {

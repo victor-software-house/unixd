@@ -110,14 +110,18 @@ impl<C> LinkHandle<C> {
     }
 
     /// Requests shutdown and waits for the background link thread to exit.
+    ///
+    /// Safe to call from inside the link's own `deliver` callback: when called
+    /// on the worker thread itself, it signals shutdown and returns without
+    /// attempting to join itself.
     pub fn close_and_join(&self) {
         self.close();
-        if let Some(handle) = self
+        let handle = self
             .worker
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .take()
-        {
+            .take_if(|handle| handle.thread().id() != thread::current().id());
+        if let Some(handle) = handle {
             let _ = handle.join();
         }
     }

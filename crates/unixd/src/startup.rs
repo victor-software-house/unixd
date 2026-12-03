@@ -19,9 +19,6 @@ pub(crate) const READY_LINE: &str = "ready";
 /// Instance lock file name held by a managed daemon inside its runtime dir.
 pub(crate) const DAEMON_LOCK_NAME: &str = "daemon.lock";
 
-/// Start lock file name held by a spawning client inside the runtime dir.
-pub(crate) const START_LOCK_NAME: &str = "start.lock";
-
 /// How a managed daemon announces that its listening socket is ready.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ReadyNotify {
