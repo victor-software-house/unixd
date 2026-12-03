@@ -77,11 +77,23 @@ fn quote_env_pair(key: &str, value: &str) -> Result<String, InstallError> {
 }
 
 /// Formats a plain systemd path directive (`ListenStream=` /
-/// `WorkingDirectory=`), rejecting newlines/NULs and doubling `%`.
+/// `WorkingDirectory=`), rejecting newlines/NULs, leading/trailing whitespace,
+/// and doubling `%`.
 fn escape_unit_path(field: &str, path: &Path) -> Result<String, InstallError> {
     let text = os_str_utf8(path.as_os_str())?;
     check_single_line(field, text)?;
+    if text.trim() != text {
+        return Err(InstallError::InvalidUnitValue(field.to_owned()));
+    }
     Ok(text.replace('%', "%%"))
+}
+
+fn check_label(label: &str) -> Result<(), InstallError> {
+    check_single_line("Label", label)?;
+    if label.is_empty() || label.contains(['/', '\\']) || label.contains("..") {
+        return Err(InstallError::InvalidUnitValue("Label".to_owned()));
+    }
+    Ok(())
 }
 
 fn os_str_utf8(word: &OsStr) -> Result<&str, InstallError> {
@@ -97,7 +109,7 @@ pub(crate) fn render_units(
     options: &InstallOptions,
 ) -> Result<(String, String), InstallError> {
     let label = service.label();
-    check_single_line("Label", &label)?;
+    check_label(&label)?;
     let mut exec = quote_exec_arg(os_str_utf8(program.as_os_str())?)?;
     for arg in args {
         exec.push(' ');

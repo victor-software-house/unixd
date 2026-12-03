@@ -777,3 +777,23 @@ fn prune_removes_entries_over_a_lowered_size_ceiling() {
     assert_eq!(cache.lookup::<String>(&key("large")).unwrap(), Lookup::Miss);
     assert_eq!(cache.prune().unwrap().expired_removed, 1);
 }
+
+#[test]
+fn namespace_with_json_escapes_round_trips() {
+    let root = tempfile::tempdir().unwrap();
+    let (cache, _) = open(root.path(), 1, Limits::default());
+    let ns = [r#"ns"with\escapes"#, "line"].join("\n");
+    let escaped = Key::builder(&ns).part("k", "v").unwrap().build();
+    store(&cache, &escaped, "ok");
+
+    let Lookup::Fresh(found) = cache.lookup::<String>(&escaped).unwrap() else {
+        panic!("expected fresh hit for escaped namespace");
+    };
+    assert_eq!(found.value, "ok");
+
+    let locked = cache.lock(&escaped).unwrap();
+    let Lookup::Fresh(locked_found) = locked.lookup::<String>().unwrap() else {
+        panic!("expected locked fresh hit for escaped namespace");
+    };
+    assert_eq!(locked_found.value, "ok");
+}

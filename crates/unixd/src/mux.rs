@@ -253,7 +253,6 @@ impl<H: SessionHandler, C: FrameCodec> Mux<H, C> {
                         *idle_since = None;
                     }
                 }
-                Err(error) if error.kind() == ErrorKind::WouldBlock => break,
                 Err(error) if error.kind() == ErrorKind::Interrupted => {}
                 Err(_) => break,
             }
@@ -361,18 +360,15 @@ impl<H: SessionHandler, C: FrameCodec> Mux<H, C> {
             return;
         }
         for conn in conns {
-            match conn.phase {
-                Phase::Handshake { accepted_at } if accepted_at.elapsed() >= cap => {
-                    conn.closed = true;
+            let expired = match conn.phase {
+                Phase::Handshake { accepted_at } => accepted_at.elapsed() >= cap,
+                Phase::Refused { refused_at } => {
+                    !conn.buffer.has_pending_write() || refused_at.elapsed() >= cap
                 }
-                Phase::Refused { refused_at }
-                    if !conn.buffer.has_pending_write() || refused_at.elapsed() >= cap =>
-                {
-                    conn.closed = true;
-                }
-                Phase::Handshake { accepted_at: _ }
-                | Phase::Refused { refused_at: _ }
-                | Phase::Admitted { id: _ } => {}
+                Phase::Admitted { id: _ } => false,
+            };
+            if expired {
+                conn.closed = true;
             }
         }
     }

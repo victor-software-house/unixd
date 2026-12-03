@@ -213,25 +213,25 @@ impl From<LockError> for RpcError {
     }
 }
 
-#[expect(
-    clippy::wildcard_enum_match_arm,
-    reason = "io::ErrorKind is non_exhaustive, so other kinds wrap as RpcError::Io"
-)]
 fn map_connect_err(error: io::Error) -> RpcError {
-    match error.kind() {
-        io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused => RpcError::Unavailable,
-        _ => map_io_err(error),
+    if matches!(
+        error.kind(),
+        io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
+    ) {
+        RpcError::Unavailable
+    } else {
+        map_io_err(error)
     }
 }
 
-#[expect(
-    clippy::wildcard_enum_match_arm,
-    reason = "io::ErrorKind is non_exhaustive, so other kinds wrap as RpcError::Io"
-)]
 fn map_io_err(error: io::Error) -> RpcError {
-    match error.kind() {
-        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut => RpcError::Timeout,
-        _ => RpcError::Io(error),
+    if matches!(
+        error.kind(),
+        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+    ) {
+        RpcError::Timeout
+    } else {
+        RpcError::Io(error)
     }
 }
 

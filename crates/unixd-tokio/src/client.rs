@@ -125,7 +125,7 @@ impl AsyncRpcClient {
 
         time::timeout(self.deadline, fut)
             .await
-            .map_err(|_| AsyncRpcError::Timeout)?
+            .map_err(|_elapsed| AsyncRpcError::Timeout)?
     }
 
     async fn connect_once(&self) -> Result<UnixStream, AsyncRpcError> {
@@ -158,7 +158,7 @@ impl AsyncRpcClient {
             Ok(())
         })
         .await
-        .map_err(|_| AsyncRpcError::Io(io::Error::other("auto-start task aborted")))??;
+        .map_err(|join_error| AsyncRpcError::Io(io::Error::other(join_error)))??;
         self.connect_once().await
     }
 }

@@ -1,6 +1,6 @@
 //! Reusable `rustix::event::poll` scratch storage for [`super::Mux`].
 
-use std::io::{ErrorKind, Read as _};
+use std::io::Read as _;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::time::Duration;
 
@@ -87,15 +87,8 @@ pub(crate) fn drain_wake(wake_rx: &mut UnixStream) {
     let mut scratch = [0_u8; 64];
     loop {
         match wake_rx.read(&mut scratch) {
-            Ok(0) => break,
+            Ok(0) | Err(_) => break,
             Ok(_) => {}
-            Err(error)
-                if error.kind() == ErrorKind::WouldBlock
-                    || error.kind() == ErrorKind::Interrupted =>
-            {
-                break;
-            }
-            Err(_) => break,
         }
     }
 }

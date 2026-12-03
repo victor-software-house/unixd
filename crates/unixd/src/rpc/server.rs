@@ -299,7 +299,6 @@ fn accept_into_pool(
                     break;
                 }
             }
-            Err(error) if error.kind() == ErrorKind::WouldBlock => break,
             Err(error) if error.kind() == ErrorKind::Interrupted => {}
             Err(_) => break,
         }
@@ -414,15 +413,8 @@ fn drain_wake(wake_rx: &mut UnixStream) {
     let mut buf = [0_u8; 64];
     loop {
         match wake_rx.read(&mut buf) {
-            Ok(0) => break,
+            Ok(0) | Err(_) => break,
             Ok(_) => {}
-            Err(error)
-                if error.kind() == ErrorKind::WouldBlock
-                    || error.kind() == ErrorKind::Interrupted =>
-            {
-                break;
-            }
-            Err(_) => break,
         }
     }
 }

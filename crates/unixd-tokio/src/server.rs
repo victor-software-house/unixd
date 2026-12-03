@@ -181,13 +181,11 @@ impl<H: AsyncRpcHandler + 'static> AsyncRpcServer<H> {
 
         drop(listener);
         tracker.close();
-        if lifecycle.drain_timeout.is_zero() {
-            cut.cancel();
-            tracker.wait().await;
-        } else if time::timeout(lifecycle.drain_timeout, tracker.wait())
-            .await
-            .is_err()
-        {
+        let drain_timed_out = lifecycle.drain_timeout.is_zero()
+            || time::timeout(lifecycle.drain_timeout, tracker.wait())
+                .await
+                .is_err();
+        if drain_timed_out {
             cut.cancel();
             tracker.wait().await;
         }

@@ -137,7 +137,7 @@ where
                 m.lock().unwrap_or_else(PoisonError::into_inner).remove(&k);
             });
             let fut = work();
-            let _ = tokio::spawn(async move {
+            drop(tokio::spawn(async move {
                 let guard = remove_guard;
                 let task = tokio::spawn(fut);
                 let outcome = match task.await {
@@ -148,7 +148,7 @@ where
                 let (m, k) = DropGuard::dismiss(guard);
                 m.lock().unwrap_or_else(PoisonError::into_inner).remove(&k);
                 let _ = tx.send(Some(outcome));
-            });
+            }));
         }
 
         loop {

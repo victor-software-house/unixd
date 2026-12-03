@@ -160,7 +160,7 @@ impl RuntimeDir {
     ///
     /// If `<dir>/<socket>` would exceed [`MAX_SOCKET_PATH`] (common with
     /// macOS's long per-user `TMPDIR`), falls back to
-    /// `/tmp/<app>-<euid>/<8-hex-hash>` so socket binding always fits.
+    /// `/tmp/<app>-<euid>-<8-hex-hash>` so socket binding always fits.
     #[must_use]
     pub fn resolve(app: &str, env: &RuntimeEnv) -> Self {
         let preferred = env.xdg_runtime_dir.as_ref().map_or_else(

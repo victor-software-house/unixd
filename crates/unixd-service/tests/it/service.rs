@@ -61,6 +61,31 @@ fn systemd_units_render_env_working_dir_and_restart_limits() {
     )
     .unwrap_err();
     assert!(matches!(err, InstallError::InvalidUnitValue(_)));
+
+    // Path traversal in label and trailing space in WorkingDirectory are
+    // rejected.
+    let bad_label = Service::new("../escape", Protocol::new(1));
+    assert!(matches!(
+        unixd_service::render_systemd_units(
+            &bad_label,
+            Path::new("/run/user/1000/x.sock"),
+            Path::new("/usr/local/bin/tether"),
+            &[],
+            &InstallOptions::default(),
+        ),
+        Err(InstallError::InvalidUnitValue(_))
+    ));
+    let bad_dir = InstallOptions::new().with_working_dir("/srv/tether ");
+    assert!(matches!(
+        unixd_service::render_systemd_units(
+            &service,
+            Path::new("/run/user/1000/tether/tether-v1.sock"),
+            Path::new("/usr/local/bin/tether"),
+            &[],
+            &bad_dir,
+        ),
+        Err(InstallError::InvalidUnitValue(_))
+    ));
 }
 
 #[cfg(target_os = "macos")]

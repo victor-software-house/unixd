@@ -279,7 +279,8 @@ impl<S: Zeroize, C: Clock> SecretStore<S, C> {
     /// was cleared or expired after `expected_epoch`.
     ///
     /// Returns `true` when stored and `false` when rejected (zeroing `secret`
-    /// on drop).
+    /// on drop). May also return `false` after internal tombstone compaction
+    /// (over 4,096 distinct cleared keys); re-read [`Self::epoch`] and retry.
     pub fn put_if_current(
         &self,
         key: impl Into<String>,

@@ -1,7 +1,7 @@
 //! Zero-Tokio `SIGINT` and `SIGTERM` delivery into a non-blocking Unix socket
 //! pair suitable for direct registration in `rustix::event::poll`.
 
-use std::io::{self, ErrorKind, Read as _};
+use std::io::{self, Read as _};
 use std::os::fd::{AsFd, BorrowedFd};
 use std::os::unix::net::UnixStream;
 
@@ -40,15 +40,8 @@ impl SignalPipe {
         let mut buf = [0_u8; 32];
         loop {
             match self.read.read(&mut buf) {
-                Ok(0) => break,
+                Ok(0) | Err(_) => break,
                 Ok(_) => received = true,
-                Err(error)
-                    if error.kind() == ErrorKind::WouldBlock
-                        || error.kind() == ErrorKind::Interrupted =>
-                {
-                    break;
-                }
-                Err(_) => break,
             }
         }
         received
