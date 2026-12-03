@@ -1,5 +1,5 @@
 # Changes here will be overwritten by Copier; edit with `copier update --data`.
-_commit: v0.0.171
+_commit: v0.0.175
 _src_path: https://github.com/victor-software-house/templates.git
 build_os: linux
 cargo_min_publish_age: 3 days
@@ -36,7 +36,8 @@ deny_bans:
     wrappers:
     - unixd-cache
 -   crate: signal-hook
-    reason: only unixd server features may depend on signal-hook so thin clients never pull it
+    reason: only unixd server features may depend on signal-hook so thin clients never
+        pull it
     wrappers:
     - unixd
 deny_ignore: []
