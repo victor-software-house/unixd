@@ -1,5 +1,8 @@
 use std::{error, fmt, io};
 
+use unixd_os::lock::LockError;
+use unixd_os::private::PathError;
+
 /// Why a cache operation failed.
 ///
 /// No variant carries a path, a key value, or file contents, so an error is
@@ -23,6 +26,35 @@ pub enum Error {
 impl Error {
     pub(crate) fn io(error: &io::Error) -> Self {
         Self::Io(error.kind())
+    }
+}
+
+impl From<PathError> for Error {
+    #[expect(
+        clippy::wildcard_enum_match_arm,
+        reason = "unixd_os::private::PathError is non_exhaustive across crate boundaries"
+    )]
+    fn from(error: PathError) -> Self {
+        match error {
+            PathError::UnsafePath => Self::UnsafeRoot,
+            PathError::Io(io_error) => Self::io(&io_error),
+            _ => Self::Io(io::ErrorKind::Other),
+        }
+    }
+}
+
+impl From<LockError> for Error {
+    #[expect(
+        clippy::wildcard_enum_match_arm,
+        reason = "unixd_os::lock::LockError is non_exhaustive across crate boundaries"
+    )]
+    fn from(error: LockError) -> Self {
+        match error {
+            LockError::AlreadyHeld => Self::Lock,
+            LockError::UnsafePath => Self::UnsafeRoot,
+            LockError::Io(io_error) => Self::io(&io_error),
+            _ => Self::Lock,
+        }
     }
 }
 

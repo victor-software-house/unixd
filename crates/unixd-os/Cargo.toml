@@ -1,0 +1,40 @@
+[package]
+name = "unixd-os"
+version.workspace = true
+description = "Safe Unix OS primitives for per-user daemons: private sockets, RuntimeDir, verified locks, hardened child spawn, process hardening, and Shutdown"
+keywords = ["unix-socket", "daemon", "flock", "peercred", "launchd"]
+categories = ["os::unix-apis", "network-programming"]
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+autotests = false
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cap-lints", "warn"]
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"
+
+[lints]
+workspace = true
+
+[features]
+default = []
+## Serde duration deserialization (`duration::deserialize`).
+serde = ["dep:serde"]
+## Structured `tracing` events on socket, lock, and spawn boundaries.
+tracing = ["dep:tracing"]
+
+[dependencies]
+document-features.workspace = true
+rustix = { workspace = true, features = ["event", "fs", "net", "process"] }
+serde = { workspace = true, optional = true }
+tracing = { workspace = true, optional = true }
+
+[dev-dependencies]
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+tempfile.workspace = true

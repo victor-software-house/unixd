@@ -1,8 +1,22 @@
 # yaml-language-server: $schema=https://github.com/victor-software-house/qctl/releases/download/v0.7.0/tasks.schema.json
 schema_version: 6
 prefix: UXD
-active: null
-queue: []
+active: UXD-011
+queue:
+  - id: UXD-011
+    title: Rebuild unixd as a modular 7-crate workspace
+    scope: workspace
+    outcome: >-
+      Seven cohesive crates under one unified workspace version (unixd, unixd-os,
+      unixd-protocol, unixd-cache, unixd-service, unixd-secrets, unixd-tokio) fixing all
+      audit defects and serving thin clients, session daemons, secret caches, and
+      socket-activated RPC servers
+    blocked_by: []
+    acceptance:
+      - All 8 audit defects are fixed with regression tests (Mux livelock, 64 KiB buffered FrameStream, ReconnectingLink shutdown/join, lock-safe HubHandle and AsyncSingleFlight, hardened ChildSpawn, Semaphore-bounded AsyncRpcServer, verified Activated socket, kern.maxfilesperproc and host listen backlog)
+      - Consumers get RuntimeDir with sun_path fallback and SocketKey, ProtocolRange negotiation with structured Refusal, pluggable FrameCodec (Ndjson and LengthPrefixed), async RpcClient, InstallOptions env, epoch-fenced SecretStore, and single-pass unixd-cache decode
+      - All 7 crates share one workspace version with cargo-deny wrappers, check:runtime-free, check:features, check:size, and docs.rs polish passing CI
+    plan: openspec/changes/modular-unixd-architecture/proposal.md
 archive:
   - id: UXD-010
     title: Overhaul unixd as a zero-Tokio poll daemon core with modular cache

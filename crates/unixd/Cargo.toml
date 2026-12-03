@@ -31,17 +31,17 @@ secrets = ["dep:secrecy"]
 tokio = ["dep:tokio", "dep:tokio-util"]
 
 [dependencies]
-memchr = "2.8.3"
+memchr.workspace = true
 rustix = { workspace = true, features = ["event", "fs", "net", "process"] }
-serde.workspace = true
+serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true, features = ["raw_value"] }
-signal-hook = { version = "0.4.6", default-features = false }
+signal-hook.workspace = true
 
 # Feature: secrets
-secrecy = { version = "0.10.3", optional = true }
+secrecy = { workspace = true, optional = true }
 
 # Feature: tokio
-tokio = { version = "1.54.1", optional = true, features = [
+tokio = { workspace = true, optional = true, features = [
   "io-util",
   "macros",
   "net",
@@ -50,14 +50,14 @@ tokio = { version = "1.54.1", optional = true, features = [
   "sync",
   "time",
 ] }
-tokio-util = { version = "0.7.20", optional = true, features = ["rt"] }
+tokio-util = { workspace = true, optional = true, features = ["rt"] }
 
 # Feature: service (platform-specific emitters)
 [target.'cfg(target_os = "linux")'.dependencies]
-indoc = { version = "2.0.8", optional = true }
+indoc = { workspace = true, optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-plist = { version = "1.10.5", optional = true }
+plist = { workspace = true, optional = true }
 
 [dev-dependencies]
 tempfile.workspace = true

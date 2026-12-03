@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use serde::{Deserialize, Deserializer, de};
+use serde::Deserialize;
 
 use crate::Error;
 
@@ -28,14 +28,14 @@ pub struct Limits {
     pub target_bytes: u64,
     /// A prune removes an entry not read or written for this long, even
     /// unexpired.
-    #[serde(deserialize_with = "deserialize_duration")]
+    #[serde(deserialize_with = "unixd_os::duration::deserialize")]
     pub unused_after: Duration,
     /// A write prunes when the last prune is older than this, even under the
     /// caps.
-    #[serde(deserialize_with = "deserialize_duration")]
+    #[serde(deserialize_with = "unixd_os::duration::deserialize")]
     pub sweep_every: Duration,
     /// A hit records its use at most this often, so most reads write nothing.
-    #[serde(deserialize_with = "deserialize_duration")]
+    #[serde(deserialize_with = "unixd_os::duration::deserialize")]
     pub touch_after: Duration,
 }
 
@@ -111,67 +111,4 @@ impl Usage {
         self.entries = self.entries.saturating_sub(1);
         self.bytes = self.bytes.saturating_sub(bytes);
     }
-}
-
-/// Deserializes a non-negative human-friendly duration string such as `30d`,
-/// `24h`, `10m`, `5s`, `500ms`, `1h30m`, or `0s`.
-fn deserialize_duration<'de, D>(deserializer: D) -> Result<Duration, D::Error>
-where
-    D: Deserializer<'de>,
-{
-    let text = String::deserialize(deserializer)?;
-    parse_duration(&text).map_err(de::Error::custom)
-}
-
-fn parse_duration(input: &str) -> Result<Duration, String> {
-    let mut rest = input.trim();
-    if rest.is_empty() {
-        return Err("duration must not be empty".to_owned());
-    }
-    let mut total = Duration::ZERO;
-    while !rest.is_empty() {
-        let digits_end = rest
-            .find(|ch: char| !ch.is_ascii_digit())
-            .ok_or_else(|| "duration value is missing a unit".to_owned())?;
-        if digits_end == 0 {
-            return Err("expected a non-negative integer in duration".to_owned());
-        }
-        let amount: u64 = rest[..digits_end]
-            .parse()
-            .map_err(|error| format!("invalid duration number: {error}"))?;
-        rest = &rest[digits_end..];
-        let unit_end = rest
-            .find(|ch: char| !ch.is_ascii_alphabetic())
-            .unwrap_or(rest.len());
-        let unit = &rest[..unit_end];
-        rest = rest[unit_end..].trim_start();
-        let part = match unit {
-            "ns" => Duration::from_nanos(amount),
-            "us" => Duration::from_micros(amount),
-            "ms" => Duration::from_millis(amount),
-            "s" => Duration::from_secs(amount),
-            "m" => Duration::from_secs(
-                amount
-                    .checked_mul(60)
-                    .ok_or_else(|| "duration overflow".to_owned())?,
-            ),
-            "h" => Duration::from_secs(
-                amount
-                    .checked_mul(3_600)
-                    .ok_or_else(|| "duration overflow".to_owned())?,
-            ),
-            "d" => Duration::from_secs(
-                amount
-                    .checked_mul(86_400)
-                    .ok_or_else(|| "duration overflow".to_owned())?,
-            ),
-            _ => {
-                return Err("unknown duration unit; expected d, h, m, s, ms, us, or ns".to_owned());
-            }
-        };
-        total = total
-            .checked_add(part)
-            .ok_or_else(|| "duration overflow".to_owned())?;
-    }
-    Ok(total)
 }

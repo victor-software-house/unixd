@@ -3,6 +3,7 @@ use std::io::{BufRead as _, BufReader, Read as _};
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
+use serde_json::value::RawValue;
 
 use crate::key::FORMAT;
 use crate::{Maintenance, Source};
@@ -64,18 +65,39 @@ pub(crate) struct Written<'a, T: ?Sized> {
     pub(crate) value: &'a T,
 }
 
-/// Everything but the value, read first so an entry from a newer schema is
-/// recognized before its value fails to parse.
+/// Single-pass entry view borrowing metadata and raw JSON payload so lookup
+/// validates schema, digest, namespace, and expiry before decoding `T`.
 #[derive(Deserialize)]
-pub(crate) struct Header {
+pub(crate) struct RawEntry<'a> {
     pub(crate) format: u8,
     pub(crate) schema: u32,
-    pub(crate) namespace: String,
-    pub(crate) digest: String,
+    pub(crate) namespace: &'a str,
+    pub(crate) digest: &'a str,
     pub(crate) stored_at_ms: u64,
     pub(crate) fresh_until_ms: u64,
     pub(crate) stale_until_ms: u64,
     pub(crate) source: Source,
+    #[serde(borrow)]
+    pub(crate) value: &'a RawValue,
+}
+
+impl RawEntry<'_> {
+    pub(crate) fn consistent(&self) -> bool {
+        self.format == FORMAT
+            && self.stored_at_ms <= self.fresh_until_ms
+            && self.fresh_until_ms <= self.stale_until_ms
+    }
+}
+
+/// Metadata-only header used by [`read_header`] during prune without reading
+/// large payloads into memory.
+#[derive(Deserialize)]
+pub(crate) struct Header {
+    pub(crate) format: u8,
+    pub(crate) digest: String,
+    pub(crate) stored_at_ms: u64,
+    pub(crate) fresh_until_ms: u64,
+    pub(crate) stale_until_ms: u64,
 }
 
 impl Header {
@@ -84,11 +106,6 @@ impl Header {
             && self.stored_at_ms <= self.fresh_until_ms
             && self.fresh_until_ms <= self.stale_until_ms
     }
-}
-
-#[derive(Deserialize)]
-pub(crate) struct Value<T> {
-    pub(crate) value: T,
 }
 
 /// Reads up to the `value` key and no further. [`Written`] serializes `value`
