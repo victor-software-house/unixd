@@ -79,7 +79,6 @@ fn desired_nofile_limit(current: u64, maximum: Option<u64>) -> u64 {
 )]
 fn macos_maxfilesperproc() -> Option<u64> {
     use std::ffi::{c_char, c_int, c_void};
-    use std::mem::size_of;
     use std::ptr;
 
     unsafe extern "C" {

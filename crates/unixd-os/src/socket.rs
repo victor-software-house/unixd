@@ -67,7 +67,6 @@ fn read_host_somaxconn() -> Option<i32> {
 )]
 fn read_host_somaxconn() -> Option<i32> {
     use std::ffi::{c_char, c_int, c_void};
-    use std::mem::size_of;
     use std::ptr;
 
     unsafe extern "C" {
@@ -226,9 +225,9 @@ fn stream_socket() -> io::Result<OwnedFd> {
 
 #[cfg(target_os = "macos")]
 fn stream_socket() -> io::Result<OwnedFd> {
-    use rustix::io::FdFlags;
+    use rustix::io::{FdFlags, fcntl_setfd};
 
     let socket = net::socket(AddressFamily::UNIX, SocketType::STREAM, None)?;
-    rustix::io::fcntl_setfd(&socket, FdFlags::CLOEXEC)?;
+    fcntl_setfd(&socket, FdFlags::CLOEXEC)?;
     Ok(socket)
 }
