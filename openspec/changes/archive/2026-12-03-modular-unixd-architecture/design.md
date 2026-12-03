@@ -51,4 +51,4 @@ Architectural contract reference: [`docs/design/daemon-and-cache.md`][contract].
 - `mise run check:runtime-free` asserts zero `tokio` in `unixd-os`, `unixd-protocol`, `unixd-cache`, `unixd-service`, `unixd-secrets`, and default `unixd`.
 - `mise run check:size` enforces CI-measured `.text` budgets per `unixd` feature tier on `linux-x64`.
 
-[contract]: ../../../docs/design/daemon-and-cache.md
+[contract]: ../../../../docs/design/daemon-and-cache.md

@@ -62,9 +62,17 @@ fn systemd_units_render_env_working_dir_and_restart_limits() {
     .unwrap_err();
     assert!(matches!(err, InstallError::InvalidUnitValue(_)));
 
-    // Path traversal or specifier characters in label and trailing space in
-    // WorkingDirectory are rejected.
-    for bad_name in ["../escape", "demo%n"] {
+    // Path traversal, specifier/template characters, hidden names, over-length
+    // labels, and trailing whitespace in WorkingDirectory are rejected.
+    let too_long = "a".repeat(250);
+    for bad_name in [
+        "../escape",
+        "demo%n",
+        "demo@",
+        "@demo",
+        ".hidden",
+        &too_long,
+    ] {
         let bad_label = Service::new(bad_name, Protocol::new(1));
         assert!(matches!(
             unixd_service::render_systemd_units(

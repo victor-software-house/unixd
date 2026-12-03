@@ -1,18 +1,38 @@
-# A bump leaves Cargo.lock stale, and ci.yml runs `cargo package --locked`.
-prepare:
-  after: [cargo, update, --workspace]
-  stage: [Cargo.lock]
-
-# Published in this order: unixd's tests depend on unixd-cache.
+# Virtual workspace release: one shared version in root Cargo.toml,
+# published in dependency order (`unixd-os` -> `unixd-protocol` -> leaf
+# crates -> `unixd`).
 packages:
-  - name: unixd-cache
-    path: crates/unixd-cache/Cargo.toml
   - name: unixd
-    path: crates/unixd/Cargo.toml
+    path: Cargo.toml
 
-# The crates version separately, so each gets its own tag and Release.
+# Keep workspace sibling exact-version pins aligned on every version bump.
+patterns:
+  unixd-cache:
+    match: 'unixd-cache = { path = "crates/unixd-cache", version = "={version}"'
+  unixd-os:
+    match: 'unixd-os = { path = "crates/unixd-os", version = "={version}"'
+  unixd-protocol:
+    match: 'unixd-protocol = { path = "crates/unixd-protocol", version = "={version}"'
+  unixd-secrets:
+    match: 'unixd-secrets = { path = "crates/unixd-secrets", version = "={version}"'
+  unixd-service:
+    match: 'unixd-service = { path = "crates/unixd-service", version = "={version}"'
+  unixd-tokio:
+    match: 'unixd-tokio = { path = "crates/unixd-tokio", version = "={version}"'
+
+pins:
+  - file: Cargo.toml
+    package: unixd
+    patterns:
+      - unixd-cache
+      - unixd-os
+      - unixd-protocol
+      - unixd-secrets
+      - unixd-service
+      - unixd-tokio
+
 tags:
-  template: "{name}-v{version}"
+  template: "v{version}"
 
 # Maintainers and Apps a changelog never credits (verctl 0.4.0).
 changelog:

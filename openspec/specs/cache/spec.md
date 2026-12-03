@@ -10,12 +10,12 @@ configurable bounds, with no async runtime.
 
 ### Requirement: No async runtime
 
-Default `unixd` and `unixd-cache` SHALL depend on no async runtime.
+`unixd-os`, `unixd-protocol`, `unixd-cache`, `unixd-service`, `unixd-secrets`, and default `unixd` SHALL depend on no async runtime, and `cargo-deny` `wrappers` SHALL confine `tokio` and `tokio-util` exclusively to `unixd-tokio`.
 
 #### Scenario: Dependency tree
 
 - **WHEN** `mise run check:runtime-free` runs
-- **THEN** neither `cargo tree -p unixd-cache --edges normal` nor `cargo tree -p unixd --edges normal` contains `tokio`
+- **THEN** `cargo tree --edges normal` contains no `tokio` in `unixd-os`, `unixd-protocol`, `unixd-cache`, `unixd-service`, `unixd-secrets`, or default `unixd`
 
 ### Requirement: Stale-if-error is a fixed table
 
@@ -173,3 +173,12 @@ and SHALL write a `CACHEDIR.TAG` in the root so backup tools skip it.
 
 - **WHEN** a consumer deserializes `unixd_cache::Limits` with `unused_after = "14d"` and `touch_after = "30m"`
 - **THEN** the parsed durations equal 14 days and 30 minutes
+
+### Requirement: Single-pass cache lookup reusing shared OS primitives
+
+`unixd-cache` SHALL reuse `unixd-os` for private directory checks, verified locks, `Clock`, and duration parsing, SHALL decode stored entries in a single JSON pass using `&RawValue` before decoding the payload type, and SHALL accept a caller clock without `Arc<dyn Clock>` in public signatures.
+
+#### Scenario: Newer-schema entry skips payload decode in single pass
+
+- **WHEN** a cache opened at schema 1 reads an entry written at schema 2 whose payload shape differs from `T`
+- **THEN** `Cache::lookup` inspects the header once, skips decoding `T`, and returns `Lookup::Miss`

@@ -1,6 +1,6 @@
 [package]
 name = "unixd"
-version = "0.0.6"
+version.workspace = true
 description = "Per-user Unix-socket daemon facade: zero-Tokio poll mux, sync and async RPC, socket activation, hardened self-spawn, secrets, and cache"
 keywords = ["daemon", "unix-socket", "poll", "launchd", "systemd"]
 categories = ["network-programming", "os::unix-apis"]
