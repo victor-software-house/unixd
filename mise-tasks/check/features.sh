@@ -7,6 +7,11 @@ cargo check --locked -p unixd-os --all-features
 cargo check --locked -p unixd-protocol --no-default-features
 cargo check --locked -p unixd-protocol --all-features
 cargo check --locked -p unixd-cache --no-default-features
+cargo check --locked -p unixd-service --no-default-features
+cargo check --locked -p unixd-secrets --no-default-features
+cargo check --locked -p unixd-secrets --all-features
+cargo check --locked -p unixd-tokio --no-default-features
+cargo check --locked -p unixd-tokio --all-features
 cargo check --locked -p unixd --no-default-features
 cargo check --locked -p unixd --no-default-features --features service
 cargo check --locked -p unixd --no-default-features --features secrets

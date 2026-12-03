@@ -1,0 +1,49 @@
+[package]
+name = "unixd-tokio"
+version.workspace = true
+description = "Tokio async Unix-socket RPC server (Semaphore-bounded, unified Shutdown), native async RPC client, lock-safe AsyncSingleFlight, and async framing"
+keywords = ["tokio", "unix-socket", "daemon", "rpc", "singleflight"]
+categories = ["asynchronous", "network-programming"]
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+autotests = false
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cap-lints", "warn"]
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"
+
+[lints]
+workspace = true
+
+[features]
+default = []
+## Structured `tracing` events on async RPC accept, dispatch, and timeouts.
+tracing = ["dep:tracing", "unixd-os/tracing", "unixd-protocol/tracing"]
+
+[dependencies]
+document-features.workspace = true
+serde.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
+tokio = { workspace = true, features = [
+  "io-util",
+  "macros",
+  "net",
+  "rt",
+  "signal",
+  "sync",
+  "time",
+] }
+tokio-util = { workspace = true, features = ["rt"] }
+tracing = { workspace = true, optional = true }
+unixd-os.workspace = true
+unixd-protocol.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread"] }

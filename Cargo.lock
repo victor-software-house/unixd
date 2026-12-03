@@ -596,6 +596,45 @@ dependencies = [
 ]
 
 [[package]]
+name = "unixd-secrets"
+version = "0.0.6"
+dependencies = [
+ "document-features",
+ "rustix",
+ "secrecy",
+ "serde",
+ "serde_json",
+ "unixd-os",
+]
+
+[[package]]
+name = "unixd-service"
+version = "0.0.6"
+dependencies = [
+ "document-features",
+ "indoc",
+ "plist",
+ "serde",
+ "unixd-os",
+ "unixd-protocol",
+]
+
+[[package]]
+name = "unixd-tokio"
+version = "0.0.6"
+dependencies = [
+ "document-features",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "unixd-os",
+ "unixd-protocol",
+]
+
+[[package]]
 name = "wasi"
 version = "0.11.1+wasi-snapshot-preview1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

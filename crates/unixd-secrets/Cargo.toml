@@ -1,0 +1,37 @@
+[package]
+name = "unixd-secrets"
+version.workspace = true
+description = "In-memory zeroized secret store with epoch fencing, idle and max-age expiry, deterministic clocks, and process core-dump hardening"
+keywords = ["secrets", "zeroize", "daemon", "cache", "security"]
+categories = ["cryptography", "caching"]
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+autotests = false
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cap-lints", "warn"]
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"
+
+[lints]
+workspace = true
+
+[features]
+default = []
+## Serde deserialization for `SecretLimits`.
+serde = ["dep:serde", "unixd-os/serde"]
+
+[dependencies]
+document-features.workspace = true
+secrecy.workspace = true
+serde = { workspace = true, features = ["derive"], optional = true }
+unixd-os.workspace = true
+
+[dev-dependencies]
+rustix = { workspace = true, features = ["process"] }
+serde_json.workspace = true

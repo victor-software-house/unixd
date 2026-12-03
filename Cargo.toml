@@ -4,6 +4,9 @@ members = [
   "crates/unixd-cache",
   "crates/unixd-os",
   "crates/unixd-protocol",
+  "crates/unixd-secrets",
+  "crates/unixd-service",
+  "crates/unixd-tokio",
 ]
 resolver = "3"
 
@@ -35,6 +38,7 @@ tokio-util = { version = "0.7.20", default-features = false }
 tracing = { version = "0.1.44", default-features = false, features = ["std"] }
 unixd-cache = { path = "crates/unixd-cache", version = "=0.0.3", default-features = false }
 unixd-os = { path = "crates/unixd-os", version = "=0.0.6", default-features = false }
+unixd-protocol = { path = "crates/unixd-protocol", version = "=0.0.6", default-features = false }
 
 [workspace.lints.rust]
 # deny instead of forbid, because forbid refuses the item-level
