@@ -48,7 +48,8 @@ pre-push:
     toml:
       glob: "*.toml"
       env: *hookenv
-      run: mise run format:toml {push_files}
+      # Quoted: ":::" contains ": ", which YAML reads as a mapping.
+      run: "mise run lint:toml {push_files} ::: format:toml {push_files}"
     # typos and hakkiri pick their own files from the push: .typos.toml and the
     # ProseStyle settings choose, code comments included.
     typos:

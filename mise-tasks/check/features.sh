@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-#MISE description="Type-check every crate, alone and with all features"
+#MISE description="Type-check every crate and feature tier alone and combined"
 #MISE env={CARGO_TARGET_DIR = "target/features"}
-# verify depends on check:features. A starter: the template writes this file
-# once and never rewrites it, so the repository keeps its own feature sets
-# here.
 set -euo pipefail
-cargo check --workspace --all-targets
-cargo check --workspace --all-targets --all-features
+cargo check --locked -p unixd-cache --all-targets
+cargo check --locked -p unixd --no-default-features --all-targets
+cargo check --locked -p unixd --no-default-features --features service --all-targets
+cargo check --locked -p unixd --no-default-features --features secrets --all-targets
+cargo check --locked -p unixd --no-default-features --features tokio --all-targets
+cargo check --locked --workspace --all-targets --all-features

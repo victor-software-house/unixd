@@ -54,22 +54,22 @@ file = ".config/mise/scripts/rust/update-own.sh"
 
 [tasks."check:versions"]
 description = "Manifest versions match the default branch outside a Version PR"
-tools = { "github:victor-software-house/verctl" = "0.8.6-rc.17" }
+tools = { "github:victor-software-house/verctl" = "0.9.0" }
 file = ".config/mise/scripts/rust/check-versions.sh"
 
 [tasks."check:registry"]
-description = "Registry state and the release freeze (network)"
-tools = { "github:victor-software-house/verctl" = "0.8.6-rc.17" }
+description = "Registry state and the release gate (network)"
+tools = { "github:victor-software-house/verctl" = "0.9.0" }
 file = ".config/mise/scripts/rust/check-registry.sh"
 
 [tasks.semver]
 description = "Public API changes against the last release (network)"
-tools = { "github:victor-software-house/verctl" = "0.8.6-rc.17" }
+tools = { "github:victor-software-house/verctl" = "0.9.0" }
 file = ".config/mise/scripts/rust/semver.sh"
 
 [tasks.doc]
 description = "rustdoc on nightly with --cfg docsrs and every feature"
-run = 'cargo +${RUST_NIGHTLY} doc --no-deps --all-features --locked'
+run = "cargo +${RUST_NIGHTLY} doc --no-deps --all-features --locked"
 env = { RUSTDOCFLAGS = "--cfg docsrs -D warnings", CARGO_TARGET_DIR = "target/rustdoc" }
 
 [tasks."check:docs"]

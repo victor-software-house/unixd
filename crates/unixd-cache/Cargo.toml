@@ -8,11 +8,15 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-authors.workspace = true
+autotests = false
 
 [package.metadata.docs.rs]
 all-features = true
 rustdoc-args = ["--cap-lints", "warn"]
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"
 
 [lints]
 workspace = true
@@ -21,9 +25,8 @@ workspace = true
 default = []
 
 [dependencies]
-humantime-serde.workspace = true
 rustix = { workspace = true, features = ["fs", "process"] }
 serde.workspace = true
 serde_json.workspace = true
-sha2.workspace = true
+sha2 = "0.11.0"
 tempfile.workspace = true

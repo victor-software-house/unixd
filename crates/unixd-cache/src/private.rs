@@ -145,10 +145,6 @@ pub(crate) fn regular(path: &Path) -> Result<Option<Metadata>, Error> {
 
 /// Reads a regular file without following a symlink. Anything else reads as
 /// `None` and stays in place. `NONBLOCK` keeps a FIFO from blocking the open.
-/// Opening a symlink or a socket fails with an errno that varies by platform,
-/// so a failed open checks the file type before reporting an error. A file
-/// longer than `limit`, or one that grows past it during the read, reads as
-/// `None`.
 pub(crate) fn read(path: &Path, limit: u64) -> Result<Option<(Vec<u8>, Metadata)>, Error> {
     let flags = OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK;
     let file = match open(path, flags, Mode::empty()) {
@@ -177,10 +173,7 @@ pub(crate) fn read(path: &Path, limit: u64) -> Result<Option<(Vec<u8>, Metadata)
 }
 
 /// Writes `bytes` to a new `0600` file `name` in `dir`, leaving an existing
-/// one as it is. The file appears whole or not at all: it is written to a
-/// temporary file in `dir` and linked into place without replacing anything.
-/// A crash before the link leaves that temporary file behind; the tag is
-/// written once per cache, so the case is left alone.
+/// one as it is.
 pub(crate) fn create_private(dir: &Path, name: &str, bytes: &[u8]) -> Result<(), Error> {
     let target = dir.join(name);
     if fs::symlink_metadata(&target).is_ok() {

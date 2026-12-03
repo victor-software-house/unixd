@@ -1,1 +1,5 @@
-"check:runtime-free" = { description = "Prove unixd-cache pulls in no async runtime", run = "! cargo tree -p unixd-cache --edges normal | grep -qw tokio" }
+# Both unixd-cache and default unixd must stay free of any async runtime.
+"check:runtime-free" = { description = "Prove unixd-cache and default unixd pull in no async runtime", run = [
+  "! cargo tree -p unixd-cache --edges normal | grep -qw tokio",
+  "! cargo tree -p unixd --edges normal | grep -qw tokio",
+] }

@@ -1,29 +1,36 @@
+//! In-memory zeroized secret store with process core-dump hardening and zero
+//! Tokio dependency.
+
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
-use std::time::Duration;
-use std::{fmt, io};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
+use std::{fmt, io, thread};
 
 use secrecy::zeroize::Zeroize;
 use secrecy::{ExposeSecret as _, SecretBox};
 use serde::Deserialize;
-use tokio::time::{Instant, Interval, interval_at};
 
-/// When a secret leaves memory. A consumer embeds these in its own config and
-/// writes durations as `10m` or `2h`; `0s` turns a bound off, and an unknown
-/// field is an error.
+use crate::limits::deserialize_duration;
+use crate::platform::sys::harden_process;
+
+/// Expiry settings for [`SecretStore`].
+///
+/// Embeds in a consumer's config with friendly durations (`10m`, `2h`, `0s`).
+/// Setting a duration to `0s` disables that bound.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct SecretLimits {
     /// Drop a secret nobody read for this long. 10 minutes.
-    #[serde(deserialize_with = "humantime_serde::deserialize")]
+    #[serde(deserialize_with = "deserialize_duration")]
     pub idle: Duration,
-    /// Drop a secret this long after it was stored, however often it is read.
-    /// 2 hours.
-    #[serde(deserialize_with = "humantime_serde::deserialize")]
+    /// Drop a secret this long after it was stored, regardless of reads. 2
+    /// hours.
+    #[serde(deserialize_with = "deserialize_duration")]
     pub max_age: Duration,
-    /// How often the store looks for expired secrets that nobody reads. 1
-    /// minute.
-    #[serde(deserialize_with = "humantime_serde::deserialize")]
+    /// How often the sweeper checks for expired secrets while non-empty. 1
+    /// minute; `0s` disables background sweeping (lazy expiry on `get` still
+    /// applies).
+    #[serde(deserialize_with = "deserialize_duration")]
     pub sweep_every: Duration,
 }
 
@@ -37,17 +44,27 @@ impl Default for SecretLimits {
     }
 }
 
-/// Secrets held in the daemon's memory only, never written anywhere. Each is
-/// zeroed when it expires, is removed, or the store is dropped, and its value
-/// is reachable only inside [`SecretStore::get`].
+/// Secrets held in memory only, zeroed on expiry, removal, or drop.
+///
+/// Parks its background sweep thread indefinitely on a condition variable when
+/// empty (zero idle wakeups).
 pub struct SecretStore<S: Zeroize> {
     limits: SecretLimits,
-    secrets: Mutex<HashMap<String, Held<S>>>,
+    inner: Arc<StoreInner<S>>,
+    sweeper: Mutex<Option<thread::JoinHandle<()>>>,
+}
+
+struct StoreInner<S: Zeroize> {
+    state: Mutex<StoreState<S>>,
+    changed: Condvar,
+}
+
+struct StoreState<S: Zeroize> {
+    secrets: HashMap<String, Held<S>>,
+    stopped: bool,
 }
 
 struct Held<S: Zeroize> {
-    /// Shared so [`SecretStore::get`] can read it with the map unlocked; the
-    /// value is zeroed when the last reader lets go.
     secret: Arc<SecretBox<S>>,
     stored: Instant,
     read: Instant,
@@ -57,7 +74,9 @@ struct Held<S: Zeroize> {
 
 impl<S: Zeroize> Held<S> {
     fn expired(&self, now: Instant) -> bool {
-        let past = |since: Instant, bound: Duration| !bound.is_zero() && now - since >= bound;
+        let past = |since: Instant, bound: Duration| {
+            !bound.is_zero() && now.saturating_duration_since(since) >= bound
+        };
         past(self.read, self.idle) || past(self.stored, self.max_age)
     }
 }
@@ -65,47 +84,49 @@ impl<S: Zeroize> Held<S> {
 impl<S: Zeroize> fmt::Debug for SecretStore<S> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("SecretStore")
-            .field("secrets", &self.lock().len())
+            .field("secrets", &self.lock().secrets.len())
             .finish_non_exhaustive()
     }
 }
 
 impl<S: Zeroize + Send + Sync + 'static> SecretStore<S> {
-    /// Hardens the process and starts a store that sweeps expired secrets
-    /// every [`SecretLimits::sweep_every`] until it is dropped.
-    ///
-    /// Hardening turns core dumps off, and on Linux marks the process not
-    /// dumpable, which also keeps a debugger of the same user out. It applies
-    /// to the whole process and lasts until it exits. It runs inside a Tokio
-    /// runtime.
+    /// Hardens the process (`RLIMIT_CORE = 0`, Linux `PR_SET_DUMPABLE = 0`)
+    /// and creates an empty secret store.
     ///
     /// # Errors
     ///
-    /// When the process cannot be hardened.
-    pub fn new(limits: SecretLimits) -> io::Result<Arc<Self>> {
-        harden()?;
-        let store = Arc::new(Self {
-            limits,
-            secrets: Mutex::default(),
+    /// An I/O error when the process cannot be hardened.
+    pub fn new(limits: SecretLimits) -> io::Result<Self> {
+        harden_process()?;
+        let inner = Arc::new(StoreInner {
+            state: Mutex::new(StoreState {
+                secrets: HashMap::new(),
+                stopped: false,
+            }),
+            changed: Condvar::new(),
         });
-        if !limits.sweep_every.is_zero() {
+        let handle = (!limits.sweep_every.is_zero()).then(|| {
+            let sweep_inner = Arc::clone(&inner);
             let every = limits.sweep_every;
-            let ticks = interval_at(Instant::now() + every, every);
-            tokio::spawn(sweep(Arc::downgrade(&store), ticks));
-        }
-        Ok(store)
+            thread::spawn(move || sweep_loop(&sweep_inner, every))
+        });
+        Ok(Self {
+            limits,
+            inner,
+            sweeper: Mutex::new(handle),
+        })
     }
 }
 
 impl<S: Zeroize> SecretStore<S> {
-    /// Stores `secret` under `key` with the store's limits, replacing and
-    /// zeroing any secret already there.
+    /// Stores `secret` under `key` with the store's default limits, replacing
+    /// and zeroing any previous value.
     pub fn put(&self, key: impl Into<String>, secret: SecretBox<S>) {
         self.put_with(key, secret, self.limits.idle, self.limits.max_age);
     }
 
-    /// As [`SecretStore::put`], with this secret's own idle and maximum
-    /// lifetimes; `Duration::ZERO` turns a bound off.
+    /// Stores `secret` under `key` with custom idle and maximum lifetimes.
+    /// `Duration::ZERO` disables a bound.
     pub fn put_with(
         &self,
         key: impl Into<String>,
@@ -114,7 +135,9 @@ impl<S: Zeroize> SecretStore<S> {
         max_age: Duration,
     ) {
         let now = Instant::now();
-        self.lock().insert(
+        let mut state = self.lock();
+        let was_empty = state.secrets.is_empty();
+        state.secrets.insert(
             key.into(),
             Held {
                 secret: Arc::new(secret),
@@ -124,68 +147,108 @@ impl<S: Zeroize> SecretStore<S> {
                 max_age,
             },
         );
+        if was_empty {
+            self.inner.changed.notify_one();
+        }
     }
 
-    /// Runs `read` on the secret under `key` and returns its result, or
-    /// `None` when there is none or it expired. A read restarts the idle
-    /// lifetime. The store is unlocked while `read` runs, so it may use the
-    /// store.
+    /// Runs `read` on the secret under `key` and returns its result, or `None`
+    /// if absent or expired. Releases the map lock before calling `read`.
     pub fn get<R>(&self, key: &str, read: impl FnOnce(&S) -> R) -> Option<R> {
-        let now = Instant::now();
-        let mut secrets = self.lock();
-        if secrets.get(key)?.expired(now) {
-            secrets.remove(key);
+        self.get_at(key, Instant::now(), read)
+    }
+
+    /// Reads `key` against an explicit timestamp (useful for deterministic
+    /// expiry tests without sleeping).
+    pub fn get_at<R>(&self, key: &str, now: Instant, read: impl FnOnce(&S) -> R) -> Option<R> {
+        let mut state = self.lock();
+        if state.secrets.get(key)?.expired(now) {
+            state.secrets.remove(key);
             return None;
         }
-        let held = secrets.get_mut(key)?;
+        let held = state.secrets.get_mut(key)?;
         held.read = now;
         let secret = Arc::clone(&held.secret);
-        drop(secrets);
+        drop(state);
         Some(read(secret.expose_secret()))
     }
 
     /// Removes and zeroes the secret under `key`.
     pub fn remove(&self, key: &str) {
-        self.lock().remove(key);
+        self.lock().secrets.remove(key);
     }
 
     /// Removes and zeroes every secret.
     pub fn clear(&self) {
-        self.lock().clear();
+        self.lock().secrets.clear();
     }
 
-    fn sweep(&self) {
-        let now = Instant::now();
-        self.lock().retain(|_, held| !held.expired(now));
+    /// Sweeps expired entries against `now`.
+    pub fn sweep_at(&self, now: Instant) {
+        self.lock().secrets.retain(|_, held| !held.expired(now));
     }
 
-    fn lock(&self) -> MutexGuard<'_, HashMap<String, Held<S>>> {
-        self.secrets.lock().unwrap_or_else(PoisonError::into_inner)
+    /// Number of currently held secrets.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.lock().secrets.len()
+    }
+
+    /// Returns `true` when no secrets are held.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    fn lock(&self) -> MutexGuard<'_, StoreState<S>> {
+        self.inner
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 }
 
-async fn sweep<S: Zeroize>(store: Weak<SecretStore<S>>, mut ticks: Interval) {
+impl<S: Zeroize> Drop for SecretStore<S> {
+    fn drop(&mut self) {
+        {
+            let mut state = self.lock();
+            state.stopped = true;
+            state.secrets.clear();
+        }
+        self.inner.changed.notify_all();
+        if let Some(handle) = self
+            .sweeper
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+        {
+            let _ = handle.join();
+        }
+    }
+}
+
+fn sweep_loop<S: Zeroize>(inner: &StoreInner<S>, every: Duration) {
+    let mut state = inner.state.lock().unwrap_or_else(PoisonError::into_inner);
     loop {
-        ticks.tick().await;
-        let Some(store) = store.upgrade() else {
+        if state.stopped {
             return;
-        };
-        store.sweep();
+        }
+        if state.secrets.is_empty() {
+            state = inner
+                .changed
+                .wait(state)
+                .unwrap_or_else(PoisonError::into_inner);
+            continue;
+        }
+        let (next, _) = inner
+            .changed
+            .wait_timeout(state, every)
+            .unwrap_or_else(PoisonError::into_inner);
+        state = next;
+        if state.stopped {
+            return;
+        }
+        let now = Instant::now();
+        state.secrets.retain(|_, held| !held.expired(now));
     }
-}
-
-fn harden() -> io::Result<()> {
-    #[cfg(target_os = "linux")]
-    use rustix::process::{DumpableBehavior, set_dumpable_behavior};
-    use rustix::process::{Resource, Rlimit, setrlimit};
-    setrlimit(
-        Resource::Core,
-        Rlimit {
-            current: Some(0),
-            maximum: Some(0),
-        },
-    )?;
-    #[cfg(target_os = "linux")]
-    set_dumpable_behavior(DumpableBehavior::NotDumpable)?;
-    Ok(())
 }

@@ -18,7 +18,7 @@
 //! # fn main() -> Result<(), Box<dyn std::error::Error>> {
 //! let root = tempfile::tempdir()?;
 //! let cache = Cache::open(root.path().join("cache"), 1, Limits::default())?;
-//! let key = Key::builder("search").part("query", "rust tokio")?.build();
+//! let key = Key::builder("search").part("query", "rust")?.build();
 //!
 //! let lock = cache.lock(&key)?;
 //! if let Lookup::Miss = lock.lookup::<String>()? {
@@ -34,16 +34,18 @@
 //! # }
 //! ```
 
-mod cache;
+mod entry;
 mod error;
 mod key;
+mod limits;
 mod policy;
 mod private;
+mod prune;
+mod store;
 
-pub use cache::{
-    Cache, Cached, Clock, KeyLock, Limits, Lookup, Maintenance, Prune, Stored, SystemClock, Usage,
-    default_root,
-};
+pub use entry::{Cached, Lookup, Stored};
 pub use error::Error;
 pub use key::{Key, KeyBuilder};
+pub use limits::{Limits, Maintenance, Prune, Usage};
 pub use policy::{Failure, Policy, Source};
+pub use store::{Cache, Clock, KeyLock, SystemClock, default_root};
