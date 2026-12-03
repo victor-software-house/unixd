@@ -78,7 +78,7 @@ Rejected because `#[serde(flatten)]` trips the repository's `serde-buffered-inpu
 - **Unsafe FFI confined to tiny wrappers:** macOS `getpeereid` (replacing `nix`), macOS `malloc_zone_pressure_relief`, and Linux `malloc_trim` require narrow `#[expect(unsafe_code)]` wrappers with `// SAFETY:` comments, eliminating `nix` and preserving zero `unsafe` in protocol, mux, and cache code.
 - **0.0.x breaking change:** shipped as `patch!` fragments in `.changeset/` per repository release policy; existing `0.0.3`/`0.0.5` pins stay untouched until consumers explicitly upgrade.
 
-[contract]: ../../../docs/design/daemon-and-cache.md
+[contract]: ../../../../docs/design/daemon-and-cache.md
 [tokio]: https://crates.io/crates/tokio
 [rustix]: https://crates.io/crates/rustix
 [signal-hook]: https://crates.io/crates/signal-hook
