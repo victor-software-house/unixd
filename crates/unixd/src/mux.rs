@@ -438,7 +438,7 @@ impl<H: SessionHandler, C: FrameCodec> Mux<H, C> {
     }
 
     fn flush_and_prune(&self, conns: &mut Vec<Conn<C>>) -> (usize, Vec<ClientId>) {
-        let mut total_wrote = 0;
+        let mut total_wrote: usize = 0;
         let mut disconnected = Vec::new();
         let mut index = 0;
         while index < conns.len() {

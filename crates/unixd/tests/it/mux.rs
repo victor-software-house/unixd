@@ -371,7 +371,7 @@ fn mux_rejects_peer_uid_mismatch_oversize_and_protocol_mismatches() {
     let _ = stream.write_all(b"\n");
     let mut reply = Vec::new();
     let _ = stream.read_to_end(&mut reply);
-    assert!(reply.is_empty(), "mismatched peer must receive no reply");
+    assert_eq!(reply, b"", "mismatched peer must receive no reply");
     assert!(admitted.lock().unwrap().is_empty());
     shutdown.request();
     server.join().unwrap();

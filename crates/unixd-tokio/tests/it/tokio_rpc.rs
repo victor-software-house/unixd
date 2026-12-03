@@ -141,12 +141,13 @@ async fn async_single_flight_deduplicates_and_allows_reentrant_work_closure() {
     let mut handles = Vec::new();
     for _ in 0..10 {
         let f = Arc::clone(&flight);
+        let f_dbg = Arc::clone(&flight);
         let r = Arc::clone(&runs);
         handles.push(tokio::spawn(async move {
             f.run("shared".to_owned(), move || {
                 // Re-entering Debug (which locks the internal map) inside
                 // `work` proves the map mutex is NOT held when `work` runs.
-                let _ = format!("{f:?}");
+                let _ = format!("{f_dbg:?}");
                 async move {
                     time::sleep(Duration::from_millis(30)).await;
                     Ok(r.fetch_add(1, Ordering::SeqCst) + 1)

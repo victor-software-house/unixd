@@ -73,7 +73,7 @@ impl AutoStart {
     /// Overrides the readiness wait timeout.
     #[must_use]
     pub const fn with_ready_timeout(mut self, timeout: Duration) -> Self {
-        self.spec = self.spec.with_ready_timeout(timeout);
+        self.spec.ready_timeout = timeout;
         self
     }
 
