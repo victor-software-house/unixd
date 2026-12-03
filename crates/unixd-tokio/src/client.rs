@@ -246,7 +246,7 @@ fn map_frame_err(error: FrameIoError) -> AsyncRpcError {
         FrameIoError::FrameTooLarge => AsyncRpcError::FrameTooLarge,
         FrameIoError::Encode => AsyncRpcError::Encode,
         FrameIoError::Io(io_error) => AsyncRpcError::Io(io_error),
-        _ => AsyncRpcError::InvalidFrame,
+        FrameIoError::InvalidFrame | _ => AsyncRpcError::InvalidFrame,
     }
 }
 

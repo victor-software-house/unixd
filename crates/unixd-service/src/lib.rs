@@ -264,7 +264,7 @@ impl From<PathError> for InstallError {
     fn from(error: PathError) -> Self {
         match error {
             PathError::Io(io_error) => Self::Io(io_error),
-            _ => Self::UnsafePath,
+            PathError::UnsafePath | _ => Self::UnsafePath,
         }
     }
 }

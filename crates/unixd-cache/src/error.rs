@@ -44,7 +44,7 @@ impl From<LockError> for Error {
         match error {
             LockError::UnsafePath => Self::UnsafeRoot,
             LockError::Io(io_error) => Self::io(&io_error),
-            _ => Self::Lock,
+            LockError::AlreadyHeld | _ => Self::Lock,
         }
     }
 }

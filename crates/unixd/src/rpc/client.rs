@@ -242,7 +242,7 @@ fn map_frame_err(error: FrameIoError) -> RpcError {
         FrameIoError::FrameTooLarge => RpcError::FrameTooLarge,
         FrameIoError::Encode => RpcError::Encode,
         FrameIoError::Io(io_error) => map_io_err(io_error),
-        _ => RpcError::InvalidFrame,
+        FrameIoError::InvalidFrame | _ => RpcError::InvalidFrame,
     }
 }
 

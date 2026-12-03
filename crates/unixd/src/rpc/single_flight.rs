@@ -153,7 +153,7 @@ where
             s.complete(Err(FlightError::Panicked));
         });
         let outcome = work().map_err(|error| FlightError::Failed(Arc::new(error)));
-        let (map, k, s) = DropGuard::into_inner(guard);
+        let (map, k, s) = DropGuard::dismiss(guard);
         map.lock().unwrap_or_else(PoisonError::into_inner).remove(k);
         s.complete(outcome.clone());
         outcome

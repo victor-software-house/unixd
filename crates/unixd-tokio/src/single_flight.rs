@@ -145,7 +145,7 @@ where
                     Ok(Err(error)) => Err(AsyncFlightError::Failed(Arc::new(error))),
                     Err(_) => Err(AsyncFlightError::Panicked),
                 };
-                let (m, k) = DropGuard::into_inner(guard);
+                let (m, k) = DropGuard::dismiss(guard);
                 m.lock().unwrap_or_else(PoisonError::into_inner).remove(&k);
                 let _ = tx.send(Some(outcome));
             });

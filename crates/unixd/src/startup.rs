@@ -249,7 +249,7 @@ impl From<PathError> for StartupError {
     fn from(error: PathError) -> Self {
         match error {
             PathError::Io(io_error) => Self::Io(io_error),
-            _ => Self::UnsafePath,
+            PathError::UnsafePath | _ => Self::UnsafePath,
         }
     }
 }
@@ -259,7 +259,7 @@ impl From<LockError> for StartupError {
         match error {
             LockError::AlreadyHeld => Self::AlreadyRunning,
             LockError::Io(io_error) => Self::Io(io_error),
-            _ => Self::UnsafePath,
+            LockError::UnsafePath | _ => Self::UnsafePath,
         }
     }
 }

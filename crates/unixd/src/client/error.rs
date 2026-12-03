@@ -85,6 +85,6 @@ pub(crate) fn map_frame_err(error: FrameIoError) -> ConnectError {
         FrameIoError::FrameTooLarge => ConnectError::FrameTooLarge,
         FrameIoError::Encode => ConnectError::Encode,
         FrameIoError::Io(io_error) => ConnectError::Io(io_error),
-        _ => ConnectError::InvalidFrame,
+        FrameIoError::InvalidFrame | _ => ConnectError::InvalidFrame,
     }
 }
