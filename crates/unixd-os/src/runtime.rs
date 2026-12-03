@@ -173,9 +173,7 @@ impl RuntimeDir {
         let mut hasher = Fnv1a64::new();
         hasher.write_field(preferred.as_os_str().as_encoded_bytes());
         let short = format!("{:016x}", hasher.finish());
-        let fallback = PathBuf::from("/tmp")
-            .join(format!("{app}-{}", env.euid))
-            .join(&short[..8]);
+        let fallback = PathBuf::from("/tmp").join(format!("{app}-{}-{}", env.euid, &short[..8]));
         Self { path: fallback }
     }
 

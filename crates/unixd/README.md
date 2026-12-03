@@ -1,22 +1,20 @@
 # unixd
 
-Per-user Unix-socket daemon runtime for macOS and Linux, with zero async runtime required by default.
+Per-user Unix-socket daemon runtime and workspace facade for macOS and Linux, with zero async runtime required by default.
 
-A single `rustix::event::poll` thread multiplexes the listening socket, wakeups, `SIGINT`/`SIGTERM`, and connected clients over capped newline-delimited JSON.
+A single `rustix::event::poll` thread multiplexes the listening socket, wakeups, `SIGINT`/`SIGTERM`, and connected clients over capped frames.
 Every accepted peer is checked for the same effective UID before any byte is read.
 
 ## Capabilities
 
-- **Persistent sessions (`Mux`, `HubHandle`, `ReconnectingLink`):** long-lived bidirectional connections with an integer `Protocol(u32)` handshake, bounded per-client outbound queues, coalesced updates, slow-client eviction, and zero-polling reconnects.
-- **One-shot RPC (`RpcServer`, `RpcClient`, `SingleFlight`):** bounded worker-pool request handling paired with synchronous single-flight deduplication.
-- **Unified startup (`ListenerSource`, `Connector`, `AutoStart`):** service-manager socket activation via `launchd` or `systemd --user`, or hardened on-demand self-spawn behind verified `flock` locks (`start.lock` and `daemon.lock`) and atomic `0600` socket creation.
-- **Idle hygiene:** configurable idle exit, bounded shutdown drain, and OS allocator trim when active work drops to zero.
+- **Persistent sessions (`mux`):** single-threaded `poll` `Mux`, lock-safe `HubHandle` with slot-keyed coalescing, `ProtocolRange` negotiation, structured `Refusal`, buffered 64 KiB `SessionClient`, hardened `AutoStart`, and owned `ReconnectingLink`.
+- **One-shot RPC (`rpc`):** backpressure-bounded `RpcServer`, blocking `RpcClient`, and `DropGuard`-backed `SingleFlight`.
+- **Thin clients (`client`):** `Connector`, `AutoStart`, `SessionClient`, `ReconnectingLink`, and `RpcClient` with zero `signal-hook` and zero server code.
+- **Composable leaves (`service`, `secrets`, `cache`, `tokio`):** opt-in `launchd`/`systemd` unit install with `env`, epoch-fenced zeroized `SecretStore`, bounded on-disk `unixd-cache`, and `Semaphore`-bounded `unixd-tokio` async RPC.
 
 ## Example
 
 ```rust,no_run
-use std::sync::Arc;
-
 use unixd::{
     Failure, Lifecycle, Limits, ListenerSource, Protocol, RpcHandler, RpcServer, Shutdown,
 };
@@ -52,25 +50,27 @@ impl RpcHandler for Echo {
     }
 }
 
-# fn main() -> Result<(), Box<dyn std::error::Error>> {
-let server = RpcServer::new(Arc::new(Echo), Protocol::new(1), Limits::default());
+let server = RpcServer::new(Echo, Protocol::new(1), Limits::default());
 server.serve(
     ListenerSource::Activated,
     Lifecycle::default(),
     &Shutdown::new(),
 )?;
-# Ok(())
-# }
+# Ok::<(), unixd::StartupError>(())
 ```
 
 ## Features
 
 | Feature | Adds | Pulls |
 |:--|:--|:--|
-| (default) | `Mux`, `ListenerSource`, `RpcServer`, `RpcClient`, `SingleFlight`, `Connector`, `AutoStart`, `ReconnectingLink` | `memchr`, `rustix`, `serde`, `serde_json`, `signal-hook` |
-| `service` | `launchd` and `systemd --user` unit installation and removal | `plist` (macOS), `indoc` (Linux) |
-| `secrets` | In-memory zeroized `SecretStore` with core-dump hardening (`RLIMIT_CORE=0`, `PR_SET_DUMPABLE=0`) | `secrecy` |
-| `tokio` | `AsyncRpcHandler`, `serve_async`, and `AsyncSingleFlight` | `tokio`, `tokio-util` |
+| `client` | `Connector`, `AutoStart`, `SessionClient`, `ReconnectingLink`, `RpcClient` | `unixd-os`, `unixd-protocol` |
+| `mux` (default) | `Mux`, `HubHandle`, `SessionHandler`, `ListenerSource` | `client`, `rustix/event`, `signal-hook` |
+| `rpc` (default) | `RpcServer`, `RpcHandler`, `SingleFlight`, `ListenerSource` | `client`, `rustix/event`, `signal-hook` |
+| `service` | `launchd` and `systemd --user` units with `env` and verified stdin activation | `unixd-service` (`plist` / `indoc`) |
+| `secrets` | Epoch-fenced zeroized `SecretStore` with core-dump hardening | `unixd-secrets` (`secrecy`) |
+| `cache` | Bounded on-disk stale-if-error response cache | `unixd-cache` (`sha2`, `tempfile`) |
+| `tokio` | `Semaphore`-bounded `AsyncRpcServer`, native `AsyncRpcClient`, `AsyncSingleFlight` | `unixd-tokio` (`tokio`, `tokio-util`) |
+| `tracing` | Structured `<component>.<op>.<state>` events | `tracing` |
 
 ## Documentation
 

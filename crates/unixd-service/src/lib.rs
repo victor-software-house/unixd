@@ -168,6 +168,9 @@ pub enum InstallError {
     NoBaseDirectory(&'static str),
     /// A path or argument is not valid UTF-8.
     NotUnicode(OsString),
+    /// A unit field value contained a newline, carriage return, or NUL byte
+    /// that could inject extra directives into a service unit.
+    InvalidUnitValue(String),
     /// The socket path exceeds the platform `sun_path` limit.
     SocketPathTooLong {
         /// Path that exceeded the limit.
@@ -201,6 +204,12 @@ impl fmt::Display for InstallError {
                 write!(f, "{var} is unset or not an absolute path")
             }
             Self::NotUnicode(word) => write!(f, "{} is not UTF-8", word.display()),
+            Self::InvalidUnitValue(field) => {
+                write!(
+                    f,
+                    "unit field `{field}` contains a disallowed control character"
+                )
+            }
             Self::SocketPathTooLong { path, limit } => {
                 write!(f, "socket path {} exceeds {limit} bytes", path.display())
             }
@@ -232,6 +241,7 @@ impl error::Error for InstallError {
             Self::Plist(error) => Some(error.as_ref()),
             Self::NoBaseDirectory(_)
             | Self::NotUnicode(_)
+            | Self::InvalidUnitValue(_)
             | Self::SocketPathTooLong { path: _, limit: _ }
             | Self::UnsafePath
             | Self::SocketNotReady(_)
@@ -251,13 +261,8 @@ impl From<io::Error> for InstallError {
 }
 
 impl From<PathError> for InstallError {
-    #[expect(
-        clippy::wildcard_enum_match_arm,
-        reason = "unixd_os::private::PathError is non_exhaustive across crate boundaries"
-    )]
     fn from(error: PathError) -> Self {
         match error {
-            PathError::UnsafePath => Self::UnsafePath,
             PathError::Io(io_error) => Self::Io(io_error),
             _ => Self::UnsafePath,
         }

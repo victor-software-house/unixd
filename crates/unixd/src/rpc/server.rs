@@ -1,13 +1,11 @@
-//! One-shot NDJSON RPC server built on `rustix::event::poll` and a fixed
-//! worker thread pool with zero Tokio dependency.
+//! One-shot RPC server built on `rustix::event::poll` and a bounded worker
+//! pool with accept backpressure and clean condvar drain.
 
-use std::fmt::Display;
 use std::io::{ErrorKind, Read as _, Write as _};
-use std::net::Shutdown as NetShutdown;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 use std::{fmt, thread};
 
@@ -15,32 +13,20 @@ use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::io::Errno;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
-use serde_json::Value;
 use serde_json::value::RawValue;
+use unixd_os::identity::{own_uid, peer_uid};
+use unixd_os::memory;
+use unixd_os::shutdown::Shutdown;
+use unixd_protocol::{
+    Failure, Fault, FrameStream, Lifecycle, Limits, Negotiation, Outcome, Protocol, ProtocolRange,
+    RpcRequest, RpcResponse,
+};
 
-use crate::frame::{read_blocking_oneshot, write_blocking};
-use crate::platform::memory;
-use crate::platform::signal::SignalPipe;
-use crate::platform::sys::{own_uid, peer_uid};
-use crate::server::{BoundListener, ListenerSource, StartupError};
-use crate::wire::{Fault, Outcome, Protocol, RpcRequest, RpcResponse};
-use crate::{Lifecycle, Limits, Shutdown};
+use crate::signal::SignalPipe;
+use crate::startup::{BoundListener, ListenerSource, StartupError};
 
-/// An error returned by an [`RpcHandler`]. Its code and retryable flag go on
-/// the wire as-is, and its `Display` output becomes [`Fault::message`].
-pub trait Failure: Display {
-    /// Stable machine-readable error code.
-    fn code(&self) -> &str;
-    /// Whether retrying the same request may succeed later.
-    fn retryable(&self) -> bool;
-    /// Optional structured context for [`Fault::details`].
-    fn details(&self) -> Option<Value> {
-        None
-    }
-}
-
-/// Answers one decoded RPC request synchronously inside the server's bounded
-/// worker pool.
+/// Answers one decoded RPC request synchronously inside [`RpcServer`]'s
+/// bounded worker pool.
 pub trait RpcHandler: Send + Sync {
     /// Request body type.
     type Request: DeserializeOwned + Send;
@@ -57,11 +43,12 @@ pub trait RpcHandler: Send + Sync {
     fn handle(&self, request: Self::Request) -> Result<Self::Response, Self::Error>;
 }
 
-/// One-shot NDJSON RPC server (one request, one response, then close) backed
-/// by a `rustix::event::poll` accept loop and a fixed worker pool.
+/// One-shot NDJSON RPC server backed by a `rustix::event::poll` accept loop
+/// with backpressure, a fixed worker pool, `ProtocolRange` negotiation, and
+/// condvar-bounded drain (zero leaked join threads).
 pub struct RpcServer<H: RpcHandler> {
     handler: Arc<H>,
-    protocol: Protocol,
+    protocols: ProtocolRange,
     limits: Limits,
     expected_uid: u32,
 }
@@ -69,19 +56,19 @@ pub struct RpcServer<H: RpcHandler> {
 impl<H: RpcHandler> fmt::Debug for RpcServer<H> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("RpcServer")
-            .field("protocol", &self.protocol)
+            .field("protocols", &self.protocols)
             .field("limits", &self.limits)
             .finish_non_exhaustive()
     }
 }
 
 impl<H: RpcHandler + 'static> RpcServer<H> {
-    /// Creates an RPC server backed by `handler`.
+    /// Creates an RPC server owning `handler` and accepting `protocols`.
     #[must_use]
-    pub fn new(handler: Arc<H>, protocol: Protocol, limits: Limits) -> Self {
+    pub fn new(handler: H, protocols: impl Into<ProtocolRange>, limits: Limits) -> Self {
         Self {
-            handler,
-            protocol,
+            handler: Arc::new(handler),
+            protocols: protocols.into(),
             limits,
             expected_uid: own_uid(),
         }
@@ -127,23 +114,26 @@ impl<H: RpcHandler + 'static> RpcServer<H> {
         let (mut wake_rx, wake_tx) = UnixStream::pair()?;
         wake_rx.set_nonblocking(true)?;
         wake_tx.set_nonblocking(true)?;
-        shutdown.register_waker(wake_tx.try_clone()?);
+        let _wake_guard = shutdown.register_pipe(wake_tx.try_clone()?);
         let wake_tx = Arc::new(Mutex::new(wake_tx));
 
         let workers = self.limits.rpc_workers.max(1);
-        let (job_tx, job_rx) = mpsc::sync_channel::<UnixStream>(workers.saturating_mul(8).max(16));
+        let capacity = self.limits.max_concurrent_rpc.max(workers);
+        let (job_tx, job_rx) = mpsc::sync_channel::<UnixStream>(capacity);
         let job_rx = Arc::new(Mutex::new(job_rx));
         let active = Arc::new(AtomicUsize::new(0));
+        let finished = Arc::new(DrainTracker::new(workers));
         let mut handles = Vec::with_capacity(workers);
         for _ in 0..workers {
             handles.push(spawn_worker(WorkerContext {
                 handler: Arc::clone(&self.handler),
-                protocol: self.protocol,
+                protocols: self.protocols,
                 limits: self.limits,
                 expected_uid: self.expected_uid,
                 rx: Arc::clone(&job_rx),
                 active: Arc::clone(&active),
                 wake_tx: Arc::clone(&wake_tx),
+                finished: Arc::clone(&finished),
             }));
         }
 
@@ -153,7 +143,8 @@ impl<H: RpcHandler + 'static> RpcServer<H> {
             if signals.drain() || shutdown.is_requested() {
                 break;
             }
-            if active.load(Ordering::Acquire) == 0 {
+            let current_active = active.load(Ordering::Acquire);
+            if current_active == 0 {
                 if idle_since.is_none() {
                     idle_since = Some(Instant::now());
                     if lifecycle.reclaim_on_idle {
@@ -169,44 +160,101 @@ impl<H: RpcHandler + 'static> RpcServer<H> {
             } else {
                 idle_since = None;
             }
+            let accept_open = current_active < capacity;
             let timeout = poll_timeout(idle_since, lifecycle.idle_timeout, shutdown);
-            let (listener_ready, signal_ready) =
-                poll_accept(&listener, &wake_rx, &signals, timeout.as_ref());
+            let (listener_ready, signal_ready) = poll_accept(
+                accept_open.then_some(&listener),
+                &wake_rx,
+                &signals,
+                timeout.as_ref(),
+            );
             if signal_ready && signals.drain() {
                 break;
             }
             if listener_ready {
-                accept_into_pool(&listener, &job_tx, &active, &mut idle_since);
+                accept_into_pool(&listener, &job_tx, &active, capacity, &mut idle_since);
             }
         }
 
         drop(listener);
         drop(job_tx);
-        wait_for_workers(handles, lifecycle.drain_timeout);
+        if finished.wait_timeout(lifecycle.drain_timeout) {
+            for handle in handles {
+                let _ = handle.join();
+            }
+        }
         Ok(())
     }
 
     /// Serves one blocking RPC connection directly (single request, single
     /// response, then close).
-    pub fn serve_connection(&self, stream: &UnixStream) {
+    pub fn serve_connection(&self, stream: UnixStream) {
         serve_one(
             stream,
             self.handler.as_ref(),
-            self.protocol,
+            self.protocols,
             self.limits,
             self.expected_uid,
         );
     }
 }
 
+struct DrainTracker {
+    remaining: Mutex<usize>,
+    cond: Condvar,
+}
+
+impl DrainTracker {
+    const fn new(workers: usize) -> Self {
+        Self {
+            remaining: Mutex::new(workers),
+            cond: Condvar::new(),
+        }
+    }
+
+    fn worker_exited(&self) {
+        let mut left = self
+            .remaining
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        *left = left.saturating_sub(1);
+        if *left == 0 {
+            self.cond.notify_all();
+        }
+    }
+
+    fn wait_timeout(&self, timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        let mut left = self
+            .remaining
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        while *left > 0 {
+            let Some(wait) = deadline.checked_duration_since(Instant::now()) else {
+                return false;
+            };
+            if wait.is_zero() {
+                return false;
+            }
+            let (next, _) = self
+                .cond
+                .wait_timeout(left, wait)
+                .unwrap_or_else(PoisonError::into_inner);
+            left = next;
+        }
+        true
+    }
+}
+
 struct WorkerContext<H> {
     handler: Arc<H>,
-    protocol: Protocol,
+    protocols: ProtocolRange,
     limits: Limits,
     expected_uid: u32,
     rx: Arc<Mutex<Receiver<UnixStream>>>,
     active: Arc<AtomicUsize>,
     wake_tx: Arc<Mutex<UnixStream>>,
+    finished: Arc<DrainTracker>,
 }
 
 fn spawn_worker<H: RpcHandler + 'static>(ctx: WorkerContext<H>) -> thread::JoinHandle<()> {
@@ -217,18 +265,17 @@ fn spawn_worker<H: RpcHandler + 'static>(ctx: WorkerContext<H>) -> thread::JoinH
                 break;
             };
             serve_one(
-                &stream,
+                stream,
                 ctx.handler.as_ref(),
-                ctx.protocol,
+                ctx.protocols,
                 ctx.limits,
                 ctx.expected_uid,
             );
-            drop(stream);
-            if ctx.active.fetch_sub(1, Ordering::AcqRel) == 1 {
-                let mut wake = ctx.wake_tx.lock().unwrap_or_else(PoisonError::into_inner);
-                let _ = wake.write(&[1_u8]);
-            }
+            ctx.active.fetch_sub(1, Ordering::AcqRel);
+            let mut wake = ctx.wake_tx.lock().unwrap_or_else(PoisonError::into_inner);
+            let _ = wake.write(&[1_u8]);
         }
+        ctx.finished.worker_exited();
     })
 }
 
@@ -236,9 +283,10 @@ fn accept_into_pool(
     listener: &UnixListener,
     job_tx: &SyncSender<UnixStream>,
     active: &AtomicUsize,
+    capacity: usize,
     idle_since: &mut Option<Instant>,
 ) {
-    loop {
+    while active.load(Ordering::Acquire) < capacity {
         match listener.accept() {
             Ok((stream, _)) => {
                 if stream.set_nonblocking(false).is_err() {
@@ -248,6 +296,7 @@ fn accept_into_pool(
                 *idle_since = None;
                 if job_tx.try_send(stream).is_err() {
                     active.fetch_sub(1, Ordering::AcqRel);
+                    break;
                 }
             }
             Err(error) if error.kind() == ErrorKind::WouldBlock => break,
@@ -258,91 +307,61 @@ fn accept_into_pool(
 }
 
 fn serve_one<H: RpcHandler>(
-    stream: &UnixStream,
+    stream: UnixStream,
     handler: &H,
-    protocol: Protocol,
+    protocols: ProtocolRange,
     limits: Limits,
     expected_uid: u32,
 ) {
-    if peer_uid(stream).ok() != Some(expected_uid) {
+    if peer_uid(&stream).ok() != Some(expected_uid) {
+        #[cfg(feature = "tracing")]
+        tracing::debug!("unixd.rpc.peer_rejected");
         return;
     }
-    let read_deadline = Some(Instant::now() + limits.read_timeout);
-    let Ok(line) = read_blocking_oneshot(stream, read_deadline, limits.max_frame_bytes) else {
+    let mut framed = FrameStream::new(stream, limits.max_frame_bytes, limits.retained_buffer_bytes);
+    let read_deadline =
+        (!limits.read_timeout.is_zero()).then(|| Instant::now() + limits.read_timeout);
+    let Ok(line) = framed.read_frame(read_deadline) else {
         return;
     };
     let Ok(envelope) = serde_json::from_slice::<RpcRequest<&RawValue>>(&line) else {
         return;
     };
-    let outcome = dispatch(handler, protocol, envelope.protocol, envelope.body.get());
+    let (reply_protocol, outcome) =
+        dispatch(handler, protocols, envelope.protocol, envelope.body.get());
     let response = RpcResponse {
-        protocol,
+        protocol: reply_protocol,
         id: envelope.id,
         outcome,
     };
-    let Ok(mut frame) = serde_json::to_vec(&response) else {
-        return;
-    };
-    frame.push(b'\n');
-    if frame.len() > limits.max_frame_bytes {
-        return;
-    }
-    let write_deadline = Some(Instant::now() + limits.write_timeout);
-    let _ = write_blocking(stream, write_deadline, &frame);
-    let _ = stream.shutdown(NetShutdown::Write);
+    let write_deadline =
+        (!limits.write_timeout.is_zero()).then(|| Instant::now() + limits.write_timeout);
+    let _ = framed.write_json(&response, write_deadline);
+    let _ = framed.shutdown_write();
 }
 
 fn dispatch<H: RpcHandler>(
     handler: &H,
-    server_protocol: Protocol,
+    supported: ProtocolRange,
     client_protocol: Protocol,
     raw_body: &str,
-) -> Outcome<H::Response> {
-    if client_protocol != server_protocol {
-        return Outcome::Err(Fault {
-            code: "unsupported_protocol".to_owned(),
-            message: format!(
-                "this server speaks protocol {}, not {}",
-                server_protocol.get(),
-                client_protocol.get()
-            ),
-            retryable: false,
-            details: Some(serde_json::json!({
-                "requested_protocol": client_protocol.get(),
-                "supported_protocol": server_protocol.get(),
-            })),
-        });
-    }
+) -> (Protocol, Outcome<H::Response>) {
+    let admitted = match supported.negotiate(client_protocol) {
+        Negotiation::Admitted(version) => version,
+        Negotiation::ClientOlder | Negotiation::ClientNewer => {
+            return (
+                supported.max(),
+                Outcome::Err(Fault::unsupported_protocol(client_protocol, supported)),
+            );
+        }
+    };
     let Ok(request) = serde_json::from_str::<H::Request>(raw_body) else {
-        return Outcome::Err(Fault {
-            code: "invalid_request".to_owned(),
-            message: "the request body is not one this server answers".to_owned(),
-            retryable: false,
-            details: None,
-        });
+        return (admitted, Outcome::Err(Fault::invalid_request()));
     };
     match handler.handle(request) {
-        Ok(response) => Outcome::Ok(response),
-        Err(error) => Outcome::Err(Fault {
-            code: error.code().to_owned(),
-            message: error.to_string(),
-            retryable: error.retryable(),
-            details: error.details(),
-        }),
+        Ok(response) => (admitted, Outcome::Ok(response)),
+        Err(error) => (admitted, Outcome::Err(error.to_fault())),
     }
-}
-
-fn wait_for_workers(handles: Vec<thread::JoinHandle<()>>, timeout: Duration) {
-    let deadline = Instant::now() + timeout;
-    let (tx, rx) = mpsc::channel();
-    thread::spawn(move || {
-        for handle in handles {
-            let _ = handle.join();
-        }
-        let _ = tx.send(());
-    });
-    let left = deadline.saturating_duration_since(Instant::now());
-    let _ = rx.recv_timeout(left);
 }
 
 fn poll_timeout(
@@ -368,20 +387,23 @@ fn poll_timeout(
 }
 
 fn poll_accept(
-    listener: &UnixListener,
+    listener: Option<&UnixListener>,
     wake_rx: &UnixStream,
     signals: &SignalPipe,
     timeout: Option<&Timespec>,
 ) -> (bool, bool) {
-    let mut fds = [
-        PollFd::new(listener, PollFlags::IN),
-        PollFd::new(wake_rx, PollFlags::IN),
-        PollFd::new(signals, PollFlags::IN),
-    ];
+    let mut fds = Vec::with_capacity(3);
+    let has_listener = listener.is_some();
+    if let Some(listener) = listener {
+        fds.push(PollFd::new(listener, PollFlags::IN));
+    }
+    fds.push(PollFd::new(wake_rx, PollFlags::IN));
+    let sig_idx = fds.len();
+    fds.push(PollFd::new(signals, PollFlags::IN));
     match poll(&mut fds, timeout) {
         Ok(_) => (
-            fds[0].revents().contains(PollFlags::IN),
-            fds[2].revents().contains(PollFlags::IN),
+            has_listener && fds[0].revents().contains(PollFlags::IN),
+            fds[sig_idx].revents().contains(PollFlags::IN),
         ),
         Err(Errno::INTR) => (false, true),
         Err(_) => (false, false),

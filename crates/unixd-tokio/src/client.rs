@@ -239,16 +239,11 @@ impl From<LockError> for AsyncRpcError {
     }
 }
 
-#[expect(
-    clippy::wildcard_enum_match_arm,
-    reason = "unixd_protocol::FrameIoError is non_exhaustive across crate boundaries"
-)]
 fn map_frame_err(error: FrameIoError) -> AsyncRpcError {
     match error {
         FrameIoError::Timeout => AsyncRpcError::Timeout,
         FrameIoError::Closed => AsyncRpcError::Closed,
         FrameIoError::FrameTooLarge => AsyncRpcError::FrameTooLarge,
-        FrameIoError::InvalidFrame => AsyncRpcError::InvalidFrame,
         FrameIoError::Encode => AsyncRpcError::Encode,
         FrameIoError::Io(io_error) => AsyncRpcError::Io(io_error),
         _ => AsyncRpcError::InvalidFrame,

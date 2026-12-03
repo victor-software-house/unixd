@@ -138,16 +138,15 @@ where
             });
             let fut = work();
             let _ = tokio::spawn(async move {
-                let _guard = remove_guard;
+                let guard = remove_guard;
                 let task = tokio::spawn(fut);
                 let outcome = match task.await {
                     Ok(Ok(value)) => Ok(value),
                     Ok(Err(error)) => Err(AsyncFlightError::Failed(Arc::new(error))),
                     Err(_) => Err(AsyncFlightError::Panicked),
                 };
-                map.lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .remove(&key);
+                let (m, k) = DropGuard::into_inner(guard);
+                m.lock().unwrap_or_else(PoisonError::into_inner).remove(&k);
                 let _ = tx.send(Some(outcome));
             });
         }

@@ -1,12 +1,10 @@
-//! Error and frame encoding helpers for [`super::Connector`] and
-//! [`super::SessionClient`].
+//! Error mapping for [`super::Connector`] and [`super::SessionClient`].
 
 use std::{error, fmt, io};
 
-use serde::Serialize;
-
-use crate::frame::FrameIoError;
-use crate::platform::lock::LockError;
+use unixd_os::lock::LockError;
+use unixd_os::process::SpawnError;
+use unixd_protocol::FrameIoError;
 
 /// Why connecting to or speaking with a persistent daemon failed.
 #[derive(Debug)]
@@ -18,7 +16,7 @@ pub enum ConnectError {
     Timeout,
     /// The listening socket belongs to another user.
     PeerMismatch,
-    /// A frame exceeded [`crate::Limits::max_frame_bytes`].
+    /// A frame exceeded [`unixd_protocol::Limits::max_frame_bytes`].
     FrameTooLarge,
     /// The outbound frame could not be serialized.
     Encode,
@@ -26,10 +24,8 @@ pub enum ConnectError {
     Closed,
     /// The peer sent malformed JSON or an unexpected envelope.
     InvalidFrame,
-    /// Spawning the daemon executable failed.
-    Spawn(io::Error),
-    /// The spawned daemon exited or timed out before printing `ready`.
-    NotReady,
+    /// Spawning the managed daemon failed.
+    Spawn(SpawnError),
     /// Acquiring or waiting on `start.lock` / `daemon.lock` failed.
     Lock(LockError),
     /// Any other socket I/O error.
@@ -47,7 +43,6 @@ impl fmt::Display for ConnectError {
             Self::Closed => f.write_str("the daemon closed the connection"),
             Self::InvalidFrame => f.write_str("the daemon sent an invalid frame"),
             Self::Spawn(error) => write!(f, "failed to spawn daemon: {error}"),
-            Self::NotReady => f.write_str("the spawned daemon did not become ready"),
             Self::Lock(error) => write!(f, "daemon lock error: {error}"),
             Self::Io(error) => write!(f, "socket error: {error}"),
         }
@@ -57,16 +52,16 @@ impl fmt::Display for ConnectError {
 impl error::Error for ConnectError {
     fn source(&self) -> Option<&(dyn error::Error + 'static)> {
         match self {
-            Self::Spawn(error) | Self::Io(error) => Some(error),
+            Self::Spawn(error) => Some(error),
             Self::Lock(error) => Some(error),
+            Self::Io(error) => Some(error),
             Self::Unavailable
             | Self::Timeout
             | Self::PeerMismatch
             | Self::FrameTooLarge
             | Self::Encode
             | Self::Closed
-            | Self::InvalidFrame
-            | Self::NotReady => None,
+            | Self::InvalidFrame => None,
         }
     }
 }
@@ -77,28 +72,19 @@ impl From<LockError> for ConnectError {
     }
 }
 
-pub(crate) fn encode_frame<T: Serialize>(
-    value: &T,
-    max_frame_bytes: usize,
-) -> Result<Vec<u8>, ConnectError> {
-    #[expect(
-        clippy::map_err_ignore,
-        reason = "serializer errors can quote request data, which transport errors must not echo"
-    )]
-    let mut frame = serde_json::to_vec(value).map_err(|_| ConnectError::Encode)?;
-    frame.push(b'\n');
-    if frame.len() > max_frame_bytes {
-        return Err(ConnectError::FrameTooLarge);
+impl From<SpawnError> for ConnectError {
+    fn from(error: SpawnError) -> Self {
+        Self::Spawn(error)
     }
-    Ok(frame)
 }
 
 pub(crate) fn map_frame_err(error: FrameIoError) -> ConnectError {
     match error {
         FrameIoError::Timeout => ConnectError::Timeout,
         FrameIoError::Closed => ConnectError::Closed,
-        FrameIoError::TooLarge => ConnectError::FrameTooLarge,
-        FrameIoError::Incomplete => ConnectError::InvalidFrame,
+        FrameIoError::FrameTooLarge => ConnectError::FrameTooLarge,
+        FrameIoError::Encode => ConnectError::Encode,
         FrameIoError::Io(io_error) => ConnectError::Io(io_error),
+        _ => ConnectError::InvalidFrame,
     }
 }

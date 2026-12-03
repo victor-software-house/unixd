@@ -1,75 +1,152 @@
-//! Per-user Unix-socket daemon runtime.
+//! Per-user Unix-socket daemon runtime and workspace facade.
 //!
-//! `unixd` is synchronous by default and requires no async runtime. A single
-//! `rustix::event::poll` thread multiplexes the listening socket, a wakeup
-//! pipe, `SIGINT`/`SIGTERM`, and every accepted client connection:
+//! `unixd` is synchronous by default and requires no async runtime. Thin
+//! clients can opt into `default-features = false, features = ["client"]` to
+//! skip `signal-hook` and server loops entirely, while daemons turn on only
+//! the feature tiers they use.
 //!
-//! - **Persistent bidirectional sessions ([`Mux`], [`SessionHandler`],
-//!   [`HubHandle`]):** long-lived NDJSON connections with an explicit
-//!   [`Hello`]/[`HelloReply`] protocol handshake, bounded per-client outbound
-//!   queues, slow-client eviction, coalesced updates, idle exit with OS
-//!   allocator reclamation, and bounded drain.
-//! - **One-shot RPC ([`RpcServer`], [`RpcClient`], [`RpcHandler`]):** one
-//!   bounded request and response per connection dispatched onto a fixed worker
-//!   pool, paired with synchronous [`SingleFlight`] deduplication.
-//! - **Unified startup ([`ListenerSource`], [`Connector`], [`AutoStart`]):**
-//!   supports both service-manager socket activation on stdin (`launchd` and
-//!   `systemd --user`) and hardened self-spawn behind verified `(dev, ino)`
-//!   `flock` locks and atomic `0600` socket creation.
-//! - **Reconnecting clients ([`ReconnectingLink`]):** event-driven client links
-//!   with exponential backoff and zero idle polling.
+//! ## Quick start
 //!
-//! Every accepted peer is verified for the same effective UID before any byte
-//! is read, and every frame is capped before buffering.
+//! ```no_run
+//! use unixd::{
+//!     Failure, Lifecycle, Limits, ListenerSource, Protocol, RpcHandler, RpcServer, Shutdown,
+//! };
 //!
-//! Optional features:
+//! struct Echo;
 //!
-//! - `service`: [`service::install`] and [`service::uninstall`] for `launchd`
-//!   and `systemd --user` units.
-//! - `secrets`: [`SecretStore`] for in-memory zeroized secrets with
-//!   `RLIMIT_CORE = 0` and Linux `PR_SET_DUMPABLE = 0`.
-//! - `tokio`: [`async_rpc`] for async RPC handlers and [`AsyncSingleFlight`].
-
+//! #[derive(Debug)]
+//! struct Never;
+//!
+//! impl std::fmt::Display for Never {
+//!     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+//!         f.write_str("never")
+//!     }
+//! }
+//!
+//! impl Failure for Never {
+//!     fn code(&self) -> &str {
+//!         "never"
+//!     }
+//!     fn retryable(&self) -> bool {
+//!         false
+//!     }
+//! }
+//!
+//! impl RpcHandler for Echo {
+//!     type Request = String;
+//!     type Response = String;
+//!     type Error = Never;
+//!
+//!     fn handle(&self, request: String) -> Result<String, Never> {
+//!         Ok(request)
+//!     }
+//! }
+//!
+//! let server = RpcServer::new(Echo, Protocol::new(1), Limits::default());
+//! server.serve(
+//!     ListenerSource::Activated,
+//!     Lifecycle::default(),
+//!     &Shutdown::new(),
+//! )?;
+//! # Ok::<(), unixd::StartupError>(())
+//! ```
+//!
+//! ## Companion crates
+//!
+//! - [`os`] (`unixd-os`): `RuntimeDir`, `SocketKey`, private sockets and files,
+//!   verified `(dev, ino)` locks, hardened `SpawnSpec`, process hardening,
+//!   `Clock`, and `Shutdown`.
+//! - [`protocol`] (`unixd-protocol`): `Protocol`, `ProtocolRange`,
+//!   externally-tagged envelopes, pluggable `FrameCodec` (`NdjsonCodec`,
+//!   `LengthPrefixedCodec`), 64 KiB `FrameStream`, and `Limits` / `Lifecycle`.
+//! - `service` (`unixd-service`): `launchd` and `systemd --user` units with
+//!   explicit `env` and verified stdin activation.
+//! - `secrets` (`unixd-secrets`): zeroized `SecretStore` with epoch fencing.
+//! - `cache` (`unixd-cache`): bounded on-disk stale-if-error cache.
+//! - `tokio` (`unixd-tokio`): `Semaphore`-bounded `AsyncRpcServer`, native
+//!   `AsyncRpcClient`, and lock-safe `AsyncSingleFlight`.
+//!
+//! ## Cargo features
+#![doc = document_features::document_features!()]
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
-#[cfg(feature = "tokio")]
-#[cfg_attr(docsrs, doc(cfg(feature = "tokio")))]
-pub mod async_rpc;
-mod client;
-mod frame;
-mod limits;
-mod platform;
-mod rpc;
-#[cfg(feature = "secrets")]
-mod secrets;
-mod server;
-#[cfg(feature = "service")]
-#[cfg_attr(docsrs, doc(cfg(feature = "service")))]
-pub mod service;
-mod wire;
+#[cfg(feature = "client")]
+#[cfg_attr(docsrs, doc(cfg(feature = "client")))]
+pub mod client;
+#[cfg(feature = "mux")]
+#[cfg_attr(docsrs, doc(cfg(feature = "mux")))]
+pub mod mux;
+#[cfg(any(feature = "client", feature = "rpc"))]
+#[cfg_attr(docsrs, doc(cfg(any(feature = "client", feature = "rpc"))))]
+pub mod rpc;
+#[cfg(any(feature = "mux", feature = "rpc"))]
+mod signal;
+#[cfg(any(feature = "mux", feature = "rpc"))]
+#[cfg_attr(docsrs, doc(cfg(any(feature = "mux", feature = "rpc"))))]
+pub mod startup;
 
-#[cfg(feature = "tokio")]
-#[cfg_attr(docsrs, doc(cfg(feature = "tokio")))]
-pub use async_rpc::{AsyncRpcHandler, AsyncSingleFlight, serve_async, serve_listener_async};
+#[cfg(feature = "client")]
+#[cfg_attr(docsrs, doc(cfg(feature = "client")))]
 pub use client::{
     AutoStart, ConnectError, ConnectOutcome, Connector, LinkConfig, LinkEvent, LinkHandle,
     ReconnectingLink, SessionClient,
 };
-pub use limits::{Lifecycle, Limits, Shutdown};
-pub use platform::lock::{InstanceLock, LockError, StartLock};
-pub use platform::memory::reclaim as reclaim_memory;
-pub use platform::sys::{harden_process, raise_nofile_limit};
-pub use rpc::{Failure, FlightError, RpcClient, RpcError, RpcHandler, RpcServer, SingleFlight};
-#[cfg(feature = "secrets")]
-#[cfg_attr(docsrs, doc(cfg(feature = "secrets")))]
-pub use secrecy::SecretBox;
-#[cfg(feature = "secrets")]
-#[cfg_attr(docsrs, doc(cfg(feature = "secrets")))]
-pub use secrecy::zeroize::Zeroize;
-#[cfg(feature = "secrets")]
-#[cfg_attr(docsrs, doc(cfg(feature = "secrets")))]
-pub use secrets::{SecretLimits, SecretStore};
-pub use server::{
-    BoundListener, ClientId, HubHandle, ListenerSource, Mux, Refuse, SessionHandler, StartupError,
+#[cfg(feature = "mux")]
+#[cfg_attr(docsrs, doc(cfg(feature = "mux")))]
+pub use mux::{ClientId, HubHandle, Mux, SessionHandler};
+#[cfg(feature = "rpc")]
+#[cfg_attr(docsrs, doc(cfg(feature = "rpc")))]
+pub use rpc::{FlightError, RpcHandler, RpcServer, SingleFlight};
+#[cfg(feature = "client")]
+#[cfg_attr(docsrs, doc(cfg(feature = "client")))]
+pub use rpc::{RpcClient, RpcError};
+#[cfg(any(feature = "mux", feature = "rpc"))]
+#[cfg_attr(docsrs, doc(cfg(any(feature = "mux", feature = "rpc"))))]
+pub use startup::{BoundListener, ListenerSource, ReadyNotify, StartupError};
+#[cfg(feature = "cache")]
+#[cfg_attr(docsrs, doc(cfg(feature = "cache")))]
+#[doc(no_inline)]
+pub use unixd_cache as cache;
+#[doc(no_inline)]
+pub use unixd_os as os;
+#[doc(no_inline)]
+pub use unixd_os::hardening::{harden_process, raise_nofile_limit};
+#[doc(no_inline)]
+pub use unixd_os::lock::{InstanceLock, LockError, StartLock};
+#[doc(no_inline)]
+pub use unixd_os::memory::reclaim as reclaim_memory;
+#[doc(no_inline)]
+pub use unixd_os::runtime::{RuntimeDir, RuntimeEnv, SocketKey};
+#[doc(no_inline)]
+pub use unixd_os::shutdown::Shutdown;
+#[doc(no_inline)]
+pub use unixd_protocol as protocol;
+#[doc(no_inline)]
+pub use unixd_protocol::{
+    DaemonHealth, Failure, Fault, FrameCodec, Hello, HelloReply, LengthPrefixedCodec, Lifecycle,
+    Limits, NdjsonCodec, Negotiation, Outcome, Protocol, ProtocolRange, Refusal, RpcRequest,
+    RpcResponse,
 };
-pub use wire::{Fault, Hello, HelloReply, Outcome, Protocol, RpcRequest, RpcResponse};
+#[cfg(feature = "secrets")]
+#[cfg_attr(docsrs, doc(cfg(feature = "secrets")))]
+#[doc(no_inline)]
+pub use unixd_secrets as secrets;
+#[cfg(feature = "secrets")]
+#[cfg_attr(docsrs, doc(cfg(feature = "secrets")))]
+#[doc(no_inline)]
+pub use unixd_secrets::{Epoch, SecretBox, SecretLimits, SecretStore, Zeroize};
+#[cfg(feature = "service")]
+#[cfg_attr(docsrs, doc(cfg(feature = "service")))]
+#[doc(no_inline)]
+pub use unixd_service as service;
+#[cfg(feature = "tokio")]
+#[cfg_attr(docsrs, doc(cfg(feature = "tokio")))]
+#[doc(no_inline)]
+pub use unixd_tokio as tokio;
+#[cfg(feature = "tokio")]
+#[cfg_attr(docsrs, doc(cfg(feature = "tokio")))]
+#[doc(no_inline)]
+pub use unixd_tokio::{
+    AsyncFlightError, AsyncFrameStream, AsyncRpcClient, AsyncRpcError, AsyncRpcHandler,
+    AsyncRpcServer, AsyncSingleFlight,
+};

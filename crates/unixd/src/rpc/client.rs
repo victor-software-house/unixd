@@ -1,7 +1,6 @@
-//! Blocking one-shot RPC client with single-deadline I/O, peer-UID validation,
-//! and optional `AutoStart` self-spawn.
+//! Blocking one-shot RPC client over 64 KiB buffered [`FrameStream`], with
+//! peer-UID validation, single deadline, and optional hardened [`AutoStart`].
 
-use std::net::Shutdown;
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -10,14 +9,17 @@ use std::{error, fmt, io, process};
 
 use serde::Serialize;
 use serde::de::DeserializeOwned;
+use unixd_os::identity::{peer_uid, trusted_listener};
+use unixd_os::lock::{LockError, StartLock};
+use unixd_os::socket::connect_with_timeout;
+use unixd_protocol::stream::remaining;
+use unixd_protocol::{
+    Fault, FrameIoError, FrameStream, Limits, Outcome, Protocol, RpcRequest, RpcResponse,
+};
 
-use crate::Limits;
-use crate::client::AutoStart;
-use crate::frame::{FrameIoError, read_blocking_oneshot, remaining, write_blocking};
-use crate::platform::lock::{LockError, StartLock};
-use crate::platform::sys::{connect_with_timeout, peer_uid, trusted_listener};
-use crate::server::START_LOCK_NAME;
-use crate::wire::{Fault, Outcome, Protocol, RpcRequest, RpcResponse};
+use crate::client::{AutoStart, ConnectError};
+
+const START_LOCK_NAME: &str = "start.lock";
 
 /// Blocking client for one-shot RPC calls over a Unix socket.
 #[derive(Clone, Debug)]
@@ -42,14 +44,14 @@ impl RpcClient {
         }
     }
 
-    /// Sets the single deadline covering connect, write, and read together.
+    /// Sets the single deadline covering connect, auto-start, write, and read.
     #[must_use]
     pub const fn with_deadline(mut self, deadline: Duration) -> Self {
         self.deadline = deadline;
         self
     }
 
-    /// Sets the frame size cap (reads [`Limits::max_frame_bytes`]).
+    /// Sets framing limits.
     #[must_use]
     pub const fn with_limits(mut self, limits: Limits) -> Self {
         self.limits = limits;
@@ -63,7 +65,7 @@ impl RpcClient {
         self
     }
 
-    /// Sends `body` and returns the handler's response.
+    /// Sends `body` and returns the handler's decoded response.
     ///
     /// # Errors
     ///
@@ -80,11 +82,10 @@ impl RpcClient {
         };
         #[expect(
             clippy::map_err_ignore,
-            reason = "serializer errors can quote request data, which errors must not carry"
+            reason = "serializer errors can quote secrets, which transport errors must not carry"
         )]
-        let mut frame = serde_json::to_vec(&request).map_err(|_| RpcError::Encode)?;
-        frame.push(b'\n');
-        if frame.len() > self.limits.max_frame_bytes {
+        let payload = serde_json::to_vec(&request).map_err(|_| RpcError::Encode)?;
+        if payload.len().saturating_add(1) > self.limits.max_frame_bytes {
             return Err(RpcError::FrameTooLarge);
         }
         let stream = match self.connect_once(deadline) {
@@ -98,16 +99,16 @@ impl RpcClient {
         if !trusted_listener(uid) {
             return Err(RpcError::PeerMismatch);
         }
-        write_blocking(&stream, Some(deadline), &frame).map_err(map_frame_err)?;
-        stream.shutdown(Shutdown::Write).map_err(map_io_err)?;
-        let line = read_blocking_oneshot(&stream, Some(deadline), self.limits.max_frame_bytes)
+        let mut framed = FrameStream::new(
+            stream,
+            self.limits.max_frame_bytes,
+            self.limits.retained_buffer_bytes,
+        );
+        framed
+            .write_frame(&payload, Some(deadline))
             .map_err(map_frame_err)?;
-        #[expect(
-            clippy::map_err_ignore,
-            reason = "parser errors can quote peer bytes, which errors must not carry"
-        )]
-        let response: RpcResponse<R> =
-            serde_json::from_slice(&line).map_err(|_| RpcError::InvalidFrame)?;
+        framed.shutdown_write().map_err(map_io_err)?;
+        let response: RpcResponse<R> = framed.read_json(Some(deadline)).map_err(map_frame_err)?;
         if response.id != id {
             return Err(RpcError::InvalidFrame);
         }
@@ -136,8 +137,8 @@ impl RpcClient {
             Err(RpcError::Unavailable) => {}
             Err(error) => return Err(error),
         }
-        auto.spawn_and_wait()
-            .map_err(|error| RpcError::Spawn(error.to_string()))?;
+        auto.spawn_and_wait(Some(deadline))
+            .map_err(RpcError::Spawn)?;
         self.connect_once(deadline)
     }
 }
@@ -163,7 +164,9 @@ pub enum RpcError {
     /// The handler or transport returned a [`Fault`].
     Remote(Fault),
     /// Auto-starting the managed daemon failed.
-    Spawn(String),
+    Spawn(ConnectError),
+    /// Acquiring `start.lock` failed.
+    Lock(LockError),
     /// Any other socket error.
     Io(io::Error),
 }
@@ -179,7 +182,8 @@ impl fmt::Display for RpcError {
             Self::Closed => f.write_str("the daemon closed the connection"),
             Self::InvalidFrame => f.write_str("the daemon sent an invalid response"),
             Self::Remote(fault) => write!(f, "{}: {}", fault.code, fault.message),
-            Self::Spawn(reason) => write!(f, "failed to start daemon: {reason}"),
+            Self::Spawn(error) => write!(f, "failed to start daemon: {error}"),
+            Self::Lock(error) => write!(f, "daemon start lock failed: {error}"),
             Self::Io(error) => write!(f, "socket error: {error}"),
         }
     }
@@ -188,6 +192,8 @@ impl fmt::Display for RpcError {
 impl error::Error for RpcError {
     fn source(&self) -> Option<&(dyn error::Error + 'static)> {
         match self {
+            Self::Spawn(error) => Some(error),
+            Self::Lock(error) => Some(error),
             Self::Io(error) => Some(error),
             Self::Unavailable
             | Self::Timeout
@@ -196,15 +202,14 @@ impl error::Error for RpcError {
             | Self::Encode
             | Self::Closed
             | Self::InvalidFrame
-            | Self::Remote(_)
-            | Self::Spawn(_) => None,
+            | Self::Remote(_) => None,
         }
     }
 }
 
 impl From<LockError> for RpcError {
     fn from(error: LockError) -> Self {
-        Self::Spawn(error.to_string())
+        Self::Lock(error)
     }
 }
 
@@ -234,9 +239,10 @@ fn map_frame_err(error: FrameIoError) -> RpcError {
     match error {
         FrameIoError::Timeout => RpcError::Timeout,
         FrameIoError::Closed => RpcError::Closed,
-        FrameIoError::TooLarge => RpcError::FrameTooLarge,
-        FrameIoError::Incomplete => RpcError::InvalidFrame,
+        FrameIoError::FrameTooLarge => RpcError::FrameTooLarge,
+        FrameIoError::Encode => RpcError::Encode,
         FrameIoError::Io(io_error) => map_io_err(io_error),
+        _ => RpcError::InvalidFrame,
     }
 }
 

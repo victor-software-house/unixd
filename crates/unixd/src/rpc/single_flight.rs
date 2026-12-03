@@ -1,8 +1,9 @@
-//! Zero-Tokio synchronous request deduplication (`Mutex` + `Condvar`).
+//! Zero-Tokio synchronous request deduplication (`Mutex` + `Condvar` +
+//! `DropGuard`), without `catch_unwind` control flow.
 
 use std::collections::HashMap;
 use std::hash::Hash;
-use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::mem::DropGuard;
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::{error, fmt};
 
@@ -12,7 +13,8 @@ use std::{error, fmt};
 pub enum FlightError<E> {
     /// The work returned this error.
     Failed(Arc<E>),
-    /// The work panicked while running.
+    /// The leader thread exited abnormally (panicked) before producing a
+    /// result.
     Panicked,
 }
 
@@ -49,7 +51,7 @@ struct Slot<T, E> {
 }
 
 impl<T, E> Slot<T, E> {
-    fn new() -> Self {
+    const fn new() -> Self {
         Self {
             result: Mutex::new(None),
             done: Condvar::new(),
@@ -81,10 +83,11 @@ impl<T, E> Slot<T, E> {
 
 /// Deduplicates concurrent synchronous calls with the same key.
 ///
-/// The first caller runs `work` without holding the map lock; any other thread
-/// calling [`SingleFlight::run`] with the same key blocks on a condition
-/// variable and receives a clone of the same result or error. Finished flights
-/// are removed immediately.
+/// The first caller runs `work` without holding the map lock; concurrent
+/// callers block on a condition variable and receive a clone of the same
+/// outcome. If the leader unwinds, a [`DropGuard`] removes the flight key and
+/// wakes every waiting follower with [`FlightError::Panicked`] while letting
+/// the panic propagate normally.
 pub struct SingleFlight<K, T, E> {
     flights: Mutex<HashMap<K, Arc<Slot<T, E>>>>,
 }
@@ -108,7 +111,7 @@ impl<K, T, E> fmt::Debug for SingleFlight<K, T, E> {
                     .unwrap_or_else(PoisonError::into_inner)
                     .len(),
             )
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
@@ -129,7 +132,7 @@ where
     /// # Errors
     ///
     /// [`FlightError::Failed`] with the shared error returned by `work`, or
-    /// [`FlightError::Panicked`] if `work` panicked.
+    /// [`FlightError::Panicked`] if the leader unwound before completing.
     pub fn run(&self, key: &K, work: impl FnOnce() -> Result<T, E>) -> Result<T, FlightError<E>> {
         let (slot, is_leader) = {
             let mut flights = self.flights.lock().unwrap_or_else(PoisonError::into_inner);
@@ -145,16 +148,14 @@ where
         if !is_leader {
             return slot.wait();
         }
-        let outcome = match catch_unwind(AssertUnwindSafe(work)) {
-            Ok(Ok(value)) => Ok(value),
-            Ok(Err(error)) => Err(FlightError::Failed(Arc::new(error))),
-            Err(_) => Err(FlightError::Panicked),
-        };
-        self.flights
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(key);
-        slot.complete(outcome.clone());
+        let guard = DropGuard::new((&self.flights, key, Arc::clone(&slot)), |(map, k, s)| {
+            map.lock().unwrap_or_else(PoisonError::into_inner).remove(k);
+            s.complete(Err(FlightError::Panicked));
+        });
+        let outcome = work().map_err(|error| FlightError::Failed(Arc::new(error)));
+        let (map, k, s) = DropGuard::into_inner(guard);
+        map.lock().unwrap_or_else(PoisonError::into_inner).remove(k);
+        s.complete(outcome.clone());
         outcome
     }
 }

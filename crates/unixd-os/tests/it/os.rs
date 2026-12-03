@@ -47,7 +47,7 @@ fn runtime_dir_falls_back_inside_sun_path_budget_and_lists_sockets() {
         "socket path {} exceeded {MAX_SOCKET_PATH}",
         sock.display()
     );
-    assert!(sock.starts_with("/tmp/demo-501"));
+    assert!(sock.starts_with("/tmp/demo-501-"));
 
     // Part order does not change the digest, and length prefixing distinguishes
     // boundaries.

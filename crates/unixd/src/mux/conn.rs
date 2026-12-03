@@ -1,12 +1,12 @@
-//! Per-connection state and bounded outbound queues for [`super::Mux`].
+//! Per-connection state and bounded slot-keyed outbound queues for
+//! [`super::Mux`].
 
 use std::collections::VecDeque;
 use std::fmt;
 use std::os::unix::net::UnixStream;
 use std::time::Instant;
 
-use crate::Limits;
-use crate::frame::FrameBuffer;
+use unixd_protocol::{FrameBuffer, FrameCodec, Limits};
 
 /// Unique identifier for an admitted client within one daemon run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -30,31 +30,30 @@ impl fmt::Display for ClientId {
     }
 }
 
-/// Lifecycle phase of a multiplexed client socket.
 #[derive(Debug)]
 pub(crate) enum Phase {
-    /// Accepted, awaiting its initial `Hello` frame.
     Handshake { accepted_at: Instant },
-    /// Handshake was refused; flushing the `Refused` frame before closing.
     Refused { refused_at: Instant },
-    /// Handshake succeeded; exchanging typed messages.
     Admitted { id: ClientId },
 }
 
-/// One client socket managed by the `poll` loop.
 #[derive(Debug)]
-pub(crate) struct Conn {
+pub(crate) struct Conn<C> {
     pub(crate) stream: UnixStream,
-    pub(crate) buffer: FrameBuffer,
+    pub(crate) buffer: FrameBuffer<C>,
     pub(crate) phase: Phase,
     pub(crate) closed: bool,
 }
 
-impl Conn {
-    pub(crate) fn new(stream: UnixStream, limits: Limits) -> Self {
+impl<C: FrameCodec> Conn<C> {
+    pub(crate) fn new(stream: UnixStream, codec: C, limits: Limits) -> Self {
         Self {
             stream,
-            buffer: FrameBuffer::new(limits.max_frame_bytes, limits.retained_buffer_bytes),
+            buffer: FrameBuffer::with_codec(
+                codec,
+                limits.max_frame_bytes,
+                limits.retained_buffer_bytes,
+            ),
             phase: Phase::Handshake {
                 accepted_at: Instant::now(),
             },
@@ -63,10 +62,17 @@ impl Conn {
     }
 }
 
-/// Bounded per-client outbound message queue stored in shared hub state.
+#[derive(Debug)]
+struct Queued<M> {
+    slot: Option<u64>,
+    message: M,
+}
+
+/// Bounded per-client outbound message queue with lock-free slot-keyed
+/// coalescing (no user closures ever run under the queue lock).
 #[derive(Debug)]
 pub(crate) struct OutboundQueue<M> {
-    items: VecDeque<M>,
+    items: VecDeque<Queued<M>>,
     cap: usize,
     pub(crate) overflowed: bool,
     pub(crate) close_requested: bool,
@@ -91,36 +97,37 @@ impl<M> OutboundQueue<M> {
             self.items.clear();
             return false;
         }
-        self.items.push_back(message);
+        self.items.push_back(Queued {
+            slot: None,
+            message,
+        });
         true
     }
 
-    /// Replaces an existing queued frame matching `matches`, or drops this
-    /// intermediate snapshot if the queue is already at least half full,
-    /// without marking the client overflowed.
+    /// Replaces an existing queued frame tagged with `slot`, or skips once the
+    /// queue passes half capacity, without marking the client overflowed.
     ///
     /// Returns `(client_alive, wake_needed)`.
-    pub(crate) fn offer_coalesced(
-        &mut self,
-        mut matches: impl FnMut(&M) -> bool,
-        message: M,
-    ) -> (bool, bool) {
+    pub(crate) fn offer_coalesced(&mut self, slot: u64, message: M) -> (bool, bool) {
         if self.overflowed || self.close_requested {
             return (false, false);
         }
-        if let Some(slot) = self.items.iter_mut().find(|existing| matches(existing)) {
-            *slot = message;
+        if let Some(existing) = self.items.iter_mut().find(|item| item.slot == Some(slot)) {
+            existing.message = message;
             return (true, true);
         }
         if self.items.len() >= (self.cap / 2).max(1) {
             return (true, false);
         }
-        self.items.push_back(message);
+        self.items.push_back(Queued {
+            slot: Some(slot),
+            message,
+        });
         (true, true)
     }
 
     pub(crate) fn pop_front(&mut self) -> Option<M> {
-        self.items.pop_front()
+        self.items.pop_front().map(|item| item.message)
     }
 
     pub(crate) fn is_empty(&self) -> bool {

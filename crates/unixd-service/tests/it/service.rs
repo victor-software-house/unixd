@@ -45,9 +45,22 @@ fn systemd_units_render_env_working_dir_and_restart_limits() {
     assert!(socket_unit.contains("TriggerLimitBurst=200"));
     assert!(socket_unit.contains("SocketMode=0600"));
     assert!(service_unit.contains("StartLimitBurst=100"));
-    assert!(service_unit.contains(r#"WorkingDirectory="/srv/tether""#));
+    assert!(service_unit.contains("WorkingDirectory=/srv/tether"));
     assert!(service_unit.contains(r#"Environment="PATH=/usr/local/bin:/usr/bin""#));
-    assert!(service_unit.contains(r#"Environment="FOO=a$$b%%c""#));
+    assert!(service_unit.contains(r#"Environment="FOO=a$b%%c""#));
+
+    // Embedded newline in Environment value is rejected to prevent directive
+    // injection.
+    let bad = InstallOptions::new().env("BAD", ["ok", "ExecStartPre=/bin/evil"].join("\n"));
+    let err = unixd_service::render_systemd_units(
+        &service,
+        Path::new("/run/user/1000/tether/tether-v1.sock"),
+        Path::new("/usr/local/bin/tether"),
+        &[],
+        &bad,
+    )
+    .unwrap_err();
+    assert!(matches!(err, InstallError::InvalidUnitValue(_)));
 }
 
 #[cfg(target_os = "macos")]

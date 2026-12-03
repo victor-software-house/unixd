@@ -546,18 +546,19 @@ checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
 name = "unixd"
 version = "0.0.6"
 dependencies = [
- "indoc",
- "memchr",
- "plist",
+ "document-features",
  "rustix",
- "secrecy",
  "serde",
  "serde_json",
  "signal-hook",
  "tempfile",
- "tokio",
- "tokio-util",
+ "tracing",
  "unixd-cache",
+ "unixd-os",
+ "unixd-protocol",
+ "unixd-secrets",
+ "unixd-service",
+ "unixd-tokio",
 ]
 
 [[package]]

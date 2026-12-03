@@ -25,7 +25,16 @@ fn systemctl() -> Command {
     command
 }
 
-fn quote_systemd(word: &str) -> String {
+fn check_single_line(field: &str, value: &str) -> Result<(), InstallError> {
+    if value.contains(['\n', '\r', '\0']) {
+        return Err(InstallError::InvalidUnitValue(field.to_owned()));
+    }
+    Ok(())
+}
+
+/// Quotes one `ExecStart=` argument (escaping `\`, `"`, `%`, and `$`).
+fn quote_exec_arg(word: &str) -> Result<String, InstallError> {
+    check_single_line("ExecStart", word)?;
     let mut quoted = String::with_capacity(word.len() + 2);
     quoted.push('"');
     for ch in word.chars() {
@@ -40,7 +49,39 @@ fn quote_systemd(word: &str) -> String {
         }
     }
     quoted.push('"');
-    quoted
+    Ok(quoted)
+}
+
+/// Quotes one `Environment=` `KEY=VALUE` pair. systemd does not perform `$`
+/// variable expansion inside `Environment=`, so only `\`, `"`, and `%` are
+/// escaped and newlines/NULs are rejected.
+fn quote_env_pair(key: &str, value: &str) -> Result<String, InstallError> {
+    if key.is_empty() || key.contains(['=', '\n', '\r', '\0']) {
+        return Err(InstallError::InvalidUnitValue("Environment".to_owned()));
+    }
+    check_single_line("Environment", value)?;
+    let mut quoted = String::with_capacity(key.len() + value.len() + 3);
+    quoted.push('"');
+    for ch in key.chars().chain(['=']).chain(value.chars()) {
+        match ch {
+            '\\' | '"' => {
+                quoted.push('\\');
+                quoted.push(ch);
+            }
+            '%' => quoted.push_str("%%"),
+            _ => quoted.push(ch),
+        }
+    }
+    quoted.push('"');
+    Ok(quoted)
+}
+
+/// Formats a plain systemd path directive (`ListenStream=` /
+/// `WorkingDirectory=`), rejecting newlines/NULs and doubling `%`.
+fn escape_unit_path(field: &str, path: &Path) -> Result<String, InstallError> {
+    let text = os_str_utf8(path.as_os_str())?;
+    check_single_line(field, text)?;
+    Ok(text.replace('%', "%%"))
 }
 
 fn os_str_utf8(word: &OsStr) -> Result<&str, InstallError> {
@@ -56,12 +97,13 @@ pub(crate) fn render_units(
     options: &InstallOptions,
 ) -> Result<(String, String), InstallError> {
     let label = service.label();
-    let mut exec = quote_systemd(os_str_utf8(program.as_os_str())?);
+    check_single_line("Label", &label)?;
+    let mut exec = quote_exec_arg(os_str_utf8(program.as_os_str())?)?;
     for arg in args {
         exec.push(' ');
-        exec.push_str(&quote_systemd(os_str_utf8(arg.as_os_str())?));
+        exec.push_str(&quote_exec_arg(os_str_utf8(arg.as_os_str())?)?);
     }
-    let socket_str = os_str_utf8(socket.as_os_str())?;
+    let socket_str = escape_unit_path("ListenStream", socket)?;
     let socket_unit = formatdoc! {"
         [Unit]
         Description={label} socket
@@ -91,12 +133,12 @@ pub(crate) fn render_units(
         StandardError=journal
     "};
     if let Some(dir) = &options.working_dir {
-        let dir_str = os_str_utf8(dir.as_os_str())?;
-        let _ = writeln!(service_unit, "WorkingDirectory={}", quote_systemd(dir_str));
+        let escaped = escape_unit_path("WorkingDirectory", dir)?;
+        let _ = writeln!(service_unit, "WorkingDirectory={escaped}");
     }
     for (key, value) in &options.env {
-        let pair = format!("{key}={value}");
-        let _ = writeln!(service_unit, "Environment={}", quote_systemd(&pair));
+        let escaped = quote_env_pair(key, value)?;
+        let _ = writeln!(service_unit, "Environment={escaped}");
     }
     Ok((socket_unit, service_unit))
 }

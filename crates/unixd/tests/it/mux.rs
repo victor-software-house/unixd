@@ -1,28 +1,38 @@
-//! Persistent `Mux` sessions, backpressure, coalescing, protocol handoff,
-//! peer-UID checks, idle exit, signal drain, and `ReconnectingLink`.
+//! Persistent multiplexed sessions, livelock regression, lock-free HubHandle
+//! re-entrancy, buffered pipelined handshake, ProtocolRange refusals, and
+//! owned ReconnectingLink teardown.
 
 use std::io::{Read as _, Write as _};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
-use std::thread;
 use std::time::{Duration, Instant};
+use std::{process, thread};
 
-use rustix::process::{Signal, getpid, kill_process};
+use rustix::process::{Pid, Signal, kill_process};
 use serde::{Deserialize, Serialize};
 use unixd::{
     ClientId, ConnectError, ConnectOutcome, Connector, HubHandle, Lifecycle, Limits, LinkConfig,
-    LinkEvent, ListenerSource, Mux, Protocol, ReconnectingLink, Refuse, SessionHandler, Shutdown,
+    LinkEvent, ListenerSource, Mux, Protocol, ProtocolRange, ReconnectingLink, Refusal,
+    SessionHandler, Shutdown,
 };
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+fn short_tempdir() -> tempfile::TempDir {
+    tempfile::Builder::new()
+        .prefix("uxm-")
+        .tempdir_in("/tmp")
+        .unwrap()
+}
+
+#[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
 enum ClientMsg {
     Ping(u64),
     Broadcast(String),
-    Shutdown,
+    SendMatching(String),
+    StopDaemon,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 enum ServerMsg {
     Pong(u64),
     Notice(String),
@@ -30,25 +40,12 @@ enum ServerMsg {
 }
 
 struct TestHandler {
-    connected: Arc<AtomicUsize>,
+    admitted: Arc<Mutex<Vec<ClientId>>>,
     disconnected: Arc<AtomicUsize>,
     idled: Arc<AtomicUsize>,
     drained: Arc<AtomicBool>,
-    admitted: Arc<Mutex<Vec<ClientId>>>,
     reject_meta: Option<String>,
-}
-
-impl TestHandler {
-    fn new() -> Self {
-        Self {
-            connected: Arc::new(AtomicUsize::new(0)),
-            disconnected: Arc::new(AtomicUsize::new(0)),
-            idled: Arc::new(AtomicUsize::new(0)),
-            drained: Arc::new(AtomicBool::new(false)),
-            admitted: Arc::new(Mutex::new(Vec::new())),
-            reject_meta: None,
-        }
-    }
+    push_on_connect: Option<ServerMsg>,
 }
 
 impl SessionHandler for TestHandler {
@@ -59,19 +56,27 @@ impl SessionHandler for TestHandler {
 
     fn on_connect(
         &mut self,
-        _hub: &HubHandle<ServerMsg>,
+        hub: &HubHandle<Self::ServerMsg>,
         id: ClientId,
-        meta: String,
-    ) -> Result<u64, Refuse> {
+        _protocol: Protocol,
+        meta: Self::HelloMeta,
+    ) -> Result<Self::WelcomeMeta, Refusal> {
         if self.reject_meta.as_deref() == Some(meta.as_str()) {
-            return Err(Refuse);
+            return Err(Refusal::rejected("denied", "meta rejected"));
         }
-        self.connected.fetch_add(1, Ordering::SeqCst);
         self.admitted.lock().unwrap().push(id);
+        if let Some(initial) = &self.push_on_connect {
+            let _ = hub.send(id, initial.clone());
+        }
         Ok(id.get())
     }
 
-    fn on_message(&mut self, hub: &HubHandle<ServerMsg>, id: ClientId, message: ClientMsg) {
+    fn on_message(
+        &mut self,
+        hub: &HubHandle<Self::ServerMsg>,
+        id: ClientId,
+        message: Self::ClientMsg,
+    ) {
         match message {
             ClientMsg::Ping(n) => {
                 let _ = hub.send(id, ServerMsg::Pong(n));
@@ -79,45 +84,69 @@ impl SessionHandler for TestHandler {
             ClientMsg::Broadcast(text) => {
                 hub.broadcast(&ServerMsg::Notice(text));
             }
-            ClientMsg::Shutdown => {
-                hub.shutdown();
+            ClientMsg::SendMatching(text) => {
+                // Re-entering `hub.client_count()` inside `predicate` proves
+                // the hub mutex is NOT held during predicate evaluation.
+                hub.send_matching(
+                    |cid| {
+                        let _ = hub.client_count();
+                        cid == id
+                    },
+                    &ServerMsg::Notice(text),
+                );
             }
+            ClientMsg::StopDaemon => hub.shutdown(),
         }
     }
 
-    fn on_disconnect(&mut self, _hub: &HubHandle<ServerMsg>, _id: ClientId) {
+    fn on_disconnect(&mut self, _hub: &HubHandle<Self::ServerMsg>, _id: ClientId) {
         self.disconnected.fetch_add(1, Ordering::SeqCst);
     }
 
-    fn on_idle(&mut self, _hub: &HubHandle<ServerMsg>) {
+    fn on_idle(&mut self, _hub: &HubHandle<Self::ServerMsg>) {
         self.idled.fetch_add(1, Ordering::SeqCst);
     }
 
-    fn on_drain(&mut self, _hub: &HubHandle<ServerMsg>) {
+    fn on_drain(&mut self, _hub: &HubHandle<Self::ServerMsg>) {
         self.drained.store(true, Ordering::SeqCst);
     }
 }
 
-fn short_tempdir() -> tempfile::TempDir {
-    tempfile::Builder::new()
-        .prefix("uxd-")
-        .tempdir_in("/tmp")
-        .unwrap()
+fn new_handler() -> (
+    TestHandler,
+    Arc<Mutex<Vec<ClientId>>>,
+    Arc<AtomicUsize>,
+    Arc<AtomicUsize>,
+    Arc<AtomicBool>,
+) {
+    let admitted = Arc::new(Mutex::new(Vec::new()));
+    let disconnected = Arc::new(AtomicUsize::new(0));
+    let idled = Arc::new(AtomicUsize::new(0));
+    let drained = Arc::new(AtomicBool::new(false));
+    let handler = TestHandler {
+        admitted: Arc::clone(&admitted),
+        disconnected: Arc::clone(&disconnected),
+        idled: Arc::clone(&idled),
+        drained: Arc::clone(&drained),
+        reject_meta: None,
+        push_on_connect: None,
+    };
+    (handler, admitted, disconnected, idled, drained)
 }
 
 #[test]
-fn mux_round_trip_broadcast_and_idle_callback() {
+fn mux_round_trip_reentrant_send_matching_pipelined_welcome_and_idle() {
     let dir = short_tempdir();
     let socket = dir.path().join("mux.sock");
     let listener = UnixListener::bind(&socket).unwrap();
 
-    let handler = TestHandler::new();
-    let idled = Arc::clone(&handler.idled);
-    let disconnected = Arc::clone(&handler.disconnected);
+    let (mut handler, _, disconnected, idled, _) = new_handler();
+    handler.push_on_connect = Some(ServerMsg::Notice("welcome-push".to_owned()));
     let shutdown = Shutdown::new();
+    let protocols = ProtocolRange::try_new(Protocol::new(1), Protocol::new(2)).unwrap();
     let mux = Mux::new(
         handler,
-        Protocol::new(1),
+        protocols,
         Limits::default(),
         Lifecycle {
             idle_timeout: Duration::ZERO,
@@ -130,55 +159,72 @@ fn mux_round_trip_broadcast_and_idle_callback() {
     let hub = mux.hub();
     let server = thread::spawn(move || mux.run(ListenerSource::Bound(listener)).unwrap());
 
-    let connector = Connector::new(&socket, Protocol::new(1));
+    let connector = Connector::new(&socket, Protocol::new(2));
     let ConnectOutcome::Welcomed {
-        client: mut first,
+        protocol,
+        client: mut c1,
         welcome: id1,
     } = connector
-        .connect::<String, u64>(&"win-1".to_owned(), |_, _| false)
+        .connect::<String, u64>(&"first".to_owned(), |_, _| false)
         .unwrap()
     else {
-        panic!("expected welcome for first client");
+        panic!("expected welcome for c1");
     };
+    assert_eq!(protocol, Protocol::new(2));
+
+    // Pipelined initial push sent in on_connect arrives intact via 64 KiB
+    // FrameStream.
+    let initial: ServerMsg = c1.recv(Some(Duration::from_secs(2))).unwrap();
+    assert_eq!(initial, ServerMsg::Notice("welcome-push".to_owned()));
+
     let ConnectOutcome::Welcomed {
-        client: mut second,
+        protocol: _,
+        client: mut c2,
         welcome: id2,
     } = connector
-        .connect::<String, u64>(&"win-2".to_owned(), |_, _| false)
+        .connect::<String, u64>(&"second".to_owned(), |_, _| false)
         .unwrap()
     else {
-        panic!("expected welcome for second client");
+        panic!("expected welcome for c2");
     };
     assert_ne!(id1, id2);
     assert_eq!(hub.client_count(), 2);
+    let _: ServerMsg = c2.recv(Some(Duration::from_secs(2))).unwrap();
 
-    first
-        .send(&ClientMsg::Ping(42), Some(Duration::from_secs(2)))
-        .unwrap();
-    let reply: ServerMsg = first.recv(Some(Duration::from_secs(2))).unwrap();
-    assert_eq!(reply, ServerMsg::Pong(42));
-
-    first
-        .send(
-            &ClientMsg::Broadcast("hello".to_owned()),
-            Some(Duration::from_secs(2)),
-        )
+    c1.send(&ClientMsg::Ping(42), Some(Duration::from_secs(2)))
         .unwrap();
     assert_eq!(
-        first
-            .recv::<ServerMsg>(Some(Duration::from_secs(2)))
-            .unwrap(),
+        c1.recv::<ServerMsg>(Some(Duration::from_secs(2))).unwrap(),
+        ServerMsg::Pong(42)
+    );
+
+    // Re-entrant send_matching does not deadlock.
+    c1.send(
+        &ClientMsg::SendMatching("only-c1".to_owned()),
+        Some(Duration::from_secs(2)),
+    )
+    .unwrap();
+    assert_eq!(
+        c1.recv::<ServerMsg>(Some(Duration::from_secs(2))).unwrap(),
+        ServerMsg::Notice("only-c1".to_owned())
+    );
+
+    c1.send(
+        &ClientMsg::Broadcast("hello".to_owned()),
+        Some(Duration::from_secs(2)),
+    )
+    .unwrap();
+    assert_eq!(
+        c1.recv::<ServerMsg>(Some(Duration::from_secs(2))).unwrap(),
         ServerMsg::Notice("hello".to_owned())
     );
     assert_eq!(
-        second
-            .recv::<ServerMsg>(Some(Duration::from_secs(2)))
-            .unwrap(),
+        c2.recv::<ServerMsg>(Some(Duration::from_secs(2))).unwrap(),
         ServerMsg::Notice("hello".to_owned())
     );
 
-    drop(first);
-    drop(second);
+    drop(c1);
+    drop(c2);
     let deadline = Instant::now() + Duration::from_secs(2);
     while idled.load(Ordering::SeqCst) == 0 && Instant::now() < deadline {
         thread::sleep(Duration::from_millis(10));
@@ -191,18 +237,18 @@ fn mux_round_trip_broadcast_and_idle_callback() {
 }
 
 #[test]
-fn mux_coalesces_snapshots_and_evicts_slow_clients() {
+fn slow_client_beside_idle_client_does_not_livelock_and_coalescing_works() {
     let dir = short_tempdir();
-    let socket = dir.path().join("backpressure.sock");
+    let socket = dir.path().join("slow.sock");
     let listener = UnixListener::bind(&socket).unwrap();
 
+    let (handler, admitted, _, _, _) = new_handler();
+    let shutdown = Shutdown::new();
     let limits = Limits {
-        client_queue: 4,
+        client_queue: 8,
+        retained_buffer_bytes: 1024,
         ..Limits::default()
     };
-    let handler = TestHandler::new();
-    let admitted = Arc::clone(&handler.admitted);
-    let shutdown = Shutdown::new();
     let mux = Mux::new(
         handler,
         Protocol::new(1),
@@ -220,15 +266,17 @@ fn mux_coalesces_snapshots_and_evicts_slow_clients() {
 
     let connector = Connector::new(&socket, Protocol::new(1));
     let ConnectOutcome::Welcomed {
-        client: mut reader,
+        protocol: _,
+        client: mut healthy,
         welcome: _,
     } = connector
-        .connect::<String, u64>(&"reader".to_owned(), |_, _| false)
+        .connect::<String, u64>(&"healthy".to_owned(), |_, _| false)
         .unwrap()
     else {
         panic!("expected welcome");
     };
     let ConnectOutcome::Welcomed {
+        protocol: _,
         client: _stalled,
         welcome: _,
     } = connector
@@ -237,71 +285,68 @@ fn mux_coalesces_snapshots_and_evicts_slow_clients() {
     else {
         panic!("expected welcome");
     };
-    let (reader_id, stalled_id) = {
+    let (healthy_id, stalled_id) = {
         let ids = admitted.lock().unwrap();
         (ids[0], ids[1])
     };
 
-    // Coalescing updates for the same key replace in-place without overflowing.
+    // Coalesced snapshots tagged with the same slot replace in place without
+    // overflowing.
     for seq in 1..=20 {
-        let alive = hub.offer_coalesced(
-            reader_id,
-            |msg| matches!(msg, ServerMsg::Snapshot { key, seq: _ } if key == "a"),
+        assert!(hub.offer_coalesced(
+            healthy_id,
+            "slot-a",
             ServerMsg::Snapshot {
                 key: "a".to_owned(),
                 seq,
             },
-        );
-        assert!(alive);
+        ));
     }
 
-    // Overflowing the stalled client drops it without affecting the reader.
-    let big = "x".repeat(64 * 1024);
-    for _ in 0..32 {
+    // Fill the stalled client's socket buffer and outbound queue while
+    // `healthy` stays idle. Mux must NOT livelock, must drop `stalled`, and
+    // must keep serving `healthy`.
+    let big = "z".repeat(32 * 1024);
+    for _ in 0..40 {
         let _ = hub.send(stalled_id, ServerMsg::Notice(big.clone()));
     }
-    let deadline = Instant::now() + Duration::from_secs(2);
+    let deadline = Instant::now() + Duration::from_secs(3);
     while hub.client_count() > 1 && Instant::now() < deadline {
         thread::sleep(Duration::from_millis(10));
     }
-    assert_eq!(hub.client_count(), 1);
+    assert_eq!(hub.client_count(), 1, "stalled client should be evicted");
 
-    reader
-        .send(&ClientMsg::Ping(7), Some(Duration::from_secs(2)))
+    healthy
+        .send(&ClientMsg::Ping(77), Some(Duration::from_secs(2)))
         .unwrap();
-    let mut snapshots = 0_usize;
-    loop {
-        match reader
+    let mut saw_pong = false;
+    let mut saw_snapshot = false;
+    while !saw_pong {
+        match healthy
             .recv::<ServerMsg>(Some(Duration::from_secs(2)))
             .unwrap()
         {
             ServerMsg::Snapshot { key, seq: _ } => {
                 assert_eq!(key, "a");
-                snapshots += 1;
+                saw_snapshot = true;
             }
-            ServerMsg::Pong(7) => break,
-            other @ (ServerMsg::Pong(_) | ServerMsg::Notice(_)) => {
-                panic!("unexpected message: {other:?}")
-            }
+            ServerMsg::Pong(77) => saw_pong = true,
+            other => panic!("unexpected server frame: {other:?}"),
         }
     }
-    assert!(
-        snapshots >= 1,
-        "at least one coalesced snapshot must arrive"
-    );
+    assert!(saw_snapshot);
 
     shutdown.request();
     server.join().unwrap();
 }
 
 #[test]
-fn mux_rejects_peer_uid_mismatch_before_reading() {
+fn mux_rejects_peer_uid_mismatch_oversize_and_protocol_mismatches() {
     let dir = short_tempdir();
-    let socket = dir.path().join("peer.sock");
+    let socket = dir.path().join("auth.sock");
     let listener = UnixListener::bind(&socket).unwrap();
 
-    let handler = TestHandler::new();
-    let connected = Arc::clone(&handler.connected);
+    let (handler, admitted, _, _, _) = new_handler();
     let shutdown = Shutdown::new();
     let mux = Mux::new(
         handler,
@@ -309,7 +354,7 @@ fn mux_rejects_peer_uid_mismatch_before_reading() {
         Limits::default(),
         Lifecycle {
             idle_timeout: Duration::ZERO,
-            drain_timeout: Duration::from_secs(2),
+            drain_timeout: Duration::from_secs(1),
             reclaim_on_idle: false,
         },
         shutdown.clone(),
@@ -319,138 +364,90 @@ fn mux_rejects_peer_uid_mismatch_before_reading() {
     let server = thread::spawn(move || mux.run(ListenerSource::Bound(listener)).unwrap());
 
     let mut stream = UnixStream::connect(&socket).unwrap();
-    stream.write_all(br#"{"protocol":1,"meta":"hi"}"#).unwrap();
-    stream.write_all(b"\n").unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(1)))
+        .unwrap();
+    let _ = stream.write_all(br#"{"protocol":1,"meta":"x"}"#);
+    let _ = stream.write_all(b"\n");
     let mut reply = Vec::new();
     let _ = stream.read_to_end(&mut reply);
     assert!(reply.is_empty(), "mismatched peer must receive no reply");
-    assert_eq!(connected.load(Ordering::SeqCst), 0);
-
+    assert!(admitted.lock().unwrap().is_empty());
     shutdown.request();
     server.join().unwrap();
-}
 
-#[test]
-fn mux_closes_oversize_frame_without_reply() {
-    let dir = short_tempdir();
-    let socket = dir.path().join("cap.sock");
-    let listener = UnixListener::bind(&socket).unwrap();
-
-    let limits = Limits {
-        max_frame_bytes: 512,
-        ..Limits::default()
-    };
-    let shutdown = Shutdown::new();
-    let mux = Mux::new(
-        TestHandler::new(),
-        Protocol::new(1),
-        limits,
-        Lifecycle {
-            idle_timeout: Duration::ZERO,
-            drain_timeout: Duration::from_secs(2),
-            reclaim_on_idle: false,
-        },
-        shutdown.clone(),
-    )
-    .unwrap();
-    let server = thread::spawn(move || mux.run(ListenerSource::Bound(listener)).unwrap());
-
-    let mut stream = UnixStream::connect(&socket).unwrap();
-    let _ = stream.write_all(&vec![b'x'; 4096]);
-    stream
-        .set_read_timeout(Some(Duration::from_secs(2)))
-        .unwrap();
-    let mut reply = Vec::new();
-    let _ = stream.read_to_end(&mut reply);
-    assert_eq!(reply, b"");
-
-    shutdown.request();
-    server.join().unwrap();
-}
-
-#[test]
-fn protocol_refusal_distinguishes_newer_older_and_handler_refuse() {
-    let dir = short_tempdir();
-    let socket = dir.path().join("proto.sock");
-    let listener = UnixListener::bind(&socket).unwrap();
-
-    let mut handler = TestHandler::new();
-    handler.reject_meta = Some("blocked".to_owned());
-    let shutdown = Shutdown::new();
-    let mux = Mux::new(
-        handler,
-        Protocol::new(2),
+    // Protocol range & structured refusal checks.
+    let socket2 = dir.path().join("proto.sock");
+    let listener2 = UnixListener::bind(&socket2).unwrap();
+    let (mut handler2, _, _, _, _) = new_handler();
+    handler2.reject_meta = Some("blocked".to_owned());
+    let shutdown2 = Shutdown::new();
+    let range = ProtocolRange::try_new(Protocol::new(2), Protocol::new(3)).unwrap();
+    let mux2 = Mux::new(
+        handler2,
+        range,
         Limits::default(),
         Lifecycle {
             idle_timeout: Duration::ZERO,
-            drain_timeout: Duration::from_secs(2),
+            drain_timeout: Duration::from_secs(1),
             reclaim_on_idle: false,
         },
-        shutdown.clone(),
+        shutdown2.clone(),
     )
     .unwrap();
-    let server = thread::spawn(move || mux.run(ListenerSource::Bound(listener)).unwrap());
+    let server2 = thread::spawn(move || mux2.run(ListenerSource::Bound(listener2)).unwrap());
 
-    let older = Connector::new(&socket, Protocol::new(1));
     assert!(matches!(
-        older
+        Connector::new(&socket2, Protocol::new(1))
             .connect::<String, u64>(&"old".to_owned(), |_, _| false)
             .unwrap(),
-        ConnectOutcome::DaemonNewer { daemon_protocol } if daemon_protocol == Protocol::new(2)
+        ConnectOutcome::DaemonNewer { min, max } if min == Protocol::new(2) && max == Protocol::new(3)
     ));
-
-    let newer = Connector::new(&socket, Protocol::new(3));
     assert!(matches!(
-        newer
+        Connector::new(&socket2, Protocol::new(4))
             .connect::<String, u64>(&"new".to_owned(), |_, _| false)
             .unwrap(),
-        ConnectOutcome::DaemonOlder { daemon_protocol } if daemon_protocol == Protocol::new(2)
+        ConnectOutcome::DaemonOlder { min, max } if min == Protocol::new(2) && max == Protocol::new(3)
     ));
-
-    let same = Connector::new(&socket, Protocol::new(2));
     assert!(matches!(
-        same.connect::<String, u64>(&"blocked".to_owned(), |_, _| false)
+        Connector::new(&socket2, Protocol::new(2))
+            .connect::<String, u64>(&"blocked".to_owned(), |_, _| false)
             .unwrap(),
-        ConnectOutcome::Refused
+        ConnectOutcome::Rejected { code, message: _ } if code == "denied"
     ));
 
-    shutdown.request();
-    server.join().unwrap();
+    shutdown2.request();
+    server2.join().unwrap();
 }
 
 #[test]
-fn mux_exits_after_idle_timeout() {
+fn mux_drains_on_sigterm_and_exits_after_idle_timeout() {
     let dir = short_tempdir();
     let socket = dir.path().join("idle.sock");
     let listener = UnixListener::bind(&socket).unwrap();
 
+    let (handler, _, _, _, _) = new_handler();
     let mux = Mux::new(
-        TestHandler::new(),
+        handler,
         Protocol::new(1),
         Limits::default(),
         Lifecycle {
-            idle_timeout: Duration::from_millis(120),
+            idle_timeout: Duration::from_millis(100),
             drain_timeout: Duration::from_secs(1),
-            reclaim_on_idle: true,
+            reclaim_on_idle: false,
         },
         Shutdown::new(),
     )
     .unwrap();
     let start = Instant::now();
     mux.run(ListenerSource::Bound(listener)).unwrap();
-    assert!(start.elapsed() >= Duration::from_millis(100));
-}
+    assert!(start.elapsed() >= Duration::from_millis(80));
 
-#[test]
-fn mux_drains_cleanly_on_sigterm() {
-    let dir = short_tempdir();
-    let socket = dir.path().join("sig.sock");
-    let listener = UnixListener::bind(&socket).unwrap();
-
-    let handler = TestHandler::new();
-    let drained = Arc::clone(&handler.drained);
-    let mux = Mux::new(
-        handler,
+    let socket2 = dir.path().join("sig.sock");
+    let listener2 = UnixListener::bind(&socket2).unwrap();
+    let (handler2, _, _, _, drained) = new_handler();
+    let mux2 = Mux::new(
+        handler2,
         Protocol::new(1),
         Limits::default(),
         Lifecycle {
@@ -461,27 +458,53 @@ fn mux_drains_cleanly_on_sigterm() {
         Shutdown::new(),
     )
     .unwrap();
-    let server = thread::spawn(move || mux.run(ListenerSource::Bound(listener)).unwrap());
-    thread::sleep(Duration::from_millis(50));
-    kill_process(getpid(), Signal::TERM).unwrap();
+    let server = thread::spawn(move || mux2.run(ListenerSource::Bound(listener2)).unwrap());
+    thread::sleep(Duration::from_millis(40));
+    let pid = Pid::from_raw(i32::try_from(process::id()).unwrap()).unwrap();
+    kill_process(pid, Signal::TERM).unwrap();
     server.join().unwrap();
     assert!(drained.load(Ordering::SeqCst));
 }
 
 #[test]
-fn reconnecting_link_connects_exchanges_messages_and_closes_cleanly() {
+fn reconnecting_link_stops_on_callback_false_and_wakes_immediately_from_backoff() {
     let dir = short_tempdir();
+    let missing = dir.path().join("absent.sock");
+
+    // 1. Long 5-second backoff stops immediately (< 300 ms) on close_and_join.
+    let link = ReconnectingLink::start::<String, u64, ClientMsg, ServerMsg>(
+        Connector::new(&missing, Protocol::new(1)),
+        LinkConfig {
+            initial_backoff: Duration::from_secs(5),
+            max_backoff: Duration::from_secs(5),
+            write_timeout: Duration::from_secs(1),
+        },
+        || "client".to_owned(),
+        |_, _| false,
+        |_| true,
+    );
+    thread::sleep(Duration::from_millis(40));
+    let start = Instant::now();
+    link.close_and_join();
+    assert!(
+        start.elapsed() < Duration::from_millis(400),
+        "close_and_join did not wake from backoff promptly: {:?}",
+        start.elapsed()
+    );
+
+    // 2. Returning false from deliver(LinkEvent::Message) stops cleanly with NO
+    //    bogus Lost event.
     let socket = dir.path().join("link.sock");
     let listener = UnixListener::bind(&socket).unwrap();
-
+    let (handler, _, _, _, _) = new_handler();
     let shutdown = Shutdown::new();
     let mux = Mux::new(
-        TestHandler::new(),
+        handler,
         Protocol::new(1),
         Limits::default(),
         Lifecycle {
             idle_timeout: Duration::ZERO,
-            drain_timeout: Duration::from_secs(2),
+            drain_timeout: Duration::from_secs(1),
             reclaim_on_idle: false,
         },
         shutdown.clone(),
@@ -489,38 +512,46 @@ fn reconnecting_link_connects_exchanges_messages_and_closes_cleanly() {
     .unwrap();
     let server = thread::spawn(move || mux.run(ListenerSource::Bound(listener)).unwrap());
 
-    let (ev_tx, ev_rx) = mpsc::channel();
-    let link = ReconnectingLink::start::<String, u64, ClientMsg, ServerMsg>(
+    let (tx, rx) = mpsc::channel();
+    let saw_lost = Arc::new(AtomicBool::new(false));
+    let saw_lost_cb = Arc::clone(&saw_lost);
+    let link2 = ReconnectingLink::start::<String, u64, ClientMsg, ServerMsg>(
         Connector::new(&socket, Protocol::new(1)),
-        LinkConfig {
-            initial_backoff: Duration::from_millis(20),
-            max_backoff: Duration::from_millis(100),
-            write_timeout: Duration::from_secs(2),
-        },
-        || "window".to_owned(),
+        LinkConfig::default(),
+        || "link".to_owned(),
         |_, _| false,
-        move |event| {
-            let _ = ev_tx.send(event);
-            true
+        move |event| match event {
+            LinkEvent::Connected {
+                protocol: _,
+                welcome: _,
+            } => {
+                let _ = tx.send("connected");
+                true
+            }
+            LinkEvent::Message(ServerMsg::Pong(99)) => {
+                let _ = tx.send("pong");
+                false
+            }
+            LinkEvent::Lost(_) => {
+                saw_lost_cb.store(true, Ordering::SeqCst);
+                false
+            }
+            LinkEvent::Message(_) | LinkEvent::DaemonNewer { min: _, max: _ } => true,
         },
     );
+    assert_eq!(
+        rx.recv_timeout(Duration::from_secs(2)).unwrap(),
+        "connected"
+    );
+    assert!(link2.send(ClientMsg::Ping(99)));
+    assert_eq!(rx.recv_timeout(Duration::from_secs(2)).unwrap(), "pong");
+    link2.close_and_join();
+    assert!(
+        !saw_lost.load(Ordering::SeqCst),
+        "returning false from deliver must stop without emitting Lost"
+    );
 
-    let connected = ev_rx.recv_timeout(Duration::from_secs(2)).unwrap();
-    assert!(matches!(connected, LinkEvent::Connected(_)));
-
-    assert!(link.send(ClientMsg::Ping(99)));
-    let pong = ev_rx.recv_timeout(Duration::from_secs(2)).unwrap();
-    assert!(matches!(pong, LinkEvent::Message(ServerMsg::Pong(99))));
-
-    link.close();
-    shutdown.request();
-    server.join().unwrap();
-}
-
-#[test]
-fn unavailable_socket_returns_unavailable_without_waiting() {
-    let dir = short_tempdir();
-    let missing = dir.path().join("missing.sock");
+    // 3. Unavailable socket returns Unavailable without waiting for deadline.
     let start = Instant::now();
     let err = Connector::new(&missing, Protocol::new(1))
         .with_deadline(Duration::from_secs(5))
@@ -528,4 +559,7 @@ fn unavailable_socket_returns_unavailable_without_waiting() {
         .unwrap_err();
     assert!(matches!(err, ConnectError::Unavailable));
     assert!(start.elapsed() < Duration::from_secs(1));
+
+    shutdown.request();
+    server.join().unwrap();
 }

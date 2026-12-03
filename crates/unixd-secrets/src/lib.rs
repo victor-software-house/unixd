@@ -119,10 +119,25 @@ struct StoreState<S: Zeroize> {
     stopped: bool,
 }
 
+/// Upper bound on tracked per-key clear epochs before compacting into
+/// `full_clear_epoch` so long-running daemons never retain unbounded key names.
+const MAX_KEY_CLEAR_EPOCHS: usize = 4_096;
+
 impl<S: Zeroize> StoreState<S> {
     fn bump_epoch(&mut self) -> Epoch {
         self.epoch = self.epoch.saturating_add(1);
         Epoch(self.epoch)
+    }
+
+    fn record_key_clear(&mut self, key: String, epoch: Epoch) {
+        if self.key_clear_epochs.len() >= MAX_KEY_CLEAR_EPOCHS
+            && !self.key_clear_epochs.contains_key(&key)
+        {
+            self.full_clear_epoch = self.full_clear_epoch.max(epoch.0);
+            self.key_clear_epochs.clear();
+            return;
+        }
+        self.key_clear_epochs.insert(key, epoch.0);
     }
 
     fn cleared_since(&self, key: &str, expected: Epoch) -> bool {
@@ -145,7 +160,7 @@ impl<S: Zeroize> StoreState<S> {
             let epoch = self.bump_epoch();
             for key in expired {
                 self.secrets.remove(&key);
-                self.key_clear_epochs.insert(key, epoch.0);
+                self.record_key_clear(key, epoch);
             }
         }
         count
@@ -321,7 +336,7 @@ impl<S: Zeroize, C: Clock> SecretStore<S, C> {
             if state.secrets.get(key)?.expired(now_ms) {
                 let epoch = state.bump_epoch();
                 state.secrets.remove(key);
-                state.key_clear_epochs.insert(key.to_owned(), epoch.0);
+                state.record_key_clear(key.to_owned(), epoch);
                 return None;
             }
             let held = state.secrets.get_mut(key)?;
@@ -337,7 +352,7 @@ impl<S: Zeroize, C: Clock> SecretStore<S, C> {
         let mut state = self.lock();
         let epoch = state.bump_epoch();
         state.secrets.remove(key);
-        state.key_clear_epochs.insert(key.to_owned(), epoch.0);
+        state.record_key_clear(key.to_owned(), epoch);
         epoch
     }
 
@@ -352,7 +367,7 @@ impl<S: Zeroize, C: Clock> SecretStore<S, C> {
         for key in keys {
             let name = key.as_ref();
             state.secrets.remove(name);
-            state.key_clear_epochs.insert(name.to_owned(), epoch.0);
+            state.record_key_clear(name.to_owned(), epoch);
         }
         epoch
     }
