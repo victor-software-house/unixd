@@ -35,4 +35,4 @@ Split the workspace into seven cohesive crates unified at one workspace version 
 6. `unixd-tokio`: async `RpcServer` (`Semaphore`-bounded, unified `Shutdown`), native `AsyncRpcClient`, lock-safe `AsyncSingleFlight`, and `AsyncFrameStream`.
 7. `unixd`: bare facade re-exporting leaves behind additive features (`client`, `mux`, `rpc`, `service`, `secrets`, `cache`, `tokio`, `tracing`) with fixed sync engines, `cargo-deny` `wrappers`, `check:size`, `check:runtime-free`, and full `docs.rs` landing pages.
 
-[tasks]: ../../../tasks.yaml
+[tasks]: ../../../../tasks.yaml

@@ -88,12 +88,16 @@ fn escape_unit_path(field: &str, path: &Path) -> Result<String, InstallError> {
     Ok(text.replace('%', "%%"))
 }
 
+const MAX_UNIT_NAME_BYTES: usize = 255;
+
 fn check_label(label: &str) -> Result<(), InstallError> {
     if label.is_empty()
+        || label.starts_with('.')
         || label.contains("..")
+        || label.len() + ".service".len() > MAX_UNIT_NAME_BYTES
         || !label
             .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, ':' | '_' | '.' | '-' | '@'))
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, ':' | '_' | '.' | '-'))
     {
         return Err(InstallError::InvalidUnitValue("Label".to_owned()));
     }

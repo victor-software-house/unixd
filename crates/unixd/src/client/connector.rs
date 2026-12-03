@@ -221,7 +221,8 @@ impl<C: FrameCodec> Connector<C> {
             .resolve_dir(&self.socket)
             .ok_or(ConnectError::Unavailable)?;
         let _start_lock = StartLock::acquire(dir.join(START_LOCK_NAME))?;
-        if let Some(outcome) = self.try_join(meta, deadline, &mut stop_older)? {
+        let lock_deadline = Instant::now() + self.deadline;
+        if let Some(outcome) = self.try_join(meta, lock_deadline, &mut stop_older)? {
             return Ok(outcome);
         }
         let spawn_deadline = Instant::now() + auto.spec.ready_timeout.max(self.deadline);
