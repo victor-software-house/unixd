@@ -177,7 +177,7 @@ fn rpc_daemon_and_direct_cache_paths_produce_identical_results() {
     let upstream_calls = Arc::new(AtomicUsize::new(0));
 
     let handler = Arc::new(Handler {
-        cache: cache.clone(),
+        cache,
         flights: SingleFlight::new(),
         upstream_calls: Arc::clone(&upstream_calls),
     });

@@ -220,7 +220,8 @@ fn mux_coalesces_snapshots_and_evicts_slow_clients() {
 
     let connector = Connector::new(&socket, Protocol::new(1));
     let ConnectOutcome::Welcomed {
-        client: mut reader, ..
+        client: mut reader,
+        welcome: _,
     } = connector
         .connect::<String, u64>(&"reader".to_owned(), |_, _| false)
         .unwrap()
@@ -228,7 +229,8 @@ fn mux_coalesces_snapshots_and_evicts_slow_clients() {
         panic!("expected welcome");
     };
     let ConnectOutcome::Welcomed {
-        client: _stalled, ..
+        client: _stalled,
+        welcome: _,
     } = connector
         .connect::<String, u64>(&"stalled".to_owned(), |_, _| false)
         .unwrap()

@@ -14,6 +14,7 @@ use std::sync::{Mutex, PoisonError};
 use rustix::fs::Mode;
 use rustix::process::umask;
 
+use super::lock::LockError;
 use super::sys::{MAX_SOCKET_PATH, own_uid};
 
 /// Serializes process-wide `umask` adjustments around `UnixListener::bind` so
@@ -22,16 +23,14 @@ static UMASK_LOCK: Mutex<()> = Mutex::new(());
 
 /// Ensures `dir` exists as a real `0700` directory owned by the current user,
 /// refusing symlinks and directories owned by another user.
-pub(crate) fn ensure_private_dir(dir: &Path) -> io::Result<()> {
+pub(crate) fn ensure_private_dir(dir: &Path) -> Result<(), LockError> {
     match fs::symlink_metadata(dir) {
         Ok(meta) => {
             if !meta.file_type().is_dir() || meta.uid() != own_uid() {
-                return Err(io::Error::new(
-                    io::ErrorKind::PermissionDenied,
-                    "runtime directory is not a user-owned directory",
-                ));
+                return Err(LockError::UnsafePath);
             }
-            fs::set_permissions(dir, Permissions::from_mode(0o700))
+            fs::set_permissions(dir, Permissions::from_mode(0o700))?;
+            Ok(())
         }
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
             fs::DirBuilder::new()
@@ -40,14 +39,12 @@ pub(crate) fn ensure_private_dir(dir: &Path) -> io::Result<()> {
                 .create(dir)?;
             let meta = fs::symlink_metadata(dir)?;
             if !meta.file_type().is_dir() || meta.uid() != own_uid() {
-                return Err(io::Error::new(
-                    io::ErrorKind::PermissionDenied,
-                    "runtime directory is not a user-owned directory",
-                ));
+                return Err(LockError::UnsafePath);
             }
-            fs::set_permissions(dir, Permissions::from_mode(0o700))
+            fs::set_permissions(dir, Permissions::from_mode(0o700))?;
+            Ok(())
         }
-        Err(error) => Err(error),
+        Err(error) => Err(LockError::Io(error)),
     }
 }
 
