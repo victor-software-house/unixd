@@ -1,4 +1,4 @@
-//! Synchronous one-shot RPC, ProtocolRange negotiation, fault propagation,
+//! Synchronous one-shot RPC, `ProtocolRange` negotiation, fault propagation,
 //! and daemon-versus-direct `unixd-cache` equivalence.
 
 use std::os::unix::net::UnixListener;

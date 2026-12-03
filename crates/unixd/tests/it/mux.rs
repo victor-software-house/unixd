@@ -1,6 +1,6 @@
-//! Persistent multiplexed sessions, livelock regression, lock-free HubHandle
-//! re-entrancy, buffered pipelined handshake, ProtocolRange refusals, and
-//! owned ReconnectingLink teardown.
+//! Persistent multiplexed sessions, livelock regression, lock-free `HubHandle`
+//! re-entrancy, buffered pipelined handshake, `ProtocolRange` refusals, and
+//! owned `ReconnectingLink` teardown.
 
 use std::io::{Read as _, Write as _};
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -112,13 +112,15 @@ impl SessionHandler for TestHandler {
     }
 }
 
-fn new_handler() -> (
+type HandlerBundle = (
     TestHandler,
     Arc<Mutex<Vec<ClientId>>>,
     Arc<AtomicUsize>,
     Arc<AtomicUsize>,
     Arc<AtomicBool>,
-) {
+);
+
+fn new_handler() -> HandlerBundle {
     let admitted = Arc::new(Mutex::new(Vec::new()));
     let disconnected = Arc::new(AtomicUsize::new(0));
     let idled = Arc::new(AtomicUsize::new(0));
@@ -552,11 +554,43 @@ fn reconnecting_link_stops_on_callback_false_and_wakes_immediately_from_backoff(
         "returning false from deliver must stop without emitting Lost"
     );
 
-    // 3. Calling close_and_join() from inside the deliver callback on the link
-    //    worker thread must request shutdown without self-joining.
+    // 3. Unavailable socket returns Unavailable without waiting for deadline.
+    let start = Instant::now();
+    let err = Connector::new(&missing, Protocol::new(1))
+        .with_deadline(Duration::from_secs(5))
+        .connect::<String, u64>(&"x".to_owned(), |_, _| false)
+        .unwrap_err();
+    assert!(matches!(err, ConnectError::Unavailable));
+    assert!(start.elapsed() < Duration::from_secs(1));
+
+    shutdown.request();
+    server.join().unwrap();
+}
+
+#[test]
+fn reconnecting_link_close_and_join_from_deliver_does_not_deadlock() {
+    let dir = short_tempdir();
+    let socket = dir.path().join("self-close.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let (handler, _, _, _, _) = new_handler();
+    let shutdown = Shutdown::new();
+    let mux = Mux::new(
+        handler,
+        Protocol::new(1),
+        Limits::default(),
+        Lifecycle {
+            idle_timeout: Duration::ZERO,
+            drain_timeout: Duration::from_secs(1),
+            reclaim_on_idle: false,
+        },
+        shutdown.clone(),
+    )
+    .unwrap();
+    let server = thread::spawn(move || mux.run(ListenerSource::Bound(listener)).unwrap());
+
     let (handle_tx, handle_rx) = mpsc::channel::<LinkHandle<ClientMsg>>();
     let (self_done_tx, self_done_rx) = mpsc::channel();
-    let link3 = ReconnectingLink::start::<String, u64, ClientMsg, ServerMsg>(
+    let link = ReconnectingLink::start::<String, u64, ClientMsg, ServerMsg>(
         Connector::new(&socket, Protocol::new(1)),
         LinkConfig::default(),
         || "self-close".to_owned(),
@@ -576,18 +610,9 @@ fn reconnecting_link_stops_on_callback_false_and_wakes_immediately_from_backoff(
             true
         },
     );
-    handle_tx.send(link3.clone()).unwrap();
+    handle_tx.send(link.clone()).unwrap();
     self_done_rx.recv_timeout(Duration::from_secs(2)).unwrap();
-    link3.close_and_join();
-
-    // 4. Unavailable socket returns Unavailable without waiting for deadline.
-    let start = Instant::now();
-    let err = Connector::new(&missing, Protocol::new(1))
-        .with_deadline(Duration::from_secs(5))
-        .connect::<String, u64>(&"x".to_owned(), |_, _| false)
-        .unwrap_err();
-    assert!(matches!(err, ConnectError::Unavailable));
-    assert!(start.elapsed() < Duration::from_secs(1));
+    link.close_and_join();
 
     shutdown.request();
     server.join().unwrap();

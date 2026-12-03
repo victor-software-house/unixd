@@ -1,4 +1,4 @@
-//! Synchronous `SingleFlight` deduplication, error sharing, and DropGuard
+//! Synchronous `SingleFlight` deduplication, error sharing, and `DropGuard`
 //! cleanup on leader unwind.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};

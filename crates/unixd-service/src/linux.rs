@@ -89,8 +89,12 @@ fn escape_unit_path(field: &str, path: &Path) -> Result<String, InstallError> {
 }
 
 fn check_label(label: &str) -> Result<(), InstallError> {
-    check_single_line("Label", label)?;
-    if label.is_empty() || label.contains(['/', '\\']) || label.contains("..") {
+    if label.is_empty()
+        || label.contains("..")
+        || !label
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, ':' | '_' | '.' | '-' | '@'))
+    {
         return Err(InstallError::InvalidUnitValue("Label".to_owned()));
     }
     Ok(())

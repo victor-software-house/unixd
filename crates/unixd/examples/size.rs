@@ -14,22 +14,28 @@ fn main() {
 
     #[cfg(feature = "cache")]
     {
-        let _ = black_box(unixd::cache::default_root("size-probe"));
+        use unixd::cache::default_root;
+
+        let _ = black_box(default_root("size-probe"));
     }
     #[cfg(feature = "service")]
     {
-        let svc = unixd::service::Service::new("size-probe", Protocol::new(1));
+        use unixd::service::Service;
+
+        let svc = Service::new("size-probe", Protocol::new(1));
         let _ = black_box(svc.label());
     }
     #[cfg(feature = "secrets")]
     {
-        let _ = black_box(unixd::SecretStore::<String>::new(
-            unixd::SecretLimits::default(),
-        ));
+        use unixd::{SecretLimits, SecretStore};
+
+        let _ = black_box(SecretStore::<String>::new(SecretLimits::default()));
     }
     #[cfg(feature = "tokio")]
     {
-        let async_client = unixd::AsyncRpcClient::new(&sock, Protocol::new(1));
+        use unixd::AsyncRpcClient;
+
+        let async_client = AsyncRpcClient::new(&sock, Protocol::new(1));
         let _ = black_box(async_client);
     }
 }
