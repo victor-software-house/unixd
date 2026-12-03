@@ -2,7 +2,18 @@
 schema_version: 6
 prefix: UXD
 active: null
-queue: []
+queue:
+  - id: UXD-012
+    title: Native macOS parity and single-daemon MCP router
+    scope: crates/unixd-os, crates/unixd-service, crates/unixd, crates/unixd-mcp
+    outcome: >-
+      unixd adopts native macOS activation, peer identity, kqueue/epoll events, and a
+      shared single-daemon Streamable HTTP MCP router with stdio bridge
+    blocked_by: []
+    acceptance:
+      - Named launch_activate_socket and LISTEN_FDNAMES activation plus dual-slot handoff pass macOS and Linux CI
+      - LOCAL_PEERTOKEN/SecCode peer policy, Poller (kqueue/epoll), and unixd-mcp router and stdio bridge pass CI
+    plan: openspec/changes/macos-native-and-mcp-router/proposal.md
 archive:
   - id: UXD-011
     title: Rebuild unixd as a modular 7-crate workspace

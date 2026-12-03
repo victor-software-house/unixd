@@ -1,0 +1,119 @@
+# Design: native macOS parity and single-daemon MCP router
+
+This design covers [UXD-012][tasks] and extends the [workspace contract][contract].
+
+## 1. Crate boundaries
+
+```text
+                       unixd (facade + sync mux/rpc/client)
+   ┌─────────────┬──────────┬───────────┬────────────┬──────────────┬───────────────┐
+   ▼             ▼          ▼           ▼            ▼              ▼               ▼
+unixd-mcp  unixd-tokio unixd-service unixd-secrets unixd-cache unixd-protocol   unixd-os
+```
+
+1. `unixd-os` stays zero-async and owns macOS `launch_activate_socket`, `LOCAL_PEERTOKEN`, `SecCode`, `kqueue(2)` / `epoll(7)`, `O_EVTONLY`, `EVFILT_MEMORYSTATUS`, and opt-in `PT_DENY_ATTACH`.
+2. `unixd-service` owns named `Sockets` plists, `ProcessType`, `EnablePressuredExit`, `EnableTransactions`, Login Items checks, dual-slot handoff, and `systemd` `FileDescriptorName=` units.
+3. `unixd` replaces [`mux/poll.rs`][poll-rs] with the `unixd-os` kernel event loop and exposes multi-socket activation.
+4. `unixd-mcp` isolates local HTTP/1.1 + Server-Sent Events (SSE) MCP framing, the shared loopback router, and the stateless stdio-to-UDS bridge without pulling HTTP into `unixd-os` or `unixd-protocol`.
+
+## 2. Native socket activation and dual-slot upgrades
+
+### 2.1 Named activation instead of fd 0
+
+1. **macOS:** [`macos.rs`][macos-rs] drops `inetdCompatibility` and writes named entries under `Sockets` (`SockFamily = "Unix"`, `SockPathName`, `SockPathMode = 0o600`).
+   On startup, `unixd-os` calls `launch_activate_socket(name, &fds, &count)` (`<launch.h>`), copies the descriptor list, calls `free(fds)`, sets `O_CLOEXEC` and `O_NONBLOCK`, and verifies `0600` inside a `0700` user directory.
+2. **Linux:** [`linux.rs`][linux-rs] drops `StandardInput=socket` and writes `FileDescriptorName=<name>` in each `.socket` unit.
+   On startup, `unixd-os` checks `LISTEN_PID == getpid()`, parses `LISTEN_FDS` and `LISTEN_FDNAMES` starting at fd `3`, sets `O_CLOEXEC` and `O_NONBLOCK`, and clears `LISTEN_*` env vars so child processes never inherit them.
+3. **macOS agent QoS and transactions:**
+   - `InstallOptions::process_type` defaults to `ProcessType::Interactive` (`"Interactive"` in plist) so `launchd` does not throttle interactive CLI or MCP daemons.
+     Override: `ProcessType::Standard` or `ProcessType::Background`.
+     Disable: `InstallOptions::without_process_type()`.
+   - `InstallOptions::pressured_exit` defaults to `true` (`EnablePressuredExit = true`, `EnableTransactions = true`).
+     While handling an active request or session, the daemon guards work with an `ActivityTransaction` (`xpc_transaction_begin` / `xpc_transaction_end` on macOS; no-op on Linux) so `launchd` only terminates an idle daemon.
+     Disable: `InstallOptions::with_pressured_exit(false)`.
+4. **Login Items approval error:** if `launchctl bootstrap` leaves no socket on macOS, `unixd-service` checks `SMAppService` status for legacy plist agents and returns `InstallError::ApprovalRequired` telling the user to enable the item in Login Items.
+
+### 2.2 Dual-slot zero-downtime handoff
+
+1. `unixd-service::upgrade_handoff` installs the new version in the inactive slot (`slot-a` or `slot-b`), starts it so `launchd` or `systemd` binds its socket, atomically swaps `<name>.sock` via temp symlink + `rename(2)`, then sends a drain notice to the old slot and retires it once connections finish or `drain_timeout` elapses.
+2. **Stale binary detection:** macOS checks `SecCodeCopyGuestWithAttributes` + `SecCodeCheckValidity` (`errSecCSStaticCodeChanged`) plus `proc_pidpath`; Linux checks `/proc/<pid>/exe` for `(deleted)` or path mismatch.
+3. **Override and disable:** single-slot `unixd_service::install` stays available for services that want in-place replacement; `HandoffOptions::drain_timeout` overrides the default `30 s` wait (`0s` disables graceful wait).
+
+### 2.3 Alternatives considered
+
+- **Keeping `inetdCompatibility` + fd 0:** deprecated on macOS, prevents activating multiple named sockets in one process, and hijacks `stdin`.
+- **Using `launchctl kickstart -k` only:** kills in-flight requests on every upgrade instead of draining across an atomic symlink swap.
+
+## 3. Native peer identity and process hardening
+
+1. **Typed `PeerIdentity` in [`identity.rs`][identity-rs]:**
+   - Always captures `uid`, `gid`, and `pid`.
+   - macOS reads `LOCAL_PEERTOKEN` (`audit_token_t`, kernel-authenticated and immune to PID reuse) and `LOCAL_PEERPID` via `getsockopt(SOL_LOCAL, ...)`, resolves `proc_pidpath`, and queries Security.framework (`SecCodeCopyGuestWithAttributes` with `kSecGuestAttributeAudit`, `SecCodeCheckValidity`, `SecCodeCopySigningInformation`) when `PeerPolicy` requires signing checks.
+   - Linux reads `SO_PEERCRED`, optional `SO_PEERPIDFD`, and `/proc/<pid>/exe`.
+2. **`PeerPolicy`:**
+   - Default: same effective UID (`PeerPolicy::SameUid`, plus root `0` for `launchd` listeners in `trusted_listener`).
+   - Optional rules: require valid code signature, exact macOS Team ID, exact signing identifier, exact CDHash, or allowed executable paths.
+   - Override: `ServerConfig::with_peer_policy(policy)`.
+3. **Opt-in macOS `PT_DENY_ATTACH`:**
+   - [`hardening::harden_process`][hardening-rs] keeps `RLIMIT_CORE = 0` on both OSes and `PR_SET_DUMPABLE = 0` on Linux so local debuggers still work in tests.
+   - New `hardening::deny_debugger_attach()` calls `ptrace(PT_DENY_ATTACH, 0, 0, 0)` on macOS (no-op on Linux where `PR_SET_DUMPABLE` already blocks ptrace).
+     Disable: do not call it or set `UNIXD_ALLOW_DEBUG=1` in dev builds.
+
+### 3.1 Alternatives considered
+
+- **Using `LOCAL_PEERPID` + `kSecGuestAttributePid` alone:** vulnerable to PID recycling races between `getsockopt` and Security.framework lookup.
+  `LOCAL_PEERTOKEN` (`audit_token_t`) removes that race in the kernel.
+
+## 4. Zero-Tokio native kernel event loop (`kqueue` and `epoll`)
+
+1. `unixd-os::events::Poller` wraps `kqueue(2)` on macOS and `epoll(7)` on Linux behind one tiny trait-free API (zero async runtime, zero per-tick `Vec<PollFd>` rebuild):
+   - Socket readiness (`READ`, `WRITE`, early `EOF` via `EV_EOF` / `EPOLLRDHUP`).
+   - Native signals (`EVFILT_SIGNAL` on macOS, `signalfd(2)` on Linux), removing `signal-hook` self-pipes from `unixd`.
+   - File and folder watching (`EVFILT_VNODE` on `O_EVTONLY` descriptors on macOS, `inotify(7)` on Linux) with debounced atomic-rename reload support.
+   - Process exit watching (`EVFILT_PROC` `NOTE_EXIT` on macOS, `pidfd_open(2)` on Linux).
+   - macOS memory pressure (`EVFILT_MEMORYSTATUS` warn/critical) calling [`memory::reclaim`][memory-rs] (`malloc_zone_pressure_relief(NULL, 0)`) and an optional user callback.
+2. **Overrides and disable paths:**
+   - `Lifecycle::reclaim_on_pressure` defaults to `true`; setting `false` disables `EVFILT_MEMORYSTATUS` registration.
+   - `WatchOptions::debounce` defaults to `50 ms`; `0s` disables debouncing.
+
+### 4.1 Alternatives considered
+
+- **Keeping `poll(2)` in `unixd`:** O(N) scan per wakeup, cannot receive kernel `EVFILT_VNODE`, `EVFILT_PROC`, or `EVFILT_MEMORYSTATUS` events without extra threads or polling.
+- **Requiring Tokio for `kqueue`/`epoll`:** violates the zero-Tokio foundation of `unixd-os` and `unixd`.
+
+## 5. Single-daemon Streamable HTTP MCP router and stdio bridge (`unixd-mcp`)
+
+```text
+Agent (HTTP MCP) ──► loopback router (127.0.0.1:<port>/mcp/<tool>) ──► UDS (0600) ──► tool daemon (1 process, idle-exit)
+Agent (stdio MCP) ─► thin stdio bridge (`tool mcp --stdio`) ─────────► UDS (0600) ──┘
+```
+
+1. **Tool daemon socket endpoint:**
+   - Each tool runs one socket-activated `unixd` daemon listening on its private `0600` Unix socket (zero per-tool TCP ports).
+   - Daemons speak Streamable HTTP/1.1 MCP over the Unix socket (`POST` JSON-RPC request/response or SSE stream, `GET` SSE stream, `DELETE` session end, `Mcp-Session-Id` header) or reuse `unixd-protocol` RPC framing behind an adapter.
+2. **Shared local Streamable HTTP router:**
+   - One local router process (socket-activated or managed) listens on `127.0.0.1:<port>` (ephemeral by default, recorded in a `0600` runtime discovery file; override: `--listen` or `UNIXD_MCP_LISTEN`).
+   - Routes `/mcp/<tool>` to `<runtime-dir>/<tool>/<tool>-mcp.sock`, waking idle tool daemons on first request.
+   - **Security checks (enabled by default):**
+     - Rejects any request whose `Host` header is not `127.0.0.1` or `localhost` (stops DNS rebinding).
+     - Rejects any request with an `Origin` header outside `RouterPolicy::allowed_origins` (empty by default, rejecting all browser origins).
+     - Requires `Authorization: Bearer <token>` using a random 256-bit secret held in [`unixd-secrets`][unixd-secrets] and written `0600` to the runtime dir.
+       Disable auth only via explicit `RouterPolicy::without_bearer_auth()` for local tests.
+3. **Stateless stdio-to-UDS bridge (`unixd_mcp::stdio_bridge`):**
+   - Connects to the tool's `unixd` socket (triggering `launchd`/`systemd` activation or `AutoStart`), forwards newline-delimited JSON-RPC frames between `stdin`/`stdout` and the daemon, and exits with status `0` as soon as `stdin` reaches EOF.
+   - Ten agent sessions running stdio MCP against one tool spawn ten tiny bridges (<2 MiB each) and **one** shared daemon process.
+
+### 5.1 Alternatives considered
+
+- **One TCP port per tool daemon:** causes port collisions, expands loopback attack surface, and forces manual port allocation.
+- **Full tool server per stdio session:** duplicates indexes, caches, and resident memory across every agent session.
+
+[tasks]: ../../../tasks.yaml
+[contract]: ../../../docs/design/daemon-and-cache.md
+[poll-rs]: ../../../crates/unixd/src/mux/poll.rs
+[macos-rs]: ../../../crates/unixd-service/src/macos.rs
+[linux-rs]: ../../../crates/unixd-service/src/linux.rs
+[identity-rs]: ../../../crates/unixd-os/src/identity.rs
+[hardening-rs]: ../../../crates/unixd-os/src/hardening.rs
+[memory-rs]: ../../../crates/unixd-os/src/memory.rs
+[unixd-secrets]: ../../../crates/unixd-secrets/src/lib.rs
