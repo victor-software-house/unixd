@@ -45,7 +45,7 @@ Rejected because a local Unix-socket daemon with bounded worker pools needs no a
 `ListenerSource` exposes two explicit modes:
 
 - `ListenerSource::Activated`: changes working directory to `/`, clones the listening socket from stdin with safe standard-library calls, and never unlinks the socket on exit.
-- `ListenerSource::Managed { dir, socket_name }`: detaches with `setsid`, changes working directory to `/`, raises macOS soft `RLIMIT_NOFILE` up to `kern.maxfilesperproc`, takes a verified `(dev, ino)` `InstanceLock` on `<dir>/daemon.lock`, removes an existing socket only after a probe connect returns `ConnectionRefused`, binds the socket atomically at `0600` under a process-wide umask `Mutex` in a `0700` `O_NOFOLLOW` directory, writes `ready\n` to stdout when requested, and unlinks the socket on clean exit while holding the lock.
+- `ListenerSource::Managed { dir, socket_name }`: detaches with `setsid`, changes working directory to `/`, raises macOS soft `RLIMIT_NOFILE` up to its hard limit (clamped to 10,240), takes a verified `(dev, ino)` `InstanceLock` on `<dir>/daemon.lock`, removes an existing socket only after a probe connect returns `ConnectionRefused`, binds the socket atomically at `0600` under a process-wide umask `Mutex` in a `0700` `O_NOFOLLOW` directory, writes `ready\n` to stdout when requested, and unlinks the socket on clean exit while holding the lock.
 
 Client `Connector` optionally takes `AutoStart` (program, args, `env_remove`, ready timeout): on `Unavailable` or after stopping an older daemon, it takes a blocking `StartLock` (`<dir>/start.lock`), retries connecting, spawns the daemon in `/`, waits for `ready\n`, and connects.
 
@@ -59,7 +59,7 @@ Persistent sessions begin with `Hello<M>` and receive externally tagged `HelloRe
 On `Refused`:
 
 - `theirs > ours` returns `ConnectOutcome::DaemonNewer { daemon_protocol }`; the older client leaves the newer daemon running.
-- `theirs < ours` lets the caller send its shutdown request and wait on `daemon.lock` (shared flock with deadline, zero sleep polling) before starting the new daemon.
+- `theirs < ours` lets the caller send its shutdown request and wait on `daemon.lock` (shared flock with deadline, falling back to bounded socket-close probes only when no lock file is present) before starting the new daemon.
 
 One-shot RPC envelopes use `RpcRequest<B>` (`{ protocol, id, body }`) and `RpcResponse<R>` (`{ protocol, id, outcome }`) with externally tagged `Outcome::Ok(R) | Outcome::Err(Fault)`.
 No envelope uses `#[serde(flatten)]` or `#[serde(tag = ...)]`, eliminating serde buffering and double parsing via `&serde_json::value::RawValue`.
