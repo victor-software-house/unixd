@@ -1,0 +1,274 @@
+use std::fs::{self, Permissions};
+use std::io::Read as _;
+use std::os::unix::fs::{PermissionsExt as _, symlink};
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use unixd_os::clock::{Clock, ManualClock};
+use unixd_os::hardening::{harden_process, raise_nofile_limit};
+use unixd_os::identity::{own_uid, peer_uid};
+use unixd_os::lock::{InstanceLock, KeyLockGuard, LockError, wait_for_release};
+use unixd_os::private::{PathError, ensure_private_dir};
+use unixd_os::process::{EnvPolicy, SpawnError, SpawnSpec, spawn_and_wait_ready};
+use unixd_os::runtime::{MAX_SOCKET_PATH, RuntimeDir, RuntimeEnv, SocketKey};
+use unixd_os::shutdown::Shutdown;
+use unixd_os::socket::{
+    SocketProbe, bind_private_socket, host_listen_backlog, probe_socket, verify_activated_socket,
+};
+use unixd_os::{duration, memory};
+
+fn short_tempdir() -> tempfile::TempDir {
+    tempfile::Builder::new()
+        .prefix("uxo-")
+        .tempdir_in("/tmp")
+        .unwrap()
+}
+
+#[test]
+fn runtime_dir_falls_back_inside_sun_path_budget_and_lists_sockets() {
+    let long_xdg = PathBuf::from(format!("/{}", "a".repeat(110)));
+    let env = RuntimeEnv {
+        xdg_runtime_dir: Some(long_xdg),
+        tmpdir: PathBuf::from("/tmp"),
+        euid: 501,
+    };
+    let dir = RuntimeDir::resolve("demo", &env);
+    let key = SocketKey::builder()
+        .part("profile", "work")
+        .optional_part("extra", Some("v1"))
+        .build();
+    let sock = dir.socket_for(&key, "daemon.sock");
+    assert!(
+        sock.as_os_str().len() <= MAX_SOCKET_PATH,
+        "socket path {} exceeded {MAX_SOCKET_PATH}",
+        sock.display()
+    );
+    assert!(sock.starts_with("/tmp/demo-501"));
+
+    // Part order does not change the digest, and length prefixing distinguishes
+    // boundaries.
+    let key_a = SocketKey::builder().part("a", "bc").part("d", "e").build();
+    let key_b = SocketKey::builder().part("d", "e").part("a", "bc").build();
+    let key_c = SocketKey::builder().part("ab", "c").part("d", "e").build();
+    assert_eq!(key_a, key_b);
+    assert_ne!(key_a, key_c);
+
+    // Listing sockets finds only matching Unix sockets in sorted order.
+    let tmp = short_tempdir();
+    let rt_env = RuntimeEnv {
+        xdg_runtime_dir: Some(tmp.path().to_path_buf()),
+        tmpdir: PathBuf::from("/tmp"),
+        euid: own_uid(),
+    };
+    let rt = RuntimeDir::resolve("app", &rt_env);
+    ensure_private_dir(rt.path()).unwrap();
+    let _l1 = bind_private_socket(&rt.socket("b-demo.sock")).unwrap();
+    let _l2 = bind_private_socket(&rt.socket("a-demo.sock")).unwrap();
+    fs::write(rt.path().join("not-a-socket-demo.sock"), b"nope").unwrap();
+    let listed = rt.list_sockets("demo.sock").unwrap();
+    assert_eq!(
+        listed,
+        vec![rt.socket("a-demo.sock"), rt.socket("b-demo.sock")]
+    );
+}
+
+#[test]
+fn duration_parser_handles_compound_units_and_rejects_bad_input() {
+    assert_eq!(duration::parse("0s").unwrap(), Duration::ZERO);
+    assert_eq!(
+        duration::parse("500ms").unwrap(),
+        Duration::from_millis(500)
+    );
+    assert_eq!(
+        duration::parse("1h30m").unwrap(),
+        Duration::from_secs(5_400)
+    );
+    assert_eq!(
+        duration::parse("14d").unwrap(),
+        Duration::from_hours(14 * 24)
+    );
+    let _ = duration::parse("").unwrap_err();
+    let _ = duration::parse("10").unwrap_err();
+    let _ = duration::parse("10w").unwrap_err();
+    let _ = duration::parse("99999999999999999999d").unwrap_err();
+
+    #[cfg(feature = "serde")]
+    {
+        #[derive(serde::Deserialize)]
+        struct Cfg {
+            #[serde(deserialize_with = "unixd_os::duration::deserialize")]
+            idle: Duration,
+        }
+        let parsed: Cfg = serde_json::from_str(r#"{"idle":"15m"}"#).unwrap();
+        assert_eq!(parsed.idle, Duration::from_mins(15));
+    }
+}
+
+#[test]
+fn bind_private_socket_sets_0600_backlog_and_verify_activated_rejects_open_modes() {
+    assert!(host_listen_backlog() >= 128);
+    let tmp = short_tempdir();
+    let dir = tmp.path().join("run");
+    ensure_private_dir(&dir).unwrap();
+    let sock = dir.join("d.sock");
+    assert_eq!(probe_socket(&sock).unwrap(), SocketProbe::Absent);
+
+    let listener = bind_private_socket(&sock).unwrap();
+    let mode = fs::symlink_metadata(&sock).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o600);
+    assert_eq!(probe_socket(&sock).unwrap(), SocketProbe::Live);
+    verify_activated_socket(&listener).unwrap();
+
+    // Widening socket permissions causes activated verification to fail.
+    fs::set_permissions(&sock, Permissions::from_mode(0o644)).unwrap();
+    assert!(matches!(
+        verify_activated_socket(&listener),
+        Err(PathError::UnsafePath)
+    ));
+    fs::set_permissions(&sock, Permissions::from_mode(0o600)).unwrap();
+
+    // Widening parent directory permissions also fails verification.
+    fs::set_permissions(&dir, Permissions::from_mode(0o755)).unwrap();
+    assert!(matches!(
+        verify_activated_socket(&listener),
+        Err(PathError::UnsafePath)
+    ));
+
+    drop(listener);
+    assert_eq!(probe_socket(&sock).unwrap(), SocketProbe::Stale);
+
+    // Peer UID on UnixStream pair matches own_uid.
+    let (a, _b) = UnixStream::pair().unwrap();
+    assert_eq!(peer_uid(&a).unwrap(), own_uid());
+
+    // Symlinked listener socket fails bind check on ensure_private_dir.
+    let link = tmp.path().join("link");
+    symlink(&dir, &link).unwrap();
+    assert!(matches!(
+        ensure_private_dir(&link),
+        Err(PathError::UnsafePath)
+    ));
+
+    // Confirm raw UnixListener with open permissions also fails.
+    let raw_dir = tmp.path().join("open");
+    fs::create_dir(&raw_dir).unwrap();
+    fs::set_permissions(&raw_dir, Permissions::from_mode(0o755)).unwrap();
+    let raw_listener = UnixListener::bind(raw_dir.join("raw.sock")).unwrap();
+    assert!(matches!(
+        verify_activated_socket(&raw_listener),
+        Err(PathError::UnsafePath)
+    ));
+}
+
+#[test]
+fn locks_enforce_exclusivity_and_wait_for_release_exits_cleanly() {
+    let tmp = short_tempdir();
+    let lock_path = tmp.path().join("daemon.lock");
+    let held = InstanceLock::try_acquire(&lock_path).unwrap();
+    assert!(matches!(
+        InstanceLock::try_acquire(&lock_path),
+        Err(LockError::AlreadyHeld)
+    ));
+
+    // Release from another thread; wait_for_release returns true promptly.
+    let release_thread = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(40));
+        drop(held);
+    });
+    let released = wait_for_release(&lock_path, Instant::now() + Duration::from_secs(2)).unwrap();
+    assert!(released);
+    release_thread.join().unwrap();
+
+    // KeyLockGuard deletes its file on Drop.
+    let key_lock = tmp.path().join("k.lock");
+    {
+        let _guard = KeyLockGuard::lock_exclusive(&key_lock).unwrap();
+        assert!(key_lock.exists());
+        assert!(
+            KeyLockGuard::try_lock_exclusive(&key_lock)
+                .unwrap()
+                .is_none()
+        );
+    }
+    assert!(!key_lock.exists());
+}
+
+#[test]
+fn spawn_and_wait_ready_handles_ready_early_exit_and_timeout() {
+    // 1. Happy path prints ready.
+    let ok_spec = SpawnSpec::new("/bin/sh", ["-c", "echo ready"])
+        .env("UNIXD_OS_TEST", "1")
+        .with_ready_timeout(Duration::from_secs(2));
+    spawn_and_wait_ready(&ok_spec, None).unwrap();
+
+    // 2. Early exit captures status and stderr and reaps the child.
+    let fail_spec = SpawnSpec::new("/bin/sh", ["-c", "echo bad config >&2; exit 2"])
+        .with_ready_timeout(Duration::from_secs(2));
+    let err = spawn_and_wait_ready(&fail_spec, None).unwrap_err();
+    match err {
+        SpawnError::ExitedEarly {
+            argv: _,
+            status,
+            stderr,
+        } => {
+            assert!(status.contains('2'), "status: {status}");
+            assert_eq!(stderr, "bad config");
+        }
+        other => panic!("expected ExitedEarly, got {other:?}"),
+    }
+
+    // 3. Timeout kills and reaps a stuck child while preserving stderr.
+    let slow_spec = SpawnSpec {
+        env_policy: EnvPolicy::InheritRemoving(vec!["UNUSED_VAR".into()]),
+        ..SpawnSpec::new("/bin/sh", ["-c", "echo starting >&2; sleep 10"])
+            .with_ready_timeout(Duration::from_millis(120))
+    };
+    let err = spawn_and_wait_ready(&slow_spec, None).unwrap_err();
+    match err {
+        SpawnError::TimedOut { argv: _, stderr } => {
+            assert_eq!(stderr, "starting");
+        }
+        other => panic!("expected TimedOut, got {other:?}"),
+    }
+}
+
+#[test]
+fn shutdown_raii_wakers_fire_without_deadlock_and_drop_cleanly() {
+    let shutdown = Shutdown::new();
+    let (mut rx, tx) = UnixStream::pair().unwrap();
+    rx.set_nonblocking(true).unwrap();
+    tx.set_nonblocking(true).unwrap();
+
+    let dropped_guard = shutdown.register_callback(|| panic!("dropped guard must never fire"));
+    drop(dropped_guard);
+
+    let fired = Arc::new(AtomicBool::new(false));
+    let fired_cb = Arc::clone(&fired);
+    let shutdown_cb = shutdown.clone();
+    let _cb_guard = shutdown.register_callback(move || {
+        // Re-entering Shutdown inside callback must not deadlock.
+        assert!(shutdown_cb.is_requested());
+        fired_cb.store(true, Ordering::SeqCst);
+    });
+    let _pipe_guard = shutdown.register_pipe(tx);
+
+    shutdown.request();
+    assert!(fired.load(Ordering::SeqCst));
+    let mut byte = [0_u8; 1];
+    assert_eq!(rx.read(&mut byte).unwrap(), 1);
+}
+
+#[test]
+fn clock_hardening_and_reclaim_work() {
+    let clock = ManualClock::new(1_000);
+    assert_eq!(clock.now_ms(), 1_000);
+    clock.advance(Duration::from_secs(5));
+    assert_eq!(clock.now_ms(), 6_000);
+    assert!(raise_nofile_limit().unwrap() >= 256);
+    harden_process().unwrap();
+    memory::reclaim();
+}

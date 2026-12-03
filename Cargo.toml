@@ -1,20 +1,40 @@
 [workspace]
-members = ["crates/unixd", "crates/unixd-cache"]
+members = [
+  "crates/unixd",
+  "crates/unixd-cache",
+  "crates/unixd-os",
+  "crates/unixd-protocol",
+]
 resolver = "3"
 
 [workspace.package]
+version = "0.0.6"
 edition = "2024"
 rust-version = "1.100.0"
 license = "MIT"
 repository = "https://github.com/victor-software-house/unixd"
 
-# Shared dependencies declared once; members write `workspace = true`.
+# Every dependency declared once with default-features = false; members write
+# `workspace = true` and opt into only the features they call.
 [workspace.dependencies]
+document-features = "0.2.12"
+indoc = { version = "2.0.8", default-features = false }
+memchr = { version = "2.8.3", default-features = false, features = ["std"] }
+plist = { version = "1.10.5", default-features = false, features = ["serde"] }
 rustix = { version = "1.1.6", default-features = false, features = ["std"] }
-serde = { version = "1.0.229", features = ["derive"] }
-serde_json = "1.0.154"
-tempfile = "3.27.0"
-unixd-cache = { version = "0.0", path = "crates/unixd-cache" }
+secrecy = { version = "0.10.3", default-features = false }
+serde = { version = "1.0.229", default-features = false, features = ["std"] }
+serde_json = { version = "1.0.154", default-features = false, features = ["std"] }
+sha2 = { version = "0.11.3", default-features = false }
+signal-hook = { version = "0.4.6", default-features = false }
+tempfile = { version = "3.27.0", default-features = false, features = [
+  "getrandom"
+] }
+tokio = { version = "1.54.1", default-features = false }
+tokio-util = { version = "0.7.20", default-features = false }
+tracing = { version = "0.1.44", default-features = false, features = ["std"] }
+unixd-cache = { path = "crates/unixd-cache", version = "=0.0.3", default-features = false }
+unixd-os = { path = "crates/unixd-os", version = "=0.0.6", default-features = false }
 
 [workspace.lints.rust]
 # deny instead of forbid, because forbid refuses the item-level
@@ -37,6 +57,9 @@ broken_intra_doc_links = "deny"
 private_intra_doc_links = "deny"
 invalid_html_tags = "deny"
 invalid_codeblock_attributes = "deny"
+invalid_rust_codeblocks = "deny"
+bare_urls = "deny"
+missing_crate_level_docs = "deny"
 # Allowed by default, so a -D warnings rustdoc build never fires it.
 # An unbalanced backtick renders the rest of the paragraph as code.
 unescaped_backticks = "deny"
@@ -117,6 +140,9 @@ unnecessary_safety_doc = "deny"
 # idiomatic path and mod.rs the older style (ch07-05, "Alternate File Paths").
 # Many files named mod.rs blur together in an editor.
 mod_module_files = "deny"
+# A library logs through tracing; printing belongs to binaries.
+print_stdout = "deny"
+print_stderr = "deny"
 # An item from another module comes in through `use`, and the code names it
 # by its last segment, or a function by its module: `fs::read`, never
 # `std::fs::read` inline. The default limit is two segments.

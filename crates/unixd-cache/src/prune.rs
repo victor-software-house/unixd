@@ -2,12 +2,19 @@ use std::fs::{self, TryLockError};
 use std::io::ErrorKind;
 use std::path::Path;
 
+use unixd_os::clock::{duration_to_millis, system_time_from_ms};
+use unixd_os::lock::KeyLockGuard;
+use unixd_os::private::{
+    ensure_private_dir, open_private_lock, regular_or_remove, remove_if_present, sync_dir,
+    validate_private_dir,
+};
+
 use crate::entry::read_header;
 use crate::store::{
-    ENTRIES, Inner, LOCKS, MAINTENANCE, PRUNE_LOCK, TEMPORARY_SUFFIX, at, entry_path, lock_path,
-    millis, modified_ms,
+    ENTRIES, Inner, LOCKS, MAINTENANCE, PRUNE_LOCK, TEMPORARY_SUFFIX, entry_path, lock_path,
+    modified_ms,
 };
-use crate::{Error, Prune, Usage, private};
+use crate::{Error, Prune, Usage};
 
 #[derive(Clone, Copy)]
 pub(crate) enum Wait {
@@ -19,9 +26,9 @@ pub(crate) enum Wait {
 /// it, and `prune.lock`, so one prune runs at a time. Each file goes only
 /// under its key's lock, taken without waiting; a held key is skipped.
 pub(crate) fn prune(inner: &Inner, wait: Wait) -> Result<Prune, Error> {
-    private::validate_root(&inner.root)?;
-    let maintenance = private::open_lock(&inner.root.join(MAINTENANCE))?;
-    let pruning = private::open_lock(&inner.root.join(PRUNE_LOCK))?;
+    validate_private_dir(&inner.root)?;
+    let maintenance = open_private_lock(&inner.root.join(MAINTENANCE))?;
+    let pruning = open_private_lock(&inner.root.join(PRUNE_LOCK))?;
     match wait {
         Wait::Block => {
             #[expect(
@@ -41,7 +48,7 @@ pub(crate) fn prune(inner: &Inner, wait: Wait) -> Result<Prune, Error> {
         }
     }
     let entries = inner.root.join(ENTRIES);
-    private::ensure_dir(&entries)?;
+    ensure_private_dir(&entries)?;
     let mut outcome = Prune {
         locks_removed: remove_unheld_locks(inner)?,
         ..Prune::default()
@@ -59,7 +66,7 @@ pub(crate) fn prune(inner: &Inner, wait: Wait) -> Result<Prune, Error> {
                 .map(|digest| try_key(inner, digest))
                 .transpose()?;
             if !matches!(held, Some(None)) {
-                private::remove(&path)?;
+                remove_if_present(&path).map_err(|error| Error::io(&error))?;
                 outcome.temporary_removed += 1;
             }
             continue;
@@ -70,7 +77,7 @@ pub(crate) fn prune(inner: &Inner, wait: Wait) -> Result<Prune, Error> {
         let Some(_held) = try_key(inner, digest)? else {
             continue;
         };
-        let Some(metadata) = private::regular(&path)? else {
+        let Some(metadata) = regular_or_remove(&path).map_err(|error| Error::io(&error))? else {
             continue;
         };
         let used_ms = modified_ms(&metadata);
@@ -78,22 +85,22 @@ pub(crate) fn prune(inner: &Inner, wait: Wait) -> Result<Prune, Error> {
             || !live(&path, now, inner.limits.max_entry_bytes)
         {
             &mut outcome.expired_removed
-        } else if now.saturating_sub(used_ms) > millis(inner.limits.unused_after) {
+        } else if now.saturating_sub(used_ms) > duration_to_millis(inner.limits.unused_after) {
             &mut outcome.unused_removed
         } else {
             kept.push((used_ms, digest.to_owned(), metadata.len()));
             continue;
         };
-        private::remove(&path)?;
+        remove_if_present(&path).map_err(|error| Error::io(&error))?;
         *removed += 1;
         left.remove(metadata.len());
     }
     if before.entries > inner.limits.hard_entries || before.bytes > inner.limits.hard_bytes {
         evict_lru(inner, kept, &mut left, &mut outcome)?;
     }
-    private::sync_dir(&entries)?;
+    sync_dir(&entries).map_err(|error| Error::io(&error))?;
     pruning
-        .set_modified(at(now))
+        .set_modified(system_time_from_ms(now))
         .map_err(|error| Error::io(&error))?;
     outcome.after_entries = left.entries;
     outcome.after_bytes = left.bytes;
@@ -117,10 +124,13 @@ fn evict_lru(
             continue;
         };
         let path = entry_path(inner, &digest);
-        if private::regular(&path)?.is_none_or(|metadata| modified_ms(&metadata) != used_ms) {
+        if regular_or_remove(&path)
+            .map_err(|error| Error::io(&error))?
+            .is_none_or(|metadata| modified_ms(&metadata) != used_ms)
+        {
             continue;
         }
-        private::remove(&path)?;
+        remove_if_present(&path).map_err(|error| Error::io(&error))?;
         outcome.capacity_removed += 1;
         left.remove(size);
     }
@@ -130,7 +140,7 @@ fn evict_lru(
 /// Counts entry files and their total size.
 pub(crate) fn usage(inner: &Inner) -> Result<Usage, Error> {
     let entries = inner.root.join(ENTRIES);
-    private::ensure_dir(&entries)?;
+    ensure_private_dir(&entries)?;
     let mut usage = Usage::default();
     for item in fs::read_dir(&entries).map_err(|error| Error::io(&error))? {
         let item = item.map_err(|error| Error::io(&error))?;
@@ -156,7 +166,7 @@ pub(crate) fn usage(inner: &Inner) -> Result<Usage, Error> {
 pub(crate) fn sweep_due(inner: &Inner) -> bool {
     fs::symlink_metadata(inner.root.join(PRUNE_LOCK)).is_ok_and(|metadata| {
         inner.clock.now_ms().saturating_sub(modified_ms(&metadata))
-            > millis(inner.limits.sweep_every)
+            > duration_to_millis(inner.limits.sweep_every)
     })
 }
 
@@ -167,21 +177,25 @@ fn lock_error(error: TryLockError) -> Error {
     }
 }
 
-fn try_key(inner: &Inner, digest: &str) -> Result<Option<private::Held>, Error> {
-    private::try_lock_exclusive(&lock_path(inner, digest))
+fn try_key(inner: &Inner, digest: &str) -> Result<Option<KeyLockGuard>, Error> {
+    Ok(KeyLockGuard::try_lock_exclusive(lock_path(inner, digest))?)
 }
 
 fn remove_unheld_locks(inner: &Inner) -> Result<u64, Error> {
     let locks = inner.root.join(LOCKS);
-    private::ensure_dir(&locks)?;
+    ensure_private_dir(&locks)?;
     let mut removed = 0;
     for item in fs::read_dir(&locks).map_err(|error| Error::io(&error))? {
         let path = item.map_err(|error| Error::io(&error))?.path();
-        if private::regular(&path)?.is_some() && private::try_lock_exclusive(&path)?.is_some() {
+        if regular_or_remove(&path)
+            .map_err(|error| Error::io(&error))?
+            .is_some()
+            && KeyLockGuard::try_lock_exclusive(&path)?.is_some()
+        {
             removed += 1;
         }
     }
-    private::sync_dir(&locks)?;
+    sync_dir(&locks).map_err(|error| Error::io(&error))?;
     Ok(removed)
 }
 

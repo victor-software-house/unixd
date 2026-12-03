@@ -10,12 +10,13 @@
 //! The crate is synchronous and needs no async runtime, so a daemon and a
 //! direct in-process call share the same cache.
 //!
+//! ## Quick start
+//!
 //! ```
 //! use std::time::Duration;
 //!
 //! use unixd_cache::{Cache, Key, Limits, Lookup, Policy};
 //!
-//! # fn main() -> Result<(), Box<dyn std::error::Error>> {
 //! let root = tempfile::tempdir()?;
 //! let cache = Cache::open(root.path().join("cache"), 1, Limits::default())?;
 //! let key = Key::builder("search").part("query", "rust")?.build();
@@ -30,8 +31,7 @@
 //! }
 //!
 //! assert!(matches!(cache.lookup::<String>(&key)?, Lookup::Fresh(_)));
-//! # Ok(())
-//! # }
+//! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 
 mod entry;
@@ -39,7 +39,6 @@ mod error;
 mod key;
 mod limits;
 mod policy;
-mod private;
 mod prune;
 mod store;
 
@@ -48,4 +47,8 @@ pub use error::Error;
 pub use key::{Key, KeyBuilder};
 pub use limits::{Limits, Maintenance, Prune, Usage};
 pub use policy::{Failure, Policy, Source};
-pub use store::{Cache, Clock, KeyLock, SystemClock, default_root};
+pub use store::{Cache, KeyLock};
+#[doc(no_inline)]
+pub use unixd_os::clock::{Clock, ManualClock, SystemClock};
+#[doc(no_inline)]
+pub use unixd_os::runtime::default_cache_root as default_root;

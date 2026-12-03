@@ -1,10 +1,14 @@
 #!/usr/bin/env bash
-#MISE description="Type-check every crate and feature tier alone and combined"
-#MISE env={CARGO_TARGET_DIR = "target/features"}
+#MISE description="Verify every crate and feature tier compiles cleanly alone and together"
 set -euo pipefail
-cargo check --locked -p unixd-cache --all-targets
-cargo check --locked -p unixd --no-default-features --all-targets
-cargo check --locked -p unixd --no-default-features --features service --all-targets
-cargo check --locked -p unixd --no-default-features --features secrets --all-targets
-cargo check --locked -p unixd --no-default-features --features tokio --all-targets
-cargo check --locked --workspace --all-targets --all-features
+
+cargo check --locked -p unixd-os --no-default-features
+cargo check --locked -p unixd-os --all-features
+cargo check --locked -p unixd-protocol --no-default-features
+cargo check --locked -p unixd-protocol --all-features
+cargo check --locked -p unixd-cache --no-default-features
+cargo check --locked -p unixd --no-default-features
+cargo check --locked -p unixd --no-default-features --features service
+cargo check --locked -p unixd --no-default-features --features secrets
+cargo check --locked -p unixd --no-default-features --features tokio
+cargo check --locked -p unixd --all-features

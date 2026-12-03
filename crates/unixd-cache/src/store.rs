@@ -2,18 +2,22 @@ use std::fs::{self, File, Metadata};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use std::{env, fmt, path};
+use std::time::UNIX_EPOCH;
+use std::{fmt, path};
 
 use serde::Serialize;
 use serde::de::DeserializeOwned;
+use unixd_os::clock::{Clock, SystemClock, duration_to_millis, system_time_from_ms};
+use unixd_os::lock::KeyLockGuard;
+use unixd_os::private::{
+    create_private_file_noclobber, ensure_private_dir, open_private_lock, read_private_file,
+    remove_if_present, sync_dir, touch_nofollow, validate_private_dir,
+};
 
-use crate::entry::{Header, Value, Written};
+use crate::entry::{RawEntry, Written};
 use crate::key::FORMAT;
 use crate::prune::{Wait, prune, sweep_due, usage};
-use crate::{
-    Cached, Error, Key, Limits, Lookup, Maintenance, Policy, Prune, Stored, Usage, private,
-};
+use crate::{Cached, Error, Key, Limits, Lookup, Maintenance, Policy, Prune, Stored, Usage};
 
 pub(crate) const ENTRIES: &str = "entries";
 pub(crate) const LOCKS: &str = "locks";
@@ -27,52 +31,11 @@ const CACHEDIR_TAG_TEXT: &str = "Signature: 8a477f597d28d172789f06886806bc55
 # For information about cache directory tags, see https://bford.info/cachedir/
 ";
 
-/// The per-user cache directory for `name`: `~/Library/Caches/<name>` on
-/// macOS, and `$XDG_CACHE_HOME/<name>` or `~/.cache/<name>` elsewhere. An unset
-/// or relative variable is ignored, and `None` means no absolute base was
-/// found. The OS cleans neither, so [`Limits`] bounds the cache.
-#[must_use]
-pub fn default_root(name: &str) -> Option<PathBuf> {
-    let home = env::var_os("HOME")
-        .map(PathBuf::from)
-        .filter(|path| path.is_absolute());
-    let base = if cfg!(target_os = "macos") {
-        home?.join("Library").join("Caches")
-    } else {
-        env::var_os("XDG_CACHE_HOME")
-            .map(PathBuf::from)
-            .filter(|path| path.is_absolute())
-            .or_else(|| home.map(|home| home.join(".cache")))?
-    };
-    Some(base.join(name))
-}
-
-/// The current time in milliseconds since the Unix epoch.
-///
-/// Tests pass their own clock to [`Cache::with_clock`] to move time without
-/// sleeping.
-pub trait Clock: Send + Sync {
-    /// Milliseconds since the Unix epoch.
-    fn now_ms(&self) -> u64;
-}
-
-/// The system clock.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct SystemClock;
-
-impl Clock for SystemClock {
-    fn now_ms(&self) -> u64 {
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, millis)
-    }
-}
-
 pub(crate) struct Inner {
     pub(crate) root: PathBuf,
     pub(crate) schema: u32,
     pub(crate) limits: Limits,
-    pub(crate) clock: Arc<dyn Clock>,
+    pub(crate) clock: Box<dyn Clock>,
 }
 
 /// A bounded on-disk cache under one private root.
@@ -101,7 +64,7 @@ impl Cache {
     ///
     /// `root` is made absolute once, here, so a later change of working
     /// directory cannot move the cache. A `CACHEDIR.TAG` there tells backup
-    /// tools to skip it. [`default_root`] gives the usual place.
+    /// tools to skip it. [`crate::default_root`] gives the usual place.
     ///
     /// # Errors
     ///
@@ -109,37 +72,38 @@ impl Cache {
     /// symlink or owned by another user, and [`Error::Io`] when it cannot be
     /// created.
     pub fn open(root: impl AsRef<Path>, schema: u32, limits: Limits) -> Result<Self, Error> {
-        Self::with_clock(root, schema, limits, Arc::new(SystemClock))
+        Self::with_clock(root, schema, limits, SystemClock)
     }
 
-    /// [`Cache::open`] with a caller-supplied clock.
+    /// [`Cache::open`] with a caller-supplied [`Clock`].
     ///
     /// # Errors
     ///
     /// As [`Cache::open`].
-    pub fn with_clock(
+    pub fn with_clock<C: Clock + 'static>(
         root: impl AsRef<Path>,
         schema: u32,
         limits: Limits,
-        clock: Arc<dyn Clock>,
+        clock: C,
     ) -> Result<Self, Error> {
         let root = path::absolute(root).map_err(|error| Error::io(&error))?;
-        private::ensure_root(&root)?;
-        private::ensure_dir(&root.join(ENTRIES))?;
-        private::ensure_dir(&root.join(LOCKS))?;
-        drop(private::open_lock(&root.join(MAINTENANCE))?);
-        private::create_private(&root, CACHEDIR_TAG, CACHEDIR_TAG_TEXT.as_bytes())?;
+        ensure_private_dir(&root)?;
+        ensure_private_dir(&root.join(ENTRIES))?;
+        ensure_private_dir(&root.join(LOCKS))?;
+        drop(open_private_lock(&root.join(MAINTENANCE))?);
+        create_private_file_noclobber(&root, CACHEDIR_TAG, CACHEDIR_TAG_TEXT.as_bytes())?;
         let pruning = root.join(PRUNE_LOCK);
         if fs::symlink_metadata(&pruning).is_err() {
-            drop(private::open_lock(&pruning)?);
-            private::touch(&pruning, at(clock.now_ms()))?;
+            drop(open_private_lock(&pruning)?);
+            touch_nofollow(&pruning, system_time_from_ms(clock.now_ms()))
+                .map_err(|error| Error::io(&error))?;
         }
         Ok(Self {
             inner: Arc::new(Inner {
                 root,
                 schema,
                 limits,
-                clock,
+                clock: Box::new(clock),
             }),
         })
     }
@@ -182,15 +146,15 @@ impl Cache {
     /// [`Error::Lock`] when a lock cannot be taken, [`Error::UnsafeRoot`] when
     /// a lock file is not private, and [`Error::Io`] when one cannot be opened.
     pub fn lock(&self, key: &Key) -> Result<KeyLock, Error> {
-        private::validate_root(&self.inner.root)?;
-        private::ensure_dir(&self.inner.root.join(LOCKS))?;
-        let maintenance = private::open_lock(&self.inner.root.join(MAINTENANCE))?;
+        validate_private_dir(&self.inner.root)?;
+        ensure_private_dir(&self.inner.root.join(LOCKS))?;
+        let maintenance = open_private_lock(&self.inner.root.join(MAINTENANCE))?;
         #[expect(
             clippy::map_err_ignore,
             reason = "the OS error carries no detail a caller may match, and `Error::Lock` has no field to hold it"
         )]
         maintenance.lock_shared().map_err(|_| Error::Lock)?;
-        let held = private::lock_exclusive(&lock_path(&self.inner, key.digest()))?;
+        let held = KeyLockGuard::lock_exclusive(lock_path(&self.inner, key.digest()))?;
         Ok(KeyLock {
             inner: Arc::clone(&self.inner),
             key: key.clone(),
@@ -229,25 +193,27 @@ impl Cache {
     /// [`Error::Lock`] when the maintenance lock cannot be taken, and
     /// [`Error::Io`] when a file cannot be removed.
     pub fn clear(&self) -> Result<(), Error> {
-        private::validate_root(&self.inner.root)?;
-        let maintenance = private::open_lock(&self.inner.root.join(MAINTENANCE))?;
+        validate_private_dir(&self.inner.root)?;
+        let maintenance = open_private_lock(&self.inner.root.join(MAINTENANCE))?;
         #[expect(
             clippy::map_err_ignore,
             reason = "the OS error carries no detail a caller may match, and `Error::Lock` has no field to hold it"
         )]
         maintenance.lock().map_err(|_| Error::Lock)?;
         let entries = self.inner.root.join(ENTRIES);
-        private::ensure_dir(&entries)?;
+        ensure_private_dir(&entries)?;
         for item in fs::read_dir(&entries).map_err(|error| Error::io(&error))? {
-            private::remove(&item.map_err(|error| Error::io(&error))?.path())?;
+            remove_if_present(&item.map_err(|error| Error::io(&error))?.path())
+                .map_err(|error| Error::io(&error))?;
         }
-        private::sync_dir(&entries)?;
+        sync_dir(&entries).map_err(|error| Error::io(&error))?;
         let locks = self.inner.root.join(LOCKS);
-        private::ensure_dir(&locks)?;
+        ensure_private_dir(&locks)?;
         for item in fs::read_dir(&locks).map_err(|error| Error::io(&error))? {
-            private::remove(&item.map_err(|error| Error::io(&error))?.path())?;
+            remove_if_present(&item.map_err(|error| Error::io(&error))?.path())
+                .map_err(|error| Error::io(&error))?;
         }
-        private::sync_dir(&locks)
+        sync_dir(&locks).map_err(|error| Error::io(&error))
     }
 }
 
@@ -257,7 +223,7 @@ impl Cache {
 pub struct KeyLock {
     inner: Arc<Inner>,
     key: Key,
-    _key: private::Held,
+    _key: KeyLockGuard,
     _maintenance: File,
 }
 
@@ -295,7 +261,7 @@ impl KeyLock {
     /// when the entry cannot be written.
     pub fn store<T: Serialize + ?Sized>(self, value: &T, policy: Policy) -> Result<Stored, Error> {
         let now = self.inner.clock.now_ms();
-        let fresh_until_ms = now.saturating_add(millis(policy.fresh));
+        let fresh_until_ms = now.saturating_add(duration_to_millis(policy.fresh));
         let entry = Written {
             format: FORMAT,
             schema: self.inner.schema,
@@ -303,7 +269,8 @@ impl KeyLock {
             digest: self.key.digest(),
             stored_at_ms: now,
             fresh_until_ms,
-            stale_until_ms: fresh_until_ms.saturating_add(millis(policy.stale_if_error)),
+            stale_until_ms: fresh_until_ms
+                .saturating_add(duration_to_millis(policy.stale_if_error)),
             source: policy.source,
             value,
         };
@@ -344,39 +311,38 @@ enum ReadMode {
 }
 
 fn read<T: DeserializeOwned>(inner: &Inner, key: &Key, mode: ReadMode) -> Result<Lookup<T>, Error> {
-    private::ensure_dir(&inner.root.join(ENTRIES))?;
+    ensure_private_dir(&inner.root.join(ENTRIES))?;
     let path = entry_path(inner, key.digest());
-    let Some((bytes, metadata)) = private::read(&path, inner.limits.max_entry_bytes)? else {
+    let Some((bytes, metadata)) = read_private_file(&path, inner.limits.max_entry_bytes)? else {
         return Ok(discard(&path, mode));
     };
-    let Ok(header) = serde_json::from_slice::<Header>(&bytes) else {
+    let Ok(entry) = serde_json::from_slice::<RawEntry<'_>>(&bytes) else {
         return Ok(discard(&path, mode));
     };
-    if header.schema > inner.schema {
+    if entry.schema > inner.schema {
         return Ok(Lookup::Miss);
     }
-    if !header.consistent() || header.digest != key.digest() || header.namespace != key.namespace()
-    {
+    if !entry.consistent() || entry.digest != key.digest() || entry.namespace != key.namespace() {
         return Ok(discard(&path, mode));
     }
     let now = inner.clock.now_ms();
-    if now > header.stale_until_ms {
+    if now > entry.stale_until_ms {
         return Ok(discard(&path, mode));
     }
-    let Ok(Value { value }) = serde_json::from_slice::<Value<T>>(&bytes) else {
+    let Ok(value) = serde_json::from_str::<T>(entry.value.get()) else {
         return Ok(discard(&path, mode));
     };
-    if now.saturating_sub(modified_ms(&metadata)) > millis(inner.limits.touch_after) {
-        let _ = private::touch(&path, at(now));
+    if now.saturating_sub(modified_ms(&metadata)) > duration_to_millis(inner.limits.touch_after) {
+        let _ = touch_nofollow(&path, system_time_from_ms(now));
     }
     let cached = Cached {
         value,
-        stored_at_ms: header.stored_at_ms,
-        age_ms: now.saturating_sub(header.stored_at_ms),
-        source: header.source,
+        stored_at_ms: entry.stored_at_ms,
+        age_ms: now.saturating_sub(entry.stored_at_ms),
+        source: entry.source,
     };
     Ok(
-        if header.schema == inner.schema && now <= header.fresh_until_ms {
+        if entry.schema == inner.schema && now <= entry.fresh_until_ms {
             Lookup::Fresh(cached)
         } else {
             Lookup::Stale(cached)
@@ -386,14 +352,14 @@ fn read<T: DeserializeOwned>(inner: &Inner, key: &Key, mode: ReadMode) -> Result
 
 fn discard<T>(path: &Path, mode: ReadMode) -> Lookup<T> {
     if matches!(mode, ReadMode::Locked) {
-        let _ = private::remove(path);
+        let _ = remove_if_present(path);
     }
     Lookup::Miss
 }
 
 fn write_atomic(inner: &Inner, digest: &str, bytes: &[u8]) -> Result<(), Error> {
     let entries = inner.root.join(ENTRIES);
-    private::ensure_dir(&entries)?;
+    ensure_private_dir(&entries)?;
     let mut file = tempfile::Builder::new()
         .prefix(&format!(".{digest}."))
         .suffix(TEMPORARY_SUFFIX)
@@ -401,14 +367,14 @@ fn write_atomic(inner: &Inner, digest: &str, bytes: &[u8]) -> Result<(), Error> 
         .map_err(|error| Error::io(&error))?;
     file.write_all(bytes).map_err(|error| Error::io(&error))?;
     file.as_file()
-        .set_modified(at(inner.clock.now_ms()))
+        .set_modified(system_time_from_ms(inner.clock.now_ms()))
         .map_err(|error| Error::io(&error))?;
     file.as_file()
         .sync_all()
         .map_err(|error| Error::io(&error))?;
     file.persist(entry_path(inner, digest))
         .map_err(|error| Error::io(&error.error))?;
-    private::sync_dir(&entries)
+    sync_dir(&entries).map_err(|error| Error::io(&error))
 }
 
 pub(crate) fn entry_path(inner: &Inner, digest: &str) -> PathBuf {
@@ -424,13 +390,5 @@ pub(crate) fn modified_ms(metadata: &Metadata) -> u64 {
         .modified()
         .ok()
         .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
-        .map_or(0, millis)
-}
-
-pub(crate) fn at(ms: u64) -> SystemTime {
-    UNIX_EPOCH + Duration::from_millis(ms)
-}
-
-pub(crate) fn millis(duration: Duration) -> u64 {
-    u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
+        .map_or(0, duration_to_millis)
 }
