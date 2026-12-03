@@ -76,7 +76,7 @@ platforms:
 - macos-arm64
 project: rust-crate
 published: true
-repository_id: 0
+repository_id: 1375290205
 repository_visibility: public
 rust_asset_modules:
 - '**/src/assets.rs'
