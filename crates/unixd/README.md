@@ -1,14 +1,16 @@
 # unixd
 
-Zero-Tokio per-user Unix-socket daemon runtime supporting both persistent bidirectional NDJSON sessions and one-shot RPC, over either service-manager socket activation or hardened self-spawn.
+Per-user Unix-socket daemon runtime for macOS and Linux, with zero async runtime required by default.
 
-## What it provides
+A single `rustix::event::poll` thread multiplexes the listening socket, wakeups, `SIGINT`/`SIGTERM`, and connected clients over capped newline-delimited JSON.
+Every accepted peer is checked for the same effective UID before any byte is read.
 
-- **Single-threaded `rustix::event::poll` multiplexer (`Mux`):** persistent bidirectional sessions, bounded per-client outbound queues, slow-client eviction, coalesced snapshot updates, idle exit with OS allocator reclamation, and signal drain (`SIGINT`/`SIGTERM`) with zero async runtime.
-- **Unified startup (`ListenerSource`):** both service-manager stdin activation (`launchd` / `systemd --user`) and hardened self-spawn behind verified `(dev, ino)` `flock` locks, atomic `0600` socket creation, and readiness pipes.
-- **Protocol handshake and client links (`Connector`, `ReconnectingLink`):** integer `Protocol(u32)` version check (`Hello` / `Welcome` / `Refused`), safe upgrade of older daemons without fighting newer ones, and zero-polling reconnecting links.
-- **One-shot RPC and coalescing (`RpcServer`, `RpcClient`, `SingleFlight`):** bounded worker-pool RPC and synchronous `Mutex`/`Condvar` single-flight deduplication.
-- **Opt-in features:** `service` (`launchd`/`systemd` unit install), `secrets` (zeroized `SecretStore` with `RLIMIT_CORE=0` / `PR_SET_DUMPABLE=0`), and `tokio` (async RPC server and async single-flight).
+## Capabilities
+
+- **Persistent sessions (`Mux`, `HubHandle`, `ReconnectingLink`):** long-lived bidirectional connections with an integer `Protocol(u32)` handshake, bounded per-client outbound queues, coalesced updates, slow-client eviction, and zero-polling reconnects.
+- **One-shot RPC (`RpcServer`, `RpcClient`, `SingleFlight`):** bounded worker-pool request handling paired with synchronous single-flight deduplication.
+- **Unified startup (`ListenerSource`, `Connector`, `AutoStart`):** service-manager socket activation via `launchd` or `systemd --user`, or hardened on-demand self-spawn behind verified `flock` locks (`start.lock` and `daemon.lock`) and atomic `0600` socket creation.
+- **Idle hygiene:** configurable idle exit, bounded shutdown drain, and OS allocator trim when active work drops to zero.
 
 ## Example
 
@@ -63,10 +65,12 @@ server.serve(
 
 ## Features
 
-- `default`: zero async runtime; includes `Mux`, `ListenerSource`, `Connector`, `ReconnectingLink`, `RpcServer`, `RpcClient`, and `SingleFlight`.
-- `service`: `launchd` and `systemd --user` unit installation and removal.
-- `secrets`: in-memory zeroized `SecretStore` with core-dump hardening.
-- `tokio`: optional async RPC server and `AsyncSingleFlight`.
+| Feature | Adds | Pulls |
+|:--|:--|:--|
+| (default) | `Mux`, `ListenerSource`, `RpcServer`, `RpcClient`, `SingleFlight`, `Connector`, `AutoStart`, `ReconnectingLink` | `memchr`, `rustix`, `serde`, `serde_json`, `signal-hook` |
+| `service` | `launchd` and `systemd --user` unit installation and removal | `plist` (macOS), `indoc` (Linux) |
+| `secrets` | In-memory zeroized `SecretStore` with core-dump hardening (`RLIMIT_CORE=0`, `PR_SET_DUMPABLE=0`) | `secrecy` |
+| `tokio` | `AsyncRpcHandler`, `serve_async`, and `AsyncSingleFlight` | `tokio`, `tokio-util` |
 
 ## Documentation
 

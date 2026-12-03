@@ -1,14 +1,16 @@
 # unixd-cache
 
-Bounded, synchronous on-disk response cache with two freshness horizons, cross-process per-key locks, atomic writes, and symlink-safe private storage.
+Bounded, synchronous on-disk response cache for macOS and Linux CLIs and local daemons.
 
-## What it provides
+`unixd-cache` requires no async runtime and no background process.
+Separate processes share one cache root safely through per-key file locks and atomic writes.
 
-- Fresh and stale-if-error horizons per entry with explicit [`Policy`] provenance.
-- Fixed transient failure matrix (`Failure::serves_stale`): timeout, network error, HTTP `429`, and HTTP `5xx`.
-- Cross-process per-key exclusive locks (`Cache::lock` -> `KeyLock`) plus maintenance lock for `prune` and `clear`.
-- Atomic crash-safe writes (`0600` files in `0700` `O_NOFOLLOW` directories with `CACHEDIR.TAG`).
-- Human-friendly duration config deserialization (`30d`, `24h`, `10m`, `0s`) with zero extra dependencies and zero async runtime.
+## Capabilities
+
+- **Two freshness horizons:** serve fresh entries directly, and serve stale entries only when upstream fails with a transient error (timeout, network error, HTTP `429`, or HTTP `5xx`).
+- **Cross-process locking:** per-key exclusive file locks prevent concurrent stampedes across processes, and a maintenance lock isolates `prune` and `clear`.
+- **Crash-safe private storage:** atomic rename writes with `0600` files inside `0700` `O_NOFOLLOW` directories, `CACHEDIR.TAG`, and bounded size/age LRU pruning.
+- **Zero-dependency duration config:** parses compact duration strings (`30d`, `24h`, `10m`, `0s`) directly in `Limits`.
 
 ## Example
 
