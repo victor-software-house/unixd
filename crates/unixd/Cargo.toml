@@ -1,6 +1,6 @@
 [package]
 name = "unixd"
-version = "0.0.5"
+version = "0.0.6"
 description = "Zero-Tokio per-user Unix-socket daemon runtime: poll multiplexing, persistent sessions, RPC, activation, and self-spawn"
 keywords = ["daemon", "unix-socket", "poll", "launchd", "systemd"]
 categories = ["network-programming", "os::unix-apis"]

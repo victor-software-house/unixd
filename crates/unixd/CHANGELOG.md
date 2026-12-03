@@ -1,5 +1,11 @@
 # Changelog
 
+## unixd 0.0.6
+
+### Breaking
+
+- Overhaul `unixd` onto a zero-Tokio `rustix::event::poll` multiplexer supporting persistent bidirectional sessions, one-shot RPC, both socket activation and hardened self-spawn, and opt-in `service`, `secrets`, and `tokio` features; modularize `unixd-cache` and remove `humantime-serde` ([`89cf5bd`](https://github.com/victor-software-house/unixd/commit/89cf5bd47fa217ca17fc019d0ad4134e6e23f2a7)).
+
 ## unixd 0.0.5
 
 - Releases run through verctl's reusable release workflow at 0.5.1: each push to `main` publishes any version commit not yet fully released, and opens or updates the Version PR on `verctl/release/main`. `verify` gains ctl-core 0.6.27's `check:versions`, which fails a pull request that edits a manifest version by hand ([#41](https://github.com/victor-software-house/unixd/pull/41)).
