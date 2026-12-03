@@ -3,6 +3,7 @@
   "format",
   "lint:patterns",
   "check:structure",
+  "check:runtime-free",
   "deny",
   "deps",
   "check:docs",

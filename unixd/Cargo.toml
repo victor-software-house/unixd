@@ -1,0 +1,64 @@
+[package]
+name = "unixd"
+version = "0.0.5"
+description = "Zero-Tokio per-user Unix-socket daemon runtime: poll multiplexing, persistent sessions, RPC, activation, and self-spawn"
+keywords = ["daemon", "unix-socket", "poll", "launchd", "systemd"]
+categories = ["network-programming", "os::unix-apis"]
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+autotests = false
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cap-lints", "warn"]
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"
+
+[lints]
+workspace = true
+
+[features]
+default = []
+## `launchd` and `systemd --user` service-unit installation.
+service = ["dep:plist", "dep:indoc"]
+## In-memory zeroized secret store with process core-dump hardening.
+secrets = ["dep:secrecy"]
+## Optional async RPC server and async single-flight on Tokio.
+tokio = ["dep:tokio", "dep:tokio-util"]
+
+[dependencies]
+memchr = "2.8.3"
+rustix = { workspace = true, features = ["event", "fs", "net", "process"] }
+serde.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
+signal-hook = { version = "0.4.6", default-features = false }
+
+# Feature: secrets
+secrecy = { version = "0.10.3", optional = true }
+
+# Feature: tokio
+tokio = { version = "1.54.1", optional = true, features = [
+  "io-util",
+  "macros",
+  "net",
+  "rt",
+  "signal",
+  "sync",
+  "time",
+] }
+tokio-util = { version = "0.7.20", optional = true, features = ["rt"] }
+
+# Feature: service (platform-specific emitters)
+[target.'cfg(target_os = "linux")'.dependencies]
+indoc = { version = "2.0.8", optional = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+plist = { version = "1.10.5", optional = true }
+
+[dev-dependencies]
+tempfile.workspace = true
+unixd-cache.workspace = true

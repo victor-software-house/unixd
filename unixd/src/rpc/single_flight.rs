@@ -1,0 +1,159 @@
+//! Zero-Tokio synchronous request deduplication (`Mutex` + `Condvar`).
+
+use std::collections::HashMap;
+use std::hash::Hash;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::{error, fmt};
+
+/// Why a shared [`SingleFlight::run`] failed. Every caller joining the flight
+/// receives the same error.
+#[derive(Debug)]
+pub enum FlightError<E> {
+    /// The work returned this error.
+    Failed(Arc<E>),
+    /// The work panicked while running.
+    Panicked,
+}
+
+impl<E> Clone for FlightError<E> {
+    fn clone(&self) -> Self {
+        match self {
+            Self::Failed(error) => Self::Failed(Arc::clone(error)),
+            Self::Panicked => Self::Panicked,
+        }
+    }
+}
+
+impl<E: fmt::Display> fmt::Display for FlightError<E> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Failed(error) => error.fmt(f),
+            Self::Panicked => f.write_str("the shared work panicked"),
+        }
+    }
+}
+
+impl<E: error::Error + 'static> error::Error for FlightError<E> {
+    fn source(&self) -> Option<&(dyn error::Error + 'static)> {
+        match self {
+            Self::Failed(error) => Some(error.as_ref()),
+            Self::Panicked => None,
+        }
+    }
+}
+
+struct Slot<T, E> {
+    result: Mutex<Option<Result<T, FlightError<E>>>>,
+    done: Condvar,
+}
+
+impl<T, E> Slot<T, E> {
+    fn new() -> Self {
+        Self {
+            result: Mutex::new(None),
+            done: Condvar::new(),
+        }
+    }
+
+    fn complete(&self, outcome: Result<T, FlightError<E>>) {
+        let mut guard = self.result.lock().unwrap_or_else(PoisonError::into_inner);
+        *guard = Some(outcome);
+        self.done.notify_all();
+    }
+
+    fn wait(&self) -> Result<T, FlightError<E>>
+    where
+        T: Clone,
+    {
+        let mut guard = self.result.lock().unwrap_or_else(PoisonError::into_inner);
+        loop {
+            if let Some(outcome) = guard.as_ref() {
+                return outcome.clone();
+            }
+            guard = self
+                .done
+                .wait(guard)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+    }
+}
+
+/// Deduplicates concurrent synchronous calls with the same key.
+///
+/// The first caller runs `work` without holding the map lock; any other thread
+/// calling [`SingleFlight::run`] with the same key blocks on a condition
+/// variable and receives a clone of the same result or error. Finished flights
+/// are removed immediately.
+pub struct SingleFlight<K, T, E> {
+    flights: Mutex<HashMap<K, Arc<Slot<T, E>>>>,
+}
+
+impl<K, T, E> Default for SingleFlight<K, T, E> {
+    fn default() -> Self {
+        Self {
+            flights: Mutex::new(HashMap::new()),
+        }
+    }
+}
+
+impl<K, T, E> fmt::Debug for SingleFlight<K, T, E> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SingleFlight")
+            .field(
+                "in_flight",
+                &self
+                    .flights
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .len(),
+            )
+            .finish()
+    }
+}
+
+impl<K, T, E> SingleFlight<K, T, E>
+where
+    K: Eq + Hash + Clone,
+    T: Clone,
+{
+    /// Creates an empty single-flight group.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Joins an active flight for `key` or runs `work` once and shares the
+    /// outcome with every concurrent waiter.
+    ///
+    /// # Errors
+    ///
+    /// [`FlightError::Failed`] with the shared error returned by `work`, or
+    /// [`FlightError::Panicked`] if `work` panicked.
+    pub fn run(&self, key: &K, work: impl FnOnce() -> Result<T, E>) -> Result<T, FlightError<E>> {
+        let (slot, is_leader) = {
+            let mut flights = self.flights.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(existing) = flights.get(key) {
+                (Arc::clone(existing), false)
+            } else {
+                let created = Arc::new(Slot::new());
+                flights.insert(key.clone(), Arc::clone(&created));
+                (created, true)
+            }
+        };
+        if !is_leader {
+            return slot.wait();
+        }
+        let outcome = match catch_unwind(AssertUnwindSafe(work)) {
+            Ok(Ok(value)) => Ok(value),
+            Ok(Err(error)) => Err(FlightError::Failed(Arc::new(error))),
+            Err(_) => Err(FlightError::Panicked),
+        };
+        self.flights
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(key);
+        slot.complete(outcome.clone());
+        outcome
+    }
+}

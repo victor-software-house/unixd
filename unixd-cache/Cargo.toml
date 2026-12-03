@@ -1,0 +1,32 @@
+[package]
+name = "unixd-cache"
+version = "0.0.2"
+description = "Bounded on-disk response cache: freshness horizons, stale-if-error, cross-process locks, atomic writes"
+keywords = ["cache", "disk-cache", "stale-if-error", "file-lock"]
+categories = ["caching", "filesystem"]
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+autotests = false
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cap-lints", "warn"]
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"
+
+[lints]
+workspace = true
+
+[features]
+default = []
+
+[dependencies]
+rustix = { workspace = true, features = ["fs", "process"] }
+serde.workspace = true
+serde_json.workspace = true
+sha2 = "0.11.0"
+tempfile.workspace = true

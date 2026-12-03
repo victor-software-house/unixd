@@ -65,11 +65,11 @@ jobs:
         .github/workflows/secrets.yml
         .github/workflows/template.yml
         .ast-grep/**
+        sgconfig.yml
         .lefthook/**
         .miserc.toml
         .oxfmtrc.json
         .rumdl.toml
-        .taplo.toml
         .typos.toml
         Cargo.toml
         bunfig.toml
@@ -87,6 +87,7 @@ jobs:
         rust-toolchain.toml
         rustfmt.toml
         stylex.plugin.ts
+        tombi.toml
         tsconfig.json
         tsdown.config.ts
     secrets:
