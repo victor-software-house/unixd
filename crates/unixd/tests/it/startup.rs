@@ -33,7 +33,7 @@ impl fmt::Display for Never {
 }
 
 impl Failure for Never {
-    fn code(&self) -> &str {
+    fn code(&self) -> &'static str {
         "never"
     }
 

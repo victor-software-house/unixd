@@ -44,7 +44,7 @@ impl fmt::Display for AppErr {
 }
 
 impl Failure for AppErr {
-    fn code(&self) -> &str {
+    fn code(&self) -> &'static str {
         self.code
     }
 

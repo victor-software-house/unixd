@@ -317,7 +317,7 @@ impl<H: SessionHandler, C: FrameCodec> Mux<H, C> {
         let admitted_protocol = match self.protocols.negotiate(hello.protocol) {
             Negotiation::Admitted(protocol) => protocol,
             Negotiation::ClientOlder | Negotiation::ClientNewer => {
-                self.send_refused(conn, Refusal::protocol_mismatch(self.protocols));
+                Self::send_refused(conn, Refusal::protocol_mismatch(self.protocols));
                 return;
             }
         };
@@ -340,12 +340,12 @@ impl<H: SessionHandler, C: FrameCodec> Mux<H, C> {
             }
             Err(refusal) => {
                 lock(&self.hub.inner.state).clients.remove(&id);
-                self.send_refused(conn, refusal);
+                Self::send_refused(conn, refusal);
             }
         }
     }
 
-    fn send_refused(&self, conn: &mut Conn<C>, refusal: Refusal) {
+    fn send_refused(conn: &mut Conn<C>, refusal: Refusal) {
         let reply: HelloReply<()> = HelloReply::Refused(refusal);
         let _ = conn.buffer.queue_json(&reply);
         let _ = conn.buffer.flush_nonblocking(&mut conn.stream);

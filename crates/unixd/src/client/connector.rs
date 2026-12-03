@@ -224,10 +224,11 @@ impl<C: FrameCodec> Connector<C> {
         if let Some(outcome) = self.try_join(meta, deadline, &mut stop_older)? {
             return Ok(outcome);
         }
+        let spawn_deadline = Instant::now() + auto.spec.ready_timeout.max(self.deadline);
         #[cfg(feature = "tracing")]
         tracing::debug!("unixd.client.autostart");
-        auto.spawn_and_wait(Some(deadline))?;
-        self.try_join_once(meta, deadline)?
+        auto.spawn_and_wait(Some(spawn_deadline))?;
+        self.try_join_once(meta, spawn_deadline)?
             .ok_or(ConnectError::Unavailable)
     }
 

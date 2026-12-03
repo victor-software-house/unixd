@@ -129,8 +129,8 @@ impl<M> HubHandle<M> {
     where
         M: Clone,
     {
-        let snapshot: Vec<ClientId> = lock(&self.inner.state).clients.keys().copied().collect();
-        let targets: Vec<ClientId> = snapshot.into_iter().filter(|&id| predicate(id)).collect();
+        let mut targets: Vec<ClientId> = lock(&self.inner.state).clients.keys().copied().collect();
+        targets.retain(|&id| predicate(id));
         if targets.is_empty() {
             return;
         }

@@ -23,7 +23,7 @@ impl fmt::Display for Boom {
 }
 
 impl Failure for Boom {
-    fn code(&self) -> &str {
+    fn code(&self) -> &'static str {
         "boom"
     }
 
@@ -97,15 +97,15 @@ async fn async_rpc_range_semaphore_bound_and_unified_shutdown() {
 
     // Launch 6 concurrent calls over AsyncRpcClient at protocol v2 (within
     // 2..=3).
-    let mut handles = Vec::new();
+    let mut tasks = Vec::new();
     for i in 0..6 {
         let client = AsyncRpcClient::new(&sock, Protocol::new(2));
-        handles.push(tokio::spawn(async move {
+        tasks.push(tokio::spawn(async move {
             client.call::<String, String>(&format!("item-{i}")).await
         }));
     }
-    for (i, handle) in handles.into_iter().enumerate() {
-        let reply = handle.await.unwrap().unwrap();
+    for (i, call_task) in tasks.into_iter().enumerate() {
+        let reply = call_task.await.unwrap().unwrap();
         assert_eq!(reply, format!("async:item-{i}"));
     }
     assert!(
