@@ -1,6 +1,9 @@
 # Virtual workspace release: one shared version in root Cargo.toml,
 # published in dependency order (`unixd-os` -> `unixd-protocol` -> leaf
 # crates -> `unixd`).
+owners:
+  - any-victor
+
 packages:
   - name: unixd
     path: Cargo.toml
