@@ -11,8 +11,8 @@ This design covers [UXD-012][tasks] and extends the [workspace contract][contrac
 unixd-mcp  unixd-tokio unixd-service unixd-secrets unixd-cache unixd-protocol   unixd-os
 ```
 
-1. `unixd-os` stays zero-async and owns macOS `launch_activate_socket`, `LOCAL_PEERTOKEN`, `SecCode`, `kqueue(2)` / `epoll(7)`, `O_EVTONLY`, `EVFILT_MEMORYSTATUS`, and opt-in `PT_DENY_ATTACH`.
-2. `unixd-service` owns named `Sockets` plists, `ProcessType`, `EnablePressuredExit`, `EnableTransactions`, Login Items checks, dual-slot handoff, and `systemd` `FileDescriptorName=` units.
+1. `unixd-os` stays zero-async and zero-Swift-runtime: it uses Rust plus C FFI (`libSystem`, `Security.framework`, `libxpc`) for macOS `launch_activate_socket`, `LOCAL_PEERTOKEN`, strict Developer ID `SecCode`, `kqueue(2)` / `epoll(7)`, `O_EVTONLY`, `EVFILT_MEMORYSTATUS`, and opt-in `PT_DENY_ATTACH`, keeping every crate publishable on `crates.io` for `arm64` macOS 27+.
+2. `unixd-service` owns named `Sockets` plists, `ProcessType`, `EnablePressuredExit`, `EnableTransactions`, a small ObjC `.m` shim (built via the `cc` crate, zero Swift runtime) for `SMAppService` bundled and legacy agents, dual-slot handoff, and `systemd` `FileDescriptorName=` units.
 3. `unixd` replaces [`mux/poll.rs`][poll-rs] with the `unixd-os` kernel event loop and exposes multi-socket activation.
 4. `unixd-mcp` isolates local HTTP/1.1 + Server-Sent Events (SSE) MCP framing, the shared loopback router, and the stateless stdio-to-UDS bridge without pulling HTTP into `unixd-os` or `unixd-protocol`.
 
@@ -31,7 +31,10 @@ unixd-mcp  unixd-tokio unixd-service unixd-secrets unixd-cache unixd-protocol   
    - `InstallOptions::pressured_exit` defaults to `true` (`EnablePressuredExit = true`, `EnableTransactions = true`).
      While handling an active request or session, the daemon guards work with an `ActivityTransaction` (`xpc_transaction_begin` / `xpc_transaction_end` on macOS; no-op on Linux) so `launchd` only terminates an idle daemon.
      Disable: `InstallOptions::with_pressured_exit(false)`.
-4. **Login Items approval error:** if `launchctl bootstrap` leaves no socket on macOS, `unixd-service` checks `SMAppService` status for legacy plist agents and returns `InstallError::ApprovalRequired` telling the user to enable the item in Login Items.
+4. **Bundled `SMAppService` agents and Login Items approval (Tier 2, zero Swift runtime):**
+   - macOS targets `arm64` on macOS 27+ and assumes real Apple Developer ID signing with hardened runtime (never ad-hoc signing, and never a hardcoded Team ID in public repositories).
+   - For fixed-plist agents inside a signed `.app` bundle (`Contents/Library/LaunchAgents` with `BundleProgram`), `unixd-service` registers and queries status via a small ObjC `cc` shim calling `SMAppService.agent(plistName:)` so Login Items displays the app's name and icon.
+   - For per-user plists under `~/Library/LaunchAgents` (where `SockPathName` or `ProgramArguments` vary per user), `unixd-service` supports `AssociatedBundleIdentifiers` and checks `SMAppService.statusForLegacyPlist(at:)` through the same shim on bootstrap failure, returning `InstallError::ApprovalRequired` when disabled in Login Items.
 
 ### 2.2 Dual-slot zero-downtime handoff
 
@@ -50,9 +53,10 @@ unixd-mcp  unixd-tokio unixd-service unixd-secrets unixd-cache unixd-protocol   
    - Always captures `uid`, `gid`, and `pid`.
    - macOS reads `LOCAL_PEERTOKEN` (`audit_token_t`, kernel-authenticated and immune to PID reuse) and `LOCAL_PEERPID` via `getsockopt(SOL_LOCAL, ...)`, resolves `proc_pidpath`, and queries Security.framework (`SecCodeCopyGuestWithAttributes` with `kSecGuestAttributeAudit`, `SecCodeCheckValidity`, `SecCodeCopySigningInformation`) when `PeerPolicy` requires signing checks.
    - Linux reads `SO_PEERCRED`, optional `SO_PEERPIDFD`, and `/proc/<pid>/exe`.
-2. **`PeerPolicy`:**
+2. **`PeerPolicy` (real Apple signing, no ad-hoc fallback):**
    - Default: same effective UID (`PeerPolicy::SameUid`, plus root `0` for `launchd` listeners in `trusted_listener`).
-   - Optional rules: require valid code signature, exact macOS Team ID, exact signing identifier, exact CDHash, or allowed executable paths.
+   - macOS signing policies (`RequireTeamId`, `RequireSigningId`, `RequireEntitlement`, `RequireCdHash`) require a valid Apple-anchored code signature (`anchor apple generic`, hardened runtime, non-empty Team ID) and explicitly reject unsigned and ad-hoc (`kSecCodeSignatureAdhoc`) peers.
+   - Never fall back to ad-hoc signatures; local unsigned tests explicitly configure `PeerPolicy::SameUid`.
    - Override: `ServerConfig::with_peer_policy(policy)`.
 3. **Opt-in macOS `PT_DENY_ATTACH`:**
    - [`hardening::harden_process`][hardening-rs] keeps `RLIMIT_CORE = 0` on both OSes and `PR_SET_DUMPABLE = 0` on Linux (which already blocks same-UID ptrace on Linux); macOS debuggers still work in tests because `PT_DENY_ATTACH` is not applied implicitly.
@@ -100,7 +104,7 @@ Agent (stdio MCP) ─► thin stdio bridge (`tool mcp --stdio`) ─────�
    - **Security checks (enabled by default):**
      - Rejects any request whose `Host` header is not exactly `127.0.0.1:<port>` or `localhost:<port>` for the bound port (stops DNS rebinding).
      - Rejects any request with an `Origin` header outside `RouterPolicy::allowed_origins` (empty by default, rejecting all browser origins).
-     - Requires `Authorization: Bearer <token>` using a random 256-bit secret held in [`unixd-secrets`][unixd-secrets], written `0600` to the runtime dir, and compared in constant time.
+     - Requires `Authorization: Bearer <token>` using a random 256-bit secret held in [`unixd-secrets`][unixd-secrets], stored in the macOS Data Protection Keychain (`kSecUseDataProtectionKeychain` under the signed binary's `keychain-access-groups`) on signed macOS builds and in a `0600` runtime file on Linux, compared in constant time.
        Disable auth only via explicit `RouterPolicy::without_bearer_auth()` for local tests.
 3. **Stateless stdio-to-UDS bridge (`unixd_mcp::stdio_bridge`):**
    - Connects to the tool's `<tool>-mcp.sock` (triggering `launchd`/`systemd` activation or `AutoStart`), translates each newline-delimited JSON-RPC frame from `stdin` into a Streamable HTTP `POST` (reusing `Mcp-Session-Id`), and writes response or SSE JSON-RPC messages back to `stdout`.

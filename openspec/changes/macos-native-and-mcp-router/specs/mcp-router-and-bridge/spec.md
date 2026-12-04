@@ -36,7 +36,7 @@ Because proxied connections carry the router's own UID and code signature, tools
 
 ### Requirement: DNS-rebinding, origin, and bearer-token defense
 
-The loopback router SHALL reject requests whose `Host` is not exactly `127.0.0.1:<port>` or `localhost:<port>` for the bound port, reject requests with any disallowed `Origin` header (empty allowlist by default), and require a 256-bit `Authorization: Bearer <token>` stored in `unixd-secrets` and compared in constant time, unless explicitly disabled with `RouterPolicy::without_bearer_auth()`.
+The loopback router SHALL reject requests whose `Host` is not `127.0.0.1:<port>` or `localhost:<port>`, reject disallowed `Origin` headers (empty allowlist by default), and verify a constant-time 256-bit `Authorization: Bearer <token>` from `unixd-secrets` (macOS Data Protection Keychain on signed macOS builds; `0600` runtime file on Linux), unless disabled via `RouterPolicy::without_bearer_auth()`.
 
 #### Scenario: Cross-origin browser request is rejected
 

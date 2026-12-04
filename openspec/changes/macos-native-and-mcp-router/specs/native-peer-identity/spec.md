@@ -20,12 +20,17 @@ On Linux it SHALL read `SO_PEERCRED`, optional `SO_PEERPIDFD`, and `/proc/<pid>/
 ### Requirement: Policy-driven peer authorization with macOS code signing
 
 `unixd-os::identity` SHALL evaluate `PeerPolicy` before reading any frame from a client socket.
-On macOS, signing policies SHALL resolve the peer via `SecCodeCopyGuestWithAttributes` using `kSecGuestAttributeAudit` (from `LOCAL_PEERTOKEN`) and verify validity, Team ID, signing identifier, or CDHash via `SecCodeCheckValidity` and `SecCodeCopySigningInformation`.
+On macOS, signing policies SHALL resolve the peer via `SecCodeCopyGuestWithAttributes` (`kSecGuestAttributeAudit` from `LOCAL_PEERTOKEN`), require an Apple-anchored Developer ID signature with hardened runtime, reject unsigned and ad-hoc (`kSecCodeSignatureAdhoc`) peers, and verify Team ID, signing identifier, entitlement, or CDHash.
 
 #### Scenario: Peer failing Team ID policy is closed before reading
 
 - **WHEN** a same-UID process with a different Team ID connects to a listener configured with `PeerPolicy::RequireTeamId`
 - **THEN** the listener closes the socket with zero bytes read and zero bytes written
+
+#### Scenario: Ad-hoc signed peer is rejected by signing policies
+
+- **WHEN** an ad-hoc signed process (`codesign --sign -`) connects to a listener configured with any macOS signing `PeerPolicy`
+- **THEN** `unixd-os` rejects the connection with zero bytes read and zero bytes written
 
 ### Requirement: Opt-in macOS debugger attach protection
 

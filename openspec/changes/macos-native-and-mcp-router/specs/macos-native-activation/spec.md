@@ -31,9 +31,14 @@ Define named `launch_activate_socket` and `LISTEN_FDNAMES` activation, macOS age
 - **WHEN** all active sessions close and all in-flight RPC calls finish on macOS
 - **THEN** the last `ActivityTransaction` drops and calls `xpc_transaction_end`
 
-### Requirement: Actionable Login Items approval errors
+### Requirement: Bundled SMAppService agents and Login Items errors
 
-On macOS, when `launchctl bootstrap` leaves no socket, `unixd-service` SHALL check `SMAppService` status for legacy plist agents and return `InstallError::ApprovalRequired` if the user turned off the item.
+On macOS (`arm64`, macOS 27+), `unixd-service` SHALL use a small ObjC `cc` shim (zero Swift runtime) to register and query bundled agents (`Contents/Library/LaunchAgents` with `BundleProgram`) via `SMAppService.agent(plistName:)` and to check per-user plists via `SMAppService.statusForLegacyPlist(at:)`, returning `InstallError::ApprovalRequired` when disabled in Login Items.
+
+#### Scenario: Bundled agent registers with app icon in Login Items
+
+- **WHEN** a Developer ID signed `.app` bundle calls `unixd_service::register_bundled_agent(plist_name)` on macOS
+- **THEN** the shim registers the `Contents/Library/LaunchAgents` plist with `SMAppService` and returns its approval status
 
 #### Scenario: Disabled LaunchAgent reports Login Items approval error
 
