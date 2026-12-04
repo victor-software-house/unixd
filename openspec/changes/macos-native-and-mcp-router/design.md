@@ -105,9 +105,10 @@ Agent (stdio MCP) ─► thin stdio bridge (`tool mcp --stdio`) ─────�
      - Rejects any request whose `Host` header does not match the actual bound loopback literal (`127.0.0.1:<port>` or `[::1]:<port>`) or `localhost:<port>` (stops DNS rebinding).
      - Rejects any request with an `Origin` header outside `RouterPolicy::allowed_origins` (empty by default, rejecting all browser origins).
      - Requires `Authorization: Bearer <token>` using a random 256-bit secret held in [`unixd-secrets`][unixd-secrets], compared in constant time.
-       Developer ID signed macOS builds store the secret in the macOS Data Protection Keychain (`kSecUseDataProtectionKeychain` under the signed binary's `keychain-access-groups`); Linux and unsigned local dev/test macOS builds use a `0600` per-user runtime file.
+       Developer ID signed macOS builds store the secret only in the macOS Data Protection Keychain (`kSecUseDataProtectionKeychain` under the signed binary's `keychain-access-groups`) and never persist it in a plaintext discovery file (the `0600` discovery file records only the bound address and port).
+       Linux and unsigned local dev/test macOS builds store the token in a `0600` per-user runtime file (local-UID trust boundary).
        The router fails closed and refuses to bind if no token can be provisioned (disable auth only via explicit `RouterPolicy::without_bearer_auth()` in local tests).
-       Because third-party HTTP MCP clients have different Team IDs and cannot read our Keychain access group directly, authorized local clients obtain the token through `unixd-mcp token` or the `0600` per-user discovery/client config written by setup commands.
+       Third-party HTTP MCP clients outside our Keychain access group obtain the token through `unixd-mcp token` (requiring interactive user confirmation or a verified code-signing peer check on signed macOS builds), or connect via the `0600` UDS stdio bridge without an HTTP token.
 3. **Stateless stdio-to-UDS bridge (`unixd_mcp::stdio_bridge`):**
    - Connects to the tool's `<tool>-mcp.sock` (triggering `launchd`/`systemd` activation or `AutoStart`), translates each newline-delimited JSON-RPC frame from `stdin` into a Streamable HTTP `POST` (reusing `Mcp-Session-Id`), and writes response or SSE JSON-RPC messages back to `stdout`.
    - On `stdin` EOF, stops reading new requests, drains in-flight daemon responses to `stdout` (bounded by a configurable drain timeout, default `10 s`), then exits `0` without terminating the shared daemon.

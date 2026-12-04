@@ -50,7 +50,8 @@ The router SHALL reject non-loopback `--listen` bind addresses, reject requests 
 
 ### Requirement: Bearer-token provisioning and constant-time verification
 
-The router SHALL verify a constant-time 256-bit bearer token from `unixd-secrets` (Data Protection Keychain on signed macOS; `0600` runtime file on Linux and unsigned dev macOS), expose it to local clients via `unixd-mcp token` or a `0600` discovery file, and fail closed if provisioning fails unless `RouterPolicy::without_bearer_auth()` is set.
+The router SHALL verify a constant-time 256-bit bearer token from `unixd-secrets` and fail closed if provisioning fails unless `RouterPolicy::without_bearer_auth()` is set.
+Developer ID signed macOS builds SHALL store the token only in the Data Protection Keychain (never in a plaintext discovery file) and gate `unixd-mcp token` export on interactive confirmation or peer code-signing checks; Linux and unsigned local dev macOS builds SHALL use a `0600` per-user runtime file.
 
 #### Scenario: Missing bearer token is rejected
 
