@@ -96,16 +96,18 @@ Agent (stdio MCP) ─► thin stdio bridge (`tool mcp --stdio`) ─────�
    - Each tool runs one socket-activated `unixd` daemon listening on its private `0600` Unix socket (zero per-tool TCP ports).
    - Daemons speak Streamable HTTP/1.1 MCP over the Unix socket (`POST` JSON-RPC request/response or SSE stream, `GET` SSE stream, `DELETE` session end, `Mcp-Session-Id` header) or reuse `unixd-protocol` RPC framing behind an adapter.
 2. **Shared local Streamable HTTP router:**
-   - One local router process (socket-activated or managed) listens on `127.0.0.1:<port>` (ephemeral by default, recorded in a `0600` runtime discovery file; override: `--listen` or `UNIXD_MCP_LISTEN`).
+   - One local router process (socket-activated or managed) listens on `127.0.0.1:<port>` (ephemeral by default, recorded in a `0600` runtime discovery file; override: `--listen` or `UNIXD_MCP_LISTEN`, which rejects non-loopback bind addresses).
    - Routes `/mcp/<tool>` to `<runtime-dir>/<tool>/<tool>-mcp.sock`, waking idle tool daemons on first request.
      Rejects (HTTP `400`) any percent-decoded `<tool>` not matching `^[a-z0-9][a-z0-9_-]{0,63}$` and verifies the resolved socket path stays under `<runtime-dir>`.
    - **Confused-deputy boundary:** because the router opens `<tool>-mcp.sock`, the tool daemon's `PeerPolicy` sees the router's peer identity rather than the HTTP client's.
      Tools requiring per-client code-signing `PeerPolicy` SHALL either reject router-proxied sockets (accepting direct Unix socket clients only) or require an equivalent per-tool `RouterPolicy` check before forwarding.
    - **Security checks (enabled by default):**
-     - Rejects any request whose `Host` header is not exactly `127.0.0.1:<port>` or `localhost:<port>` for the bound port (stops DNS rebinding).
+     - Rejects any request whose `Host` header does not match the actual bound loopback literal (`127.0.0.1:<port>` or `[::1]:<port>`) or `localhost:<port>` (stops DNS rebinding).
      - Rejects any request with an `Origin` header outside `RouterPolicy::allowed_origins` (empty by default, rejecting all browser origins).
-     - Requires `Authorization: Bearer <token>` using a random 256-bit secret held in [`unixd-secrets`][unixd-secrets], stored in the macOS Data Protection Keychain (`kSecUseDataProtectionKeychain` under the signed binary's `keychain-access-groups`) on signed macOS builds and in a `0600` runtime file on Linux, compared in constant time.
-       Disable auth only via explicit `RouterPolicy::without_bearer_auth()` for local tests.
+     - Requires `Authorization: Bearer <token>` using a random 256-bit secret held in [`unixd-secrets`][unixd-secrets], compared in constant time.
+       Developer ID signed macOS builds store the secret in the macOS Data Protection Keychain (`kSecUseDataProtectionKeychain` under the signed binary's `keychain-access-groups`); Linux and unsigned local dev/test macOS builds use a `0600` per-user runtime file.
+       The router fails closed and refuses to bind if no token can be provisioned (disable auth only via explicit `RouterPolicy::without_bearer_auth()` in local tests).
+       Because third-party HTTP MCP clients have different Team IDs and cannot read our Keychain access group directly, authorized local clients obtain the token through `unixd-mcp token` or the `0600` per-user discovery/client config written by setup commands.
 3. **Stateless stdio-to-UDS bridge (`unixd_mcp::stdio_bridge`):**
    - Connects to the tool's `<tool>-mcp.sock` (triggering `launchd`/`systemd` activation or `AutoStart`), translates each newline-delimited JSON-RPC frame from `stdin` into a Streamable HTTP `POST` (reusing `Mcp-Session-Id`), and writes response or SSE JSON-RPC messages back to `stdout`.
    - On `stdin` EOF, stops reading new requests, drains in-flight daemon responses to `stdout` (bounded by a configurable drain timeout, default `10 s`), then exits `0` without terminating the shared daemon.

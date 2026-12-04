@@ -34,14 +34,23 @@ Because proxied connections carry the router's own UID and code signature, tools
 - **WHEN** a client requests `POST http://127.0.0.1:<port>/mcp/..%2Fother`
 - **THEN** the router returns HTTP `400 Bad Request` without opening any socket
 
-### Requirement: DNS-rebinding, origin, and bearer-token defense
+### Requirement: Loopback bind, Host, and Origin defense
 
-The loopback router SHALL reject requests whose `Host` is not `127.0.0.1:<port>` or `localhost:<port>`, reject disallowed `Origin` headers (empty allowlist by default), and verify a constant-time 256-bit `Authorization: Bearer <token>` from `unixd-secrets` (macOS Data Protection Keychain on signed macOS builds; `0600` runtime file on Linux), unless disabled via `RouterPolicy::without_bearer_auth()`.
+The router SHALL reject non-loopback `--listen` bind addresses, reject requests whose `Host` does not match the bound loopback literal (`127.0.0.1:<port>` or `[::1]:<port>`) or `localhost:<port>`, and reject disallowed `Origin` headers (empty allowlist by default).
 
 #### Scenario: Cross-origin browser request is rejected
 
 - **WHEN** a request arrives with `Origin: https://evil.example`
 - **THEN** the router returns HTTP `403 Forbidden` without opening any backend Unix socket
+
+#### Scenario: Bound IPv6 loopback Host header is accepted
+
+- **WHEN** the router binds `--listen [::1]:<port>` and receives a request with `Host: [::1]:<port>`
+- **THEN** the `Host` check accepts the request
+
+### Requirement: Bearer-token provisioning and constant-time verification
+
+The router SHALL verify a constant-time 256-bit bearer token from `unixd-secrets` (Data Protection Keychain on signed macOS; `0600` runtime file on Linux and unsigned dev macOS), expose it to local clients via `unixd-mcp token` or a `0600` discovery file, and fail closed if provisioning fails unless `RouterPolicy::without_bearer_auth()` is set.
 
 #### Scenario: Missing bearer token is rejected
 
