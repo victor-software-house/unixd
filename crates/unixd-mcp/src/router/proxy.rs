@@ -17,7 +17,7 @@ use super::validate::{
 };
 use crate::http::io_util::{non_zero_timeout, read_some_retry, write_all_with_deadline};
 use crate::http::{
-    HttpRequest, HttpResponse, HttpResponseHead, read_http_request_timed,
+    HttpError, HttpRequest, HttpResponse, HttpResponseHead, read_http_request_timed,
     read_http_response_body_timed, read_http_response_head_timed, status_reason,
     write_http_request_timed, write_http_response_timed, write_sse_response_headers_timed,
 };
@@ -131,10 +131,17 @@ fn proxy_to_backend(
         .policy
         .limits
         .with_header_timeout(shared.policy.limits.body_timeout);
-    let Ok((head, leftover)) = read_http_response_head_timed(&mut backend, &response_limits) else {
-        let resp = HttpResponse::text(502, "invalid response from tool daemon");
-        let _ = write_http_response_timed(client, &resp, write_timeout);
-        return;
+    let (head, leftover) = match read_http_response_head_timed(&mut backend, &response_limits) {
+        Ok(pair) => pair,
+        Err(error) => {
+            let resp = if matches!(error, HttpError::Timeout) {
+                HttpResponse::text(504, "tool daemon response timed out")
+            } else {
+                HttpResponse::text(502, "invalid response from tool daemon")
+            };
+            let _ = write_http_response_timed(client, &resp, write_timeout);
+            return;
+        }
     };
 
     if head.is_event_stream() {
@@ -142,13 +149,19 @@ fn proxy_to_backend(
         return;
     }
 
-    let Ok(body) =
-        read_http_response_body_timed(&mut backend, &head, leftover, &shared.policy.limits)
-    else {
-        let resp = HttpResponse::text(502, "failed reading tool daemon response body");
-        let _ = write_http_response_timed(client, &resp, write_timeout);
-        return;
-    };
+    let body =
+        match read_http_response_body_timed(&mut backend, &head, leftover, &shared.policy.limits) {
+            Ok(body) => body,
+            Err(error) => {
+                let resp = if matches!(error, HttpError::Timeout) {
+                    HttpResponse::text(504, "tool daemon response body timed out")
+                } else {
+                    HttpResponse::text(502, "failed reading tool daemon response body")
+                };
+                let _ = write_http_response_timed(client, &resp, write_timeout);
+                return;
+            }
+        };
 
     let response = build_proxied_response(&head, body);
     let _ = write_http_response_timed(client, &response, write_timeout);

@@ -39,23 +39,43 @@ pub(super) fn forward_one<W: Write + Send + 'static>(
     match send_to_daemon(shared, payload, SendMode::Emit)? {
         SendOutcome::Done => Ok(()),
         SendOutcome::StaleSession(stale_sid) => {
-            clear_if_matches(shared, &stale_sid);
-            let init = shared
-                .init_payload
-                .read()
-                .unwrap_or_else(PoisonError::into_inner)
-                .clone();
-            if let Some(init_bytes) = init {
-                let _ = send_to_daemon(shared, &init_bytes, SendMode::SilentReinit)?;
-                let _ = send_to_daemon(shared, payload, SendMode::EmitNoRetry)?;
-                return Ok(());
-            }
-            Err(BridgeError::DaemonStatus {
-                status: 404,
-                detail: "unknown MCP session".to_owned(),
-            })
+            reinitialize_if_still_stale(shared, &stale_sid)?;
+            let _ = send_to_daemon(shared, payload, SendMode::EmitNoRetry)?;
+            Ok(())
         }
     }
+}
+
+fn reinitialize_if_still_stale<W: Write + Send + 'static>(
+    shared: &BridgeShared<W>,
+    stale_sid: &str,
+) -> Result<(), BridgeError> {
+    let _reinit_lock = shared
+        .reinit_mu
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    let current = shared
+        .session_id
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    if current.as_deref() != Some(stale_sid) {
+        return Ok(());
+    }
+    clear_if_matches(shared, stale_sid);
+    let init = shared
+        .init_payload
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    if let Some(init_bytes) = init {
+        let _ = send_to_daemon(shared, &init_bytes, SendMode::SilentReinit)?;
+        return Ok(());
+    }
+    Err(BridgeError::DaemonStatus {
+        status: 404,
+        detail: "unknown MCP session".to_owned(),
+    })
 }
 
 pub(super) fn close_session_best_effort<W: Write + Send + 'static>(shared: &BridgeShared<W>) {
@@ -240,8 +260,7 @@ fn maybe_capture_initialize<W: Write + Send + 'static>(shared: &BridgeShared<W>,
 
 fn is_initialize_payload(payload: &[u8]) -> bool {
     serde_json::from_slice::<Value>(payload)
-        .ok()
-        .is_some_and(|val| val.get("method").and_then(Value::as_str) == Some("initialize"))
+        .is_ok_and(|val| val.get("method").and_then(Value::as_str) == Some("initialize"))
 }
 
 fn clear_if_matches<W: Write + Send + 'static>(shared: &BridgeShared<W>, stale_sid: &str) {

@@ -308,3 +308,34 @@ fn stdio_bridge_recovers_after_stale_session_eviction() {
         "evicted and EOF-closed sessions invoked on_session_closed"
     );
 }
+
+#[test]
+fn stdio_bridge_waits_past_header_timeout_for_slow_tool_handler() {
+    let dir = short_private_dir();
+    let sock = dir.path().join("slow-head-mcp.sock");
+    let _server = RunningUdsServer::spawn(sock.clone(), McpServerConfig::new());
+
+    let limits = HttpLimits::default()
+        .with_header_timeout(Duration::from_millis(80))
+        .with_body_timeout(Duration::from_secs(2));
+    let input = format!(
+        "{}\n",
+        serde_json::to_string(&json!({
+            "jsonrpc": "2.0",
+            "id": 7,
+            "method": "tools/slow",
+            "params": { "delay_ms": 180 }
+        }))
+        .expect("encode slow call")
+    );
+    let out = SharedBuffer::default();
+    run_stdio_bridge(
+        &BridgeConfig::new(sock).with_limits(limits),
+        Cursor::new(input.into_bytes()),
+        out.clone(),
+    )
+    .expect("handler slower than header_timeout must still succeed under body_timeout");
+    let reply: Value =
+        serde_json::from_str(out.into_string().trim()).expect("decode slow tool reply");
+    assert_eq!(reply["id"], 7, "slow handler reply forwarded intact");
+}
