@@ -40,13 +40,19 @@ jobs:
       contents: read
       id-token: write
       pull-requests: read
-    uses: victor-software-house/actions/.github/workflows/rust-ci.yml@25b3b3835d5dd29be9c32049ffac77fc6b9d4949 # main, 2026-12-03
+    uses: victor-software-house/actions/.github/workflows/rust-ci.yml@27b77611aec03e547c2bc1582faa5df2c07ebcd9 # main, 2026-12-05
     with:
-      mise-version: 2026.11.16
+      mise-version: 2026.12.4
       advisories: true
       semver: true
-      timeout-minutes: 8
-      verify-tasks: '["verify:lint", "verify:test", "verify:doc"]'
+      coverage: true
+      coverage-min-lines: "75"
+      coverage-min-regions: "70"
+      coverage-min-diff: "85"
+      timeout-minutes: 15
+      verify-tasks: >-
+        ["verify:lint", "verify:test", "verify:doc", {"name": "verify:macos", "runner": "macos-26",
+        "task": "verify:macos"}]
       build-runner: '["ubuntu-26.04"]'
       read-only-runner: '["ubuntu-26.04"]'
       light-runner: ubuntu-26.04

@@ -151,7 +151,7 @@ impl Fault {
 
 /// Application error returned by sync and async RPC handlers.
 ///
-/// Its `code`, `retryable`, and `details` go on the wire unchanged, and its
+/// Its `code`, `retryable`, and `details` are sent as-is, and its
 /// `Display` output becomes [`Fault::message`].
 pub trait Failure: Display {
     /// Stable machine-readable error code.

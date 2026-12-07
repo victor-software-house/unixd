@@ -155,7 +155,7 @@ impl HttpRequest {
     }
 }
 
-/// HTTP/1.1 response head (status line and headers) read prior to streaming or
+/// HTTP/1.1 response head (status line and headers) read before streaming or
 /// buffering the body.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HttpResponseHead {

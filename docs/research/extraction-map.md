@@ -8,7 +8,7 @@
 
 ## 1. What moves unchanged in behaviour
 
-| Piece | Consumer behaviour | Slice |
+| Component | Consumer behaviour | Slice |
 |:--|:--|:--|
 | Frame cap | 16 MiB including the newline; a read never buffers past the cap | [transport][transport] |
 | Envelopes | a major and minor version, a request id, a client version of at most 256 bytes with no CR or LF | [transport][transport] |
@@ -20,7 +20,7 @@
 | Locks | a shared maintenance lock plus an exclusive per-key lock, both blocking, opened with `O_NOFOLLOW` at 0600 | [disk cache][disk-cache] |
 | Schema bump | an older-schema entry is served only as stale | [disk cache][disk-cache] |
 
-## 2. Where the consumer and the design disagree
+## 2. Where the consumer and the design diverge
 
 The design wins in every row. The consumer changes when it adopts the crates.
 
@@ -29,7 +29,7 @@ The design wins in every row. The consumer changes when it adopts the crates.
 | 1 | spawns its own daemon behind a start lock, keeps a PID file and a lifetime lock, removes stale sockets, binds, and unlinks on exit | the service manager owns the socket and passes it on stdin; no PID file, no unlink | [lifecycle][lifecycle] |
 | 2 | the spawned daemon inherits the client's working directory; cache roots from the environment stay relative | the serve entry changes to `/`; roots are made absolute once | [lifecycle][lifecycle], [disk cache][disk-cache] |
 | 3 | an oversize or malformed request gets an error reply, then the connection closes | the connection closes with no reply | [transport][transport] |
-| 4 | no per-connection read timeout, so a silent client holds a handler until drain | a per-connection read deadline | [transport][transport] |
+| 4 | no per-connection read timeout, so a silent client blocks a handler until drain | a per-connection read deadline | [transport][transport] |
 | 5 | keys are a closed enum of request kinds | caller-built keys from named parts | [disk cache][disk-cache] |
 | 6 | one lookup and one store method per request kind | one generic serializable value | [disk cache][disk-cache] |
 | 7 | locks through `fs2`; a hand-written temporary file and rename | `std::fs::File::lock` and `tempfile` | [disk cache][disk-cache] |

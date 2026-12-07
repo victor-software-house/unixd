@@ -104,11 +104,7 @@ fn macos_deny_attach() -> io::Result<()> {
     // SAFETY: `PT_DENY_ATTACH` ignores `pid`, `addr`, and `data` and marks the
     // current process non-traceable by debuggers.
     let rc = unsafe { ptrace(PT_DENY_ATTACH, 0, ptr::null_mut(), 0) };
-    if rc == 0 {
-        Ok(())
-    } else {
-        Err(io::Error::last_os_error())
-    }
+    if rc == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
 }
 
 /// Raises the soft open-file-descriptor limit (`RLIMIT_NOFILE`) and returns

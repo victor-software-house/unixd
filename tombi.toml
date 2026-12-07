@@ -2,11 +2,16 @@
 toml-version = "v1.0.0"
 
 [files]
-exclude = ["target/**"]
+exclude = [
+  "target/**",
+  "tests/fixtures/**",
+  "crates/*/tests/fixtures/**",
+  "crates/*/tests/it/fixtures/**",
+]
 
 [format.rules]
 indent-width = 2
-line-width = 80
+line-width = 100
 
 [lint.rules]
 dotted-keys-out-of-order = "error"

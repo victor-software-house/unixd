@@ -50,6 +50,12 @@ struct FileWatch {
     snapshot: Option<FileSnapshot>,
 }
 
+#[derive(Clone, Copy)]
+enum VnodeTarget {
+    File,
+    Parent,
+}
+
 enum Source {
     Fd(Token),
     Signal,
@@ -145,24 +151,25 @@ impl Backend {
         interest: Interest,
     ) -> io::Result<()> {
         let raw = fd.as_raw_fd();
-        let Some(record) = self.fds.get_mut(&raw) else {
+        let Some(record) = self.fds.get(&raw) else {
             return self.register(fd, token, interest);
         };
         if record.token == token && record.interest == interest {
             return Ok(());
         }
         let ident = fd_to_ident(raw)?;
+        let old_token = record.token;
         let key = record.key;
         let prev = record.interest;
         let mut changes = Vec::with_capacity(2);
 
-        if interest.contains_read() && (!prev.contains_read() || record.token != token) {
+        if interest.contains_read() && (!prev.contains_read() || old_token != token) {
             changes.push(kevent_entry(ident, EVFILT_READ, EV_ADD | EV_ENABLE, 0, key));
         } else if !interest.contains_read() && prev.contains_read() {
             changes.push(kevent_entry(ident, EVFILT_READ, EV_DELETE, 0, key));
         }
 
-        if interest.contains_write() && (!prev.contains_write() || record.token != token) {
+        if interest.contains_write() && (!prev.contains_write() || old_token != token) {
             changes.push(kevent_entry(
                 ident,
                 EVFILT_WRITE,
@@ -175,8 +182,10 @@ impl Backend {
         }
 
         self.apply_changes(&changes)?;
-        record.token = token;
-        record.interest = interest;
+        if let Some(record) = self.fds.get_mut(&raw) {
+            record.token = token;
+            record.interest = interest;
+        }
         self.sources.insert(key, Source::Fd(token));
         Ok(())
     }
@@ -211,14 +220,13 @@ impl Backend {
             return Ok(());
         }
 
-        let key = match self.signal_key {
-            Some(existing) => existing,
-            None => {
-                let allocated = self.alloc_key();
-                self.sources.insert(allocated, Source::Signal);
-                self.signal_key = Some(allocated);
-                allocated
-            }
+        let key = if let Some(existing) = self.signal_key {
+            existing
+        } else {
+            let allocated = self.alloc_key();
+            self.sources.insert(allocated, Source::Signal);
+            self.signal_key = Some(allocated);
+            allocated
         };
 
         install_global_signal_ignores(added)?;
@@ -431,7 +439,8 @@ impl Backend {
         }
 
         for (id, is_file) in vnode_hits {
-            if self.handle_vnode_hit(id, is_file) {
+            let target = if is_file { VnodeTarget::File } else { VnodeTarget::Parent };
+            if self.handle_vnode_hit(id, target) {
                 out.push(RawEvent::FileTouched(id));
             }
         }
@@ -439,7 +448,7 @@ impl Backend {
         Ok(())
     }
 
-    fn handle_vnode_hit(&mut self, id: WatchId, is_file: bool) -> bool {
+    fn handle_vnode_hit(&mut self, id: WatchId, target: VnodeTarget) -> bool {
         let Some((path, old_snapshot, old_file_key)) = self
             .watches
             .get(&id)
@@ -454,7 +463,7 @@ impl Backend {
             (None, Some(_)) | (Some(_), None) => true,
             (None, None) => false,
         };
-        let changed = is_file || new_snapshot != old_snapshot;
+        let changed = matches!(target, VnodeTarget::File) || new_snapshot != old_snapshot;
 
         if inode_changed {
             if let Some(fkey) = old_file_key {

@@ -11,7 +11,7 @@ Compile, format, lint, and test tasks run on the build host with `mise run verif
 
 ## 2. Design
 
-- [x] 2.1 Design doc: coalescing is in the daemon only, with no trait; proof: the Atomicity section says so
+- [x] 2.1 Design doc: coalescing is in the daemon only, with no trait; proof: the Atomicity section specifies this
   - 2026-09-24 UTC: changed in the base commit of this stack, with the Sequencing entry.
 - [x] 2.2 Verification step 9 passes; proof: `mise run verify` on the build host
   - 2026-09-25 UTC: `mise run verify` passed on the build host: 56 tests.

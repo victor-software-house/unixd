@@ -25,6 +25,10 @@ pub enum ServiceStatus {
     Unavailable,
 }
 
+#[expect(
+    unsafe_code,
+    reason = "declares Objective-C SMAppService shim C entry points"
+)]
 unsafe extern "C" {
     fn unixd_sm_register_agent(
         plist_name: *const c_char,
@@ -57,11 +61,7 @@ fn c_error_message(buf: &[c_char]) -> String {
         .map(|&ch| u8::from_ne_bytes(ch.to_ne_bytes()))
         .collect();
     let text = String::from_utf8_lossy(&bytes).trim().to_owned();
-    if text.is_empty() {
-        "SMAppService call failed".to_owned()
-    } else {
-        text
-    }
+    if text.is_empty() { "SMAppService call failed".to_owned() } else { text }
 }
 
 /// Registers a bundled agent plist

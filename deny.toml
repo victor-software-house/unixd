@@ -34,10 +34,10 @@ deny = [
     { crate = "tokio-util", wrappers = ["unixd-tokio"], reason = "only unixd-tokio may depend on tokio-util" },
     { crate = "secrecy", wrappers = ["unixd-secrets"], reason = "only unixd-secrets may depend on secrecy" },
     { crate = "plist", wrappers = ["unixd-service"], reason = "only unixd-service may depend on plist" },
-    { crate = "cc", wrappers = ["unixd-service", "unixd-mcp"], reason = "only unixd-service and unixd-mcp compile macOS Objective-C shims" },
     { crate = "indoc", wrappers = ["unixd-service"], reason = "only unixd-service may depend on indoc" },
+    { crate = "cc", wrappers = ["unixd-service", "unixd-mcp"], reason = "only unixd-service and unixd-mcp may compile Objective-C shims" },
     { crate = "sha2", wrappers = ["unixd-cache"], reason = "only unixd-cache may depend on sha2" },
-    { crate = "signal-hook", reason = "unixd uses native kqueue EVFILT_SIGNAL and Linux signalfd through unixd-os::events::Poller" },
+    { crate = "signal-hook", reason = "signal-hook is banned across the workspace; use native unixd-os::Poller signals instead" },
 ]
 
 # Declarations repeated outside [workspace.dependencies], and unused entries.

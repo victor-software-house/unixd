@@ -108,8 +108,8 @@ pub enum SocketProbe {
     Live,
 }
 
-/// Probes `path` without following symlinks. Call only while holding the
-/// verified [`crate::lock::InstanceLock`].
+/// Probes `path` without following symlinks. Call only while keeping the
+/// verified [`crate::lock::InstanceLock`] active.
 ///
 /// # Errors
 ///

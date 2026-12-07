@@ -201,11 +201,7 @@ fn send_to_daemon<W: Write + Send + 'static>(
         let body = read_http_response_body_timed(&mut stream, &head, leftover, &response_limits)
             .unwrap_or_default();
         let detail = String::from_utf8_lossy(&body).trim().to_owned();
-        let detail = if detail.is_empty() {
-            status_reason(head.status).to_owned()
-        } else {
-            detail
-        };
+        let detail = if detail.is_empty() { status_reason(head.status).to_owned() } else { detail };
         return Err(BridgeError::DaemonStatus {
             status: head.status,
             detail,
@@ -297,9 +293,5 @@ fn clear_if_matches<W: Write + Send + 'static>(shared: &BridgeShared<W>, stale_s
 
 fn cap_teardown_timeout(timeout: Duration) -> Duration {
     let max_teardown = Duration::from_secs(1);
-    if timeout.is_zero() || timeout > max_teardown {
-        max_teardown
-    } else {
-        timeout
-    }
+    if timeout.is_zero() || timeout > max_teardown { max_teardown } else { timeout }
 }

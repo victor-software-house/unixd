@@ -15,7 +15,7 @@ How a unixd daemon runs under its service manager: the stdin listener, unit inst
 - **WHEN** a client in a temporary directory triggers the first start, the directory is removed, and a second request arrives
 - **THEN** the second request succeeds
 
-#### Scenario: Socket survives idle exit
+#### Scenario: Socket remains after idle exit
 
 - **WHEN** an activated daemon exits after `Lifecycle::idle_timeout`
 - **THEN** the socket file still exists and the next connection starts a new daemon
@@ -57,11 +57,11 @@ shutdown request, and the idle timer alike.
 
 ### Requirement: Single-thread poll lifecycle with zero idle wakeups
 
-`Mux` SHALL run accept, client I/O, `SIGINT`/`SIGTERM`, `Shutdown`, and `Lifecycle::idle_timeout` on one `rustix::event::poll` thread with reusable poll buffers, SHALL NOT livelock when one client's socket returns `WouldBlock` while another client is idle, and SHALL raise macOS `RLIMIT_NOFILE` to `kern.maxfilesperproc` and bind sockets with the host listen backlog.
+`Mux` SHALL run accept, client I/O, `SIGINT`/`SIGTERM`, `Shutdown`, and `Lifecycle::idle_timeout` on one `rustix::event::poll` thread with reusable poll buffers, and SHALL NOT livelock when one client's socket returns `WouldBlock` while another client is idle. It SHALL raise macOS `RLIMIT_NOFILE` to `kern.maxfilesperproc` and bind sockets with the host listen backlog.
 
 #### Scenario: Signal drain under hard deadline
 
-- **WHEN** a running daemon receives `SIGTERM` while a client holds an open connection
+- **WHEN** a running daemon receives `SIGTERM` while a client keeps an open connection
 - **THEN** the daemon stops accepting new connections, drains open connections up to `Lifecycle::drain_timeout`, and exits cleanly
 
 #### Scenario: Slow client beside idle client does not livelock Mux

@@ -106,5 +106,5 @@ fn secret_limits_deserialize_friendly_durations_and_reject_unknown() {
     assert_eq!(limits.sweep_every, Duration::from_secs(30));
 
     let bad: Result<SecretLimits, _> = serde_json::from_str(r#"{"idel":"5m"}"#);
-    let _ = bad.unwrap_err();
+    assert!(bad.unwrap_err().is_data());
 }

@@ -6,7 +6,7 @@ Ledger row: `UXD-010` in [`tasks.yaml`][tasks].
 
 `unixd` currently couples every daemon to a mandatory [Tokio][tokio] runtime, supports only one-shot request/response connections, and rejects self-started daemons in favour of service-manager activation alone.
 Long-lived local daemons that push updates to multiple clients or work zero-setup on fresh installs cannot adopt it and instead duplicate socket binding, locks, framing, handshake upgrades, and backpressure loops.
-Meanwhile, `unixd` carries avoidable crate and code debt: `#[serde(flatten)]` on wire envelopes, double JSON parsing per request, `nix` on macOS solely for `getpeereid`, unmaintained `humantime-serde`, an 850-line `cache.rs` over the 800-line file cap, and six separate integration test binaries.
+Meanwhile, `unixd` carries avoidable crate and code debt: `#[serde(flatten)]` on message envelopes, double JSON parsing per request, `nix` on macOS solely for `getpeereid`, and unmaintained `humantime-serde`. It also has an 850-line `cache.rs` over the 800-line file cap and six separate integration test binaries.
 
 ## Changes
 

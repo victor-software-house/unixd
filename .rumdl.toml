@@ -3,7 +3,14 @@
 # A release tool writes CHANGELOG.md; nobody edits it by hand.
 # OpenSpec schema templates hold placeholders instead of Markdown to render,
 # so their links and anchors point nowhere yet.
-exclude = ["target/**", "CHANGELOG.md", "openspec/schemas/**"]
+exclude = [
+  "target/**",
+  "CHANGELOG.md",
+  "tests/fixtures/**",
+  "crates/*/tests/fixtures/**",
+  "crates/*/tests/it/fixtures/**",
+  "openspec/schemas/**",
+]
 # Prose uses semantic line breaks, so line length is not linted.
 disable = ["MD013"]
 # Heading anchors (MD051), reference labels (MD052) and relative links to
@@ -25,3 +32,6 @@ extend-enable = ["MD051", "MD052", "MD057"]
 ".changeset/*.md" = ["MD041"]
 # OpenSpec delta specs start with their operation heading instead of a title.
 "openspec/changes/*/specs/**/spec.md" = ["MD041"]
+# Archived OpenSpec changes are historical records; relative links may point to
+# files that were later moved or deleted.
+"openspec/changes/archive/**" = ["MD057"]

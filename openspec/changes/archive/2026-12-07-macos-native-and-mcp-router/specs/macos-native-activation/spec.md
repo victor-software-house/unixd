@@ -33,7 +33,7 @@ Define named `launch_activate_socket` and `LISTEN_FDNAMES` activation, macOS age
 
 ### Requirement: Bundled SMAppService agents and Login Items errors
 
-On macOS (`arm64`, macOS 27+), `unixd-service` SHALL use a small ObjC `cc` shim (zero Swift runtime) to register and query bundled agents (`Contents/Library/LaunchAgents` with `BundleProgram`) via `SMAppService.agent(plistName:)` and to check per-user plists via `SMAppService.statusForLegacyPlist(at:)`, returning `InstallError::ApprovalRequired` when disabled in Login Items.
+On macOS (`arm64`, macOS 27+), `unixd-service` SHALL use a small ObjC `cc` shim (zero Swift runtime) to register and query bundled agents (`Contents/Library/LaunchAgents` with `BundleProgram`) via `SMAppService.agent(plistName:)`. It SHALL check per-user plists via `SMAppService.statusForLegacyPlist(at:)` and return `InstallError::ApprovalRequired` when disabled in Login Items.
 
 #### Scenario: Bundled agent registers with app icon in Login Items
 

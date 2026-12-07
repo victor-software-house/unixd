@@ -8,6 +8,10 @@ note: >-
   fields through its private Content buffer, which loses numeric precision,
   misplaces errors, and defeats deny_unknown_fields. Use an externally tagged
   enum or a nested struct instead.
+ignores:
+  - "tests/fixtures/**"
+  - "crates/*/tests/fixtures/**"
+  - "crates/*/tests/it/fixtures/**"
 utils:
   attr-stop:
     not:

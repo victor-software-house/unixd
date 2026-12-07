@@ -46,6 +46,10 @@ impl Drop for ActivityTransaction {
 
 #[cfg(target_os = "macos")]
 mod macos {
+    #[expect(
+        unsafe_code,
+        reason = "declares libSystem xpc_transaction_begin and xpc_transaction_end C FFI symbols"
+    )]
     unsafe extern "C" {
         fn xpc_transaction_begin();
         fn xpc_transaction_end();

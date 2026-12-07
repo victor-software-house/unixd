@@ -12,4 +12,9 @@ timeuot = "timeuot"
 entires = "entires"
 
 [files]
-extend-exclude = ["*.lock"]
+extend-exclude = [
+  "*.lock",
+  "tests/fixtures/**",
+  "crates/*/tests/fixtures/**",
+  "crates/*/tests/it/fixtures/**",
+]

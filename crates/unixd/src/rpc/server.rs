@@ -44,7 +44,7 @@ pub trait RpcHandler: Send + Sync {
     ///
     /// # Errors
     ///
-    /// Returns [`Self::Error`], encoded on the wire as [`Outcome::Err`].
+    /// Returns [`Self::Error`], encoded in transit as [`Outcome::Err`].
     fn handle(&self, request: Self::Request) -> Result<Self::Response, Self::Error>;
 }
 

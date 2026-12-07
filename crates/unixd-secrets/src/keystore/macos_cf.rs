@@ -117,11 +117,8 @@ pub(super) fn build_dict(entries: &[(CFTypeRef, CFTypeRef)]) -> Option<CfOwned> 
         values.push(value);
     }
     let count = CFIndex::try_from(entries.len()).ok()?;
-    // SAFETY: `kCFTypeDictionaryKeyCallBacks` is an immutable framework global.
-    let key_cb = unsafe { &raw const kCFTypeDictionaryKeyCallBacks };
-    // SAFETY: `kCFTypeDictionaryValueCallBacks` is an immutable framework
-    // global.
-    let val_cb = unsafe { &raw const kCFTypeDictionaryValueCallBacks };
+    let key_cb = &raw const kCFTypeDictionaryKeyCallBacks;
+    let val_cb = &raw const kCFTypeDictionaryValueCallBacks;
     // SAFETY: `keys` and `values` hold `count` valid CoreFoundation references.
     CfOwned::from_non_null(unsafe {
         CFDictionaryCreate(

@@ -108,7 +108,8 @@ async fn async_rpc_range_semaphore_bound_and_unified_shutdown() {
         }));
     }
     for (i, call_task) in tasks.into_iter().enumerate() {
-        let reply = call_task.await.unwrap().unwrap();
+        let joined = call_task.await.expect("join client task");
+        let reply = joined.expect("async RPC call succeeded");
         assert_eq!(reply, format!("async:item-{i}"));
     }
     assert!(
@@ -130,10 +131,10 @@ async fn async_rpc_range_semaphore_bound_and_unified_shutdown() {
 
     // Unified unixd_os::Shutdown wakes and drains the async server promptly.
     shutdown.request();
-    time::timeout(Duration::from_secs(2), task)
+    let done = time::timeout(Duration::from_secs(2), task)
         .await
-        .unwrap()
-        .unwrap();
+        .expect("async server drains before timeout");
+    done.expect("async server exits cleanly");
 }
 
 #[tokio::test]
@@ -219,8 +220,8 @@ async fn async_rpc_peer_policy_closes_unauthorized_client_with_zero_bytes_writte
     assert_eq!(reply, b"", "unauthorized peer must receive zero bytes");
 
     shutdown.request();
-    time::timeout(Duration::from_secs(2), task)
+    let done = time::timeout(Duration::from_secs(2), task)
         .await
-        .unwrap()
-        .unwrap();
+        .expect("async server drains before timeout");
+    done.expect("async server exits cleanly");
 }

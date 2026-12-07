@@ -14,7 +14,7 @@ Compile, format, lint, and test tasks run on the build host with `mise run verif
 
 ## 2. Design
 
-- [x] 2.1 Design doc: the key digest covers the entry format, the caller schema lives in the entry; proof: the Keys section says so
+- [x] 2.1 Design doc: the key digest covers the entry format, the caller schema lives in the entry; proof: the Keys section states this
   - 2026-09-24 UTC: [Keys](../../../../docs/design/daemon-and-cache.md) states it, changed in the base commit of this stack.
 - [x] 2.2 Verification steps 2, 5, 6, and 8 pass; proof: `mise run verify` on the build host
   - 2026-09-24 UTC: step 2 by `check:runtime-free`; step 5 by `only_transient_failures_serve_stale`; step 6 by `prune_removes_leftover_temporary_files`; step 8 by `prune_removes_expired_before_oldest` and `least_recently_used_is_evicted_first`. The atomicity test places a leftover temporary file beside a stored entry; it does not kill a real writer mid-write.

@@ -20,3 +20,9 @@
   "doc",
   "test:doc",
 ] }
+"verify:macos" = { description = "macOS arm64 clippy, feature-matrix, test, and rustdoc shard for CI", depends = [
+  "lint",
+  "check:features",
+  "test",
+  "doc",
+] }

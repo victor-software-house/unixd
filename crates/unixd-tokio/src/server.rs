@@ -31,7 +31,7 @@ pub trait AsyncRpcHandler: Send + Sync {
     type Request: DeserializeOwned + Send;
     /// Response body type.
     type Response: Serialize + Send;
-    /// Error type encoded on the wire as [`Fault`].
+    /// Error type encoded in transit as [`Fault`].
     type Error: Failure + Send;
 
     /// Handles one decoded request asynchronously.

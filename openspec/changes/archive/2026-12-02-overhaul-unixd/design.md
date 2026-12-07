@@ -45,14 +45,14 @@ Rejected because a local Unix-socket daemon with bounded worker pools needs no a
 `ListenerSource` exposes two explicit modes:
 
 - `ListenerSource::Activated`: changes working directory to `/`, clones the listening socket from stdin with safe standard-library calls, and never unlinks the socket on exit.
-- `ListenerSource::Managed { dir, socket_name }`: detaches with `setsid`, changes working directory to `/`, raises macOS soft `RLIMIT_NOFILE` up to its hard limit (clamped to 10,240), takes a verified `(dev, ino)` `InstanceLock` on `<dir>/daemon.lock`, removes an existing socket only after a probe connect returns `ConnectionRefused`, binds the socket atomically at `0600` under a process-wide umask `Mutex` in a `0700` `O_NOFOLLOW` directory, writes `ready\n` to stdout when requested, and unlinks the socket on clean exit while holding the lock.
+- `ListenerSource::Managed { dir, socket_name }`: detaches with `setsid`, changes working directory to `/`, raises macOS soft `RLIMIT_NOFILE` up to its hard limit (clamped to 10,240), and takes a verified `(dev, ino)` `InstanceLock` on `<dir>/daemon.lock`. It removes an existing socket only after a probe connect returns `ConnectionRefused` and binds the socket atomically at `0600` under a process-wide umask `Mutex` in a `0700` `O_NOFOLLOW` directory. It writes `ready\n` to stdout when requested and unlinks the socket on clean exit while locked.
 
 Client `Connector` optionally takes `AutoStart` (program, args, `env_remove`, ready timeout): on `Unavailable` or after stopping an older daemon, it takes a blocking `StartLock` (`<dir>/start.lock`), retries connecting, spawns the daemon in `/`, waits for `ready\n`, and connects.
 
 Alternative considered: service-manager activation only.
 Rejected because dev builds, containers, and zero-setup CLIs need working daemons before any unit install runs.
 
-### 4. Wire format without `#[serde(flatten)]` and protocol handoff
+### 4. Message format without `#[serde(flatten)]` and protocol handoff
 
 Every protocol uses a monotonic `Protocol(u32)` version newtype.
 Persistent sessions begin with `Hello<M>` and receive externally tagged `HelloReply<W>`: `Welcome(W)` or `Refused { protocol }`.

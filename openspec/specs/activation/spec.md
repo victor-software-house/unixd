@@ -25,7 +25,7 @@ How a unixd daemon starts: the platform service manager owns the socket, hands i
 #### Scenario: Hardened self-spawn behind verified flocks
 
 - **WHEN** a client configured with `AutoStart` connects to an unavailable managed socket
-- **THEN** the client acquires `start.lock`, spawns the daemon in `/`, waits for its `ready` line, and connects to a single daemon holding a verified `daemon.lock`
+- **THEN** the client acquires `start.lock`, spawns the daemon in `/`, waits for its `ready` line, and connects to a single daemon with a verified `daemon.lock`
 
 ### Requirement: The socket arrives on standard input
 
@@ -50,7 +50,7 @@ path, and the next connection SHALL start a new daemon.
 
 ### Requirement: Atomic socket creation and stale cleanup
 
-`ListenerSource::Managed` SHALL bind its socket at mode `0600` atomically under a process-wide umask lock inside a `0700` user-owned directory and SHALL remove a stale socket only while holding `daemon.lock` after a probe connect returns `ConnectionRefused`.
+`ListenerSource::Managed` SHALL bind its socket at mode `0600` atomically under a process-wide umask lock inside a `0700` user-owned directory and SHALL remove a stale socket only under `daemon.lock` after a probe connect returns `ConnectionRefused`.
 
 #### Scenario: Stale socket after crash
 
@@ -59,7 +59,7 @@ path, and the next connection SHALL start a new daemon.
 
 ### Requirement: Runtime directory and socket path budgeting
 
-`unixd-os` SHALL provide `RuntimeDir` and `SocketKey` that derive per-user socket paths from `$XDG_RUNTIME_DIR`, Apple's per-user temporary directory, or `TMPDIR`, automatically falling back to `/tmp/<app>-<uid>/<hash>` when the resulting path would exceed the platform `sun_path` limit (103 bytes on macOS, 107 bytes on Linux), and listing active sockets in that directory.
+`unixd-os` SHALL provide `RuntimeDir` and `SocketKey` that derive per-user socket paths from `$XDG_RUNTIME_DIR`, Apple's per-user temporary directory, or `TMPDIR`, and list active sockets in that directory. They SHALL fall back automatically to `/tmp/<app>-<uid>/<hash>` when the resulting path would exceed the platform `sun_path` limit (103 bytes on macOS, 107 bytes on Linux).
 
 #### Scenario: Long runtime directory falls back inside sun_path budget
 

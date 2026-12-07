@@ -6,7 +6,7 @@
 //! agent sessions share one idle-exiting tool daemon behind either:
 //!
 //! - [`McpRouter`]: one loopback HTTP/1.1 router
-//!   (`127.0.0.1:<port>/mcp/<tool>`) enforcing strict `Host`, `Origin`,
+//!   (`127.0.0.1:<port>/mcp/<tool>`). It enforces strict `Host`, `Origin`,
 //!   constant-time 256-bit bearer token (`unixd-secrets`, macOS Data Protection
 //!   Keychain on signed macOS builds, `0600` runtime file on Linux and unsigned
 //!   dev builds), and path containment before forwarding to

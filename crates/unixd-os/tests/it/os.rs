@@ -23,6 +23,8 @@ use unixd_os::socket::{
 };
 use unixd_os::{duration, memory};
 
+use crate::common::{create_dir_with_mode, write_bytes};
+
 fn short_tempdir() -> tempfile::TempDir {
     tempfile::Builder::new()
         .prefix("uxo-")
@@ -75,7 +77,7 @@ fn runtime_dir_falls_back_inside_sun_path_budget_and_lists_sockets() {
     ensure_private_dir(rt.path()).unwrap();
     let _l1 = bind_private_socket(&rt.socket("b-demo.sock")).unwrap();
     let _l2 = bind_private_socket(&rt.socket("a-demo.sock")).unwrap();
-    fs::write(rt.path().join("not-a-socket-demo.sock"), b"nope").unwrap();
+    write_bytes(&rt.path().join("not-a-socket-demo.sock"), b"nope");
     let listed = rt.list_sockets("demo.sock").unwrap();
     assert_eq!(
         listed,
@@ -95,10 +97,24 @@ fn duration_parser_handles_compound_units_and_rejects_bad_input() {
         duration::parse("14d").unwrap(),
         Duration::from_hours(14 * 24)
     );
-    let _ = duration::parse("").unwrap_err();
-    let _ = duration::parse("10").unwrap_err();
-    let _ = duration::parse("10w").unwrap_err();
-    let _ = duration::parse("99999999999999999999d").unwrap_err();
+    assert_eq!(
+        duration::parse("").unwrap_err().to_string(),
+        "duration must not be empty"
+    );
+    assert_eq!(
+        duration::parse("10").unwrap_err().to_string(),
+        "duration value is missing a unit"
+    );
+    assert_eq!(
+        duration::parse("10w").unwrap_err().to_string(),
+        "unknown duration unit `w`; expected d, h, m, s, ms, us, or ns"
+    );
+    assert_eq!(
+        duration::parse("99999999999999999999d")
+            .unwrap_err()
+            .to_string(),
+        "duration number is out of range"
+    );
 
     #[cfg(feature = "serde")]
     {
@@ -159,8 +175,7 @@ fn bind_private_socket_sets_0600_backlog_and_verify_activated_rejects_open_modes
 
     // Confirm raw UnixListener with open permissions also fails.
     let raw_dir = tmp.path().join("open");
-    fs::create_dir(&raw_dir).unwrap();
-    fs::set_permissions(&raw_dir, Permissions::from_mode(0o755)).unwrap();
+    create_dir_with_mode(&raw_dir, 0o755);
     let raw_listener = UnixListener::bind(raw_dir.join("raw.sock")).unwrap();
     assert!(matches!(
         verify_activated_socket(&raw_listener),
@@ -323,4 +338,43 @@ fn peer_identity_and_policy_authorization_verify_local_peers_and_reject_mismatch
         assert!(matches!(err, PeerAuthError::UnsupportedPolicy));
         assert!(!err.to_string().contains(&process::id().to_string()));
     }
+}
+
+#[test]
+fn spawn_error_display_formats_stderr() {
+    let argv = vec!["demo".to_owned(), "serve".to_owned()];
+    let exited_bare = SpawnError::ExitedEarly {
+        argv: argv.clone(),
+        status: "exit status: 1".to_owned(),
+        stderr: String::new(),
+    };
+    assert_eq!(
+        exited_bare.to_string(),
+        "`demo serve` exited before ready (exit status: 1)"
+    );
+    let exited_with_stderr = SpawnError::ExitedEarly {
+        argv: argv.clone(),
+        status: "exit status: 1".to_owned(),
+        stderr: "bind failed".to_owned(),
+    };
+    assert_eq!(
+        exited_with_stderr.to_string(),
+        "`demo serve` exited before ready (exit status: 1): bind failed"
+    );
+    let timed_out_bare = SpawnError::TimedOut {
+        argv: argv.clone(),
+        stderr: String::new(),
+    };
+    assert_eq!(
+        timed_out_bare.to_string(),
+        "`demo serve` did not become ready in time"
+    );
+    let timed_out_with_stderr = SpawnError::TimedOut {
+        argv,
+        stderr: "waiting for socket".to_owned(),
+    };
+    assert_eq!(
+        timed_out_with_stderr.to_string(),
+        "`demo serve` did not become ready in time: waiting for socket"
+    );
 }

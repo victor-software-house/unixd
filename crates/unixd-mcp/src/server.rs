@@ -309,8 +309,8 @@ impl<H: McpHandler> McpUdsServer<H> {
     /// zero active requests.
     ///
     /// Every accepted connection checks [`McpServerConfig::peer_policy`] before
-    /// reading a single byte and holds an [`ActivityTransaction`] while work is
-    /// in flight.
+    /// reading a single byte and keeps an [`ActivityTransaction`] active while
+    /// work is in flight.
     ///
     /// # Errors
     ///

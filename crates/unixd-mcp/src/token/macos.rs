@@ -62,7 +62,7 @@ fn keychain() -> MacosKeychain {
     MacosKeychain::new(
         KeychainOptions::new(KeychainSync::Local)
             .with_label(TOKEN_KEYCHAIN_LABEL)
-            .with_require_developer_id(false),
+            .without_developer_id_check(),
     )
 }
 
@@ -76,7 +76,7 @@ fn map_keystore_error(err: KeystoreError) -> TokenError {
         KeystoreError::Io(io_err) => TokenError::Io(io_err),
         KeystoreError::InvalidUtf8
         | KeystoreError::InvalidInput(_)
-        | KeystoreError::TooLarge { .. }
+        | KeystoreError::TooLarge { limit: _ }
         | _ => TokenError::InvalidToken,
     }
 }

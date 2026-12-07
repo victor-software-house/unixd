@@ -11,7 +11,7 @@ This design covers [UXD-012][tasks] and extends the [workspace contract][contrac
 unixd-mcp  unixd-tokio unixd-service unixd-secrets unixd-cache unixd-protocol   unixd-os
 ```
 
-1. `unixd-os` stays zero-async and zero-Swift-runtime: it uses Rust plus C FFI (`libSystem`, `Security.framework`, `libxpc`) for macOS `launch_activate_socket`, `LOCAL_PEERTOKEN`, strict Developer ID `SecCode`, `kqueue(2)` / `epoll(7)`, `O_EVTONLY`, `EVFILT_MEMORYSTATUS`, and opt-in `PT_DENY_ATTACH`, keeping every crate publishable on `crates.io` for `arm64` macOS 27+.
+1. `unixd-os` stays zero-async and zero-Swift-runtime, keeping every crate publishable on `crates.io` for `arm64` macOS 27+. It uses Rust plus C FFI (`libSystem`, `Security.framework`, `libxpc`) for macOS `launch_activate_socket`, `LOCAL_PEERTOKEN`, strict Developer ID `SecCode`, `kqueue(2)` / `epoll(7)`, `O_EVTONLY`, `EVFILT_MEMORYSTATUS`, and opt-in `PT_DENY_ATTACH`.
 2. `unixd-service` owns named `Sockets` plists, `ProcessType`, `EnablePressuredExit`, `EnableTransactions`, a small ObjC `.m` shim (built via the `cc` crate, zero Swift runtime) for `SMAppService` bundled and legacy agents, dual-slot handoff, and `systemd` `FileDescriptorName=` units.
 3. `unixd` replaces `mux/poll.rs` with [`unixd-os` `events/poller.rs`][poller-rs] and exposes multi-socket activation.
 4. `unixd-mcp` isolates local HTTP/1.1 + Server-Sent Events (SSE) MCP framing, the shared loopback router, and the stateless stdio-to-UDS bridge without pulling HTTP into `unixd-os` or `unixd-protocol`.
@@ -38,7 +38,7 @@ unixd-mcp  unixd-tokio unixd-service unixd-secrets unixd-cache unixd-protocol   
 
 ### 2.2 Dual-slot zero-downtime handoff
 
-1. `unixd-service::upgrade_handoff` installs the new version in the inactive slot (`slot-a` or `slot-b`), starts it so `launchd` or `systemd` binds its socket, atomically swaps `<name>.sock` via temp symlink + `rename(2)`, then sends a drain notice to the old slot and retires it once connections finish or `drain_timeout` elapses.
+1. `unixd-service::upgrade_handoff` installs the new version in the inactive slot (`slot-a` or `slot-b`), starts it so `launchd` or `systemd` binds its socket, and atomically swaps `<name>.sock` via temp symlink plus `rename(2)`. It then sends a drain notice to the old slot and retires it once connections finish or `drain_timeout` elapses.
 2. **Stale binary detection:** macOS checks `SecCodeCopyGuestWithAttributes` + `SecCodeCheckValidity` (`errSecCSStaticCodeChanged`) plus `proc_pidpath`; Linux checks `/proc/<pid>/exe` for `(deleted)` or path mismatch.
 3. **Override and disable:** single-slot `unixd_service::install` stays available for services that want in-place replacement; `HandoffOptions::drain_timeout` overrides the default `30 s` wait (`0s` disables graceful wait).
 
@@ -105,10 +105,10 @@ Agent (stdio MCP) ─► thin stdio bridge (`tool mcp --stdio`) ─────�
      - Rejects any request whose `Host` header does not match the actual bound loopback literal (`127.0.0.1:<port>` or `[::1]:<port>`) or `localhost:<port>` (stops DNS rebinding).
      - Rejects any request with an `Origin` header outside `RouterPolicy::allowed_origins` (empty by default, rejecting all browser origins).
      - Requires `Authorization: Bearer <token>` using a random 256-bit secret held in [`unixd-secrets`][unixd-secrets], compared in constant time.
-       Developer ID signed macOS builds store the secret only in the macOS Data Protection Keychain (`kSecUseDataProtectionKeychain` under the signed binary's `keychain-access-groups`) and never persist it in a plaintext discovery file (the `0600` discovery file records only the bound address and port).
+       Developer ID signed macOS builds store the secret only in the macOS Data Protection Keychain (`kSecUseDataProtectionKeychain` under the signed binary's `keychain-access-groups`). They never persist it in a plaintext discovery file (the `0600` discovery file records only the bound address and port).
        Linux and unsigned local dev/test macOS builds store the token in a `0600` per-user runtime file (local-UID trust boundary).
        The router fails closed and refuses to bind if no token can be provisioned (disable auth only via explicit `RouterPolicy::without_bearer_auth()` in local tests).
-       Third-party HTTP MCP clients outside our Keychain access group obtain the token through `unixd-mcp token` (requiring interactive `LocalAuthentication` confirmation on signed macOS builds) or over a token-export Unix socket that verifies the requester via `LOCAL_PEERTOKEN` and `SecCode` against an explicit client allowlist; alternatively they connect via the `0600` UDS stdio bridge without an HTTP token.
+       Third-party HTTP MCP clients outside our Keychain access group get the token through `unixd-mcp token` (requiring interactive `LocalAuthentication` confirmation on signed macOS builds). They can also request it over a token-export Unix socket that verifies the requester via `LOCAL_PEERTOKEN` and `SecCode` against an explicit client allowlist. Alternatively, they connect via the `0600` UDS stdio bridge without an HTTP token.
 3. **Stateless stdio-to-UDS bridge (`unixd_mcp::stdio_bridge`):**
    - Connects to the tool's `<tool>-mcp.sock` (triggering `launchd`/`systemd` activation or `AutoStart`), translates each newline-delimited JSON-RPC frame from `stdin` into a Streamable HTTP `POST` (reusing `Mcp-Session-Id`), and writes response or SSE JSON-RPC messages back to `stdout`.
    - On `stdin` EOF, stops reading new requests, drains in-flight daemon responses to `stdout` (bounded by a configurable drain timeout, default `10 s`), then exits `0` without terminating the shared daemon.

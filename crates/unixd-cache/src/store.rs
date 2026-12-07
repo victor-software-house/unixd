@@ -14,6 +14,7 @@ use unixd_os::private::{
     remove_if_present, sync_dir, touch_nofollow, validate_private_dir,
 };
 
+use crate::assets::CACHEDIR_TAG_TEXT;
 use crate::entry::{RawEntry, Written};
 use crate::key::FORMAT;
 use crate::prune::{Wait, prune, sweep_due, usage};
@@ -26,10 +27,6 @@ pub(crate) const PRUNE_LOCK: &str = "prune.lock";
 pub(crate) const TEMPORARY_SUFFIX: &str = ".tmp";
 
 const CACHEDIR_TAG: &str = "CACHEDIR.TAG";
-const CACHEDIR_TAG_TEXT: &str = "Signature: 8a477f597d28d172789f06886806bc55
-# This file is a cache directory tag created by unixd-cache.
-# For information about cache directory tags, see https://bford.info/cachedir/
-";
 
 pub(crate) struct Inner {
     pub(crate) root: PathBuf,
@@ -136,7 +133,7 @@ impl Cache {
     }
 
     /// Takes the lock for `key`, blocking until no other process or thread
-    /// holds it.
+    /// owns it.
     ///
     /// Hold it across "look up, fetch upstream, store" so concurrent callers
     /// for the same key fetch once.
@@ -186,7 +183,7 @@ impl Cache {
     }
 
     /// Removes every entry and lock file. It waits for every key lock, so a
-    /// thread holding a [`KeyLock`] must drop it first.
+    /// thread with a live [`KeyLock`] must drop it first.
     ///
     /// # Errors
     ///

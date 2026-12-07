@@ -2,7 +2,8 @@
 
 ## Why
 
-UXD-004. The [activation proof][activation] showed that launchd and
+The [activation lifecycle task](../../../../tasks.yaml) builds on the
+[activation proof][activation], which showed that launchd and
 `systemd --user` can own the socket and pass it on stdin. It also measured one
 failure: with a 1 s idle timeout and the systemd default start limits, 6 of 25
 connections were refused and the socket stayed `failed`. With

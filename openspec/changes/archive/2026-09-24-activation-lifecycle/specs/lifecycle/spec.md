@@ -13,7 +13,7 @@ socket.
 - **WHEN** a client in a temporary directory triggers the first start, the directory is removed, and a second request arrives
 - **THEN** the second request succeeds
 
-#### Scenario: Socket survives idle exit
+#### Scenario: Socket remains after idle exit
 
 - **WHEN** the daemon exits after its idle timeout
 - **THEN** the socket file still exists and the next connection starts a new daemon

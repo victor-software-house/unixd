@@ -2,7 +2,7 @@
 
 ## Why
 
-UXD-003. The first consumer's transport works and is tested: a 16 MiB frame
+The [transport task](../../../../tasks.yaml) extracts framing and envelopes. The first consumer's transport works and is tested: a 16 MiB frame
 cap, versioned envelopes, a same-uid peer check, and a client with one
 deadline. It is tied to that consumer in two ways. It returns the consumer's
 error type, and a fixed table in its protocol crate maps about 30 remote error

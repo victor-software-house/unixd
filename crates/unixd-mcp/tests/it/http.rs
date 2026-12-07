@@ -106,7 +106,8 @@ fn sse_parser_handles_split_chunks_multiline_data_and_crlf_injection_guard() {
         .expect("valid event")
         .with_id("evt-1")
         .expect("valid id");
-    let ev2 = SseEvent::data(["line1", "line2"].join("\n"));
+    let ev2 =
+        SseEvent::data(include_str!("fixtures/multiline_sse_data.txt").trim_end_matches('\n'));
 
     let mut wire = ev1.encode().expect("encode ev1");
     wire.extend_from_slice(&ev2.encode().expect("encode ev2"));

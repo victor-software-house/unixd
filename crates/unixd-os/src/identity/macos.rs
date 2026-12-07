@@ -40,6 +40,10 @@ type SecCodeRef = *const c_void;
 type SecStaticCodeRef = *const c_void;
 type SecRequirementRef = *const c_void;
 
+#[expect(
+    unsafe_code,
+    reason = "declares macOS libSystem peer identity C FFI symbols"
+)]
 unsafe extern "C" {
     fn getpeereid(fd: c_int, euid: *mut u32, egid: *mut u32) -> c_int;
     fn getsockopt(
@@ -52,6 +56,10 @@ unsafe extern "C" {
     fn proc_pidpath(pid: c_int, buffer: *mut c_void, buffersize: u32) -> c_int;
 }
 
+#[expect(
+    unsafe_code,
+    reason = "declares macOS CoreFoundation framework C FFI symbols"
+)]
 #[link(name = "CoreFoundation", kind = "framework")]
 unsafe extern "C" {
     static kCFTypeDictionaryKeyCallBacks: c_void;
@@ -88,6 +96,10 @@ unsafe extern "C" {
     fn CFNumberGetTypeID() -> CFTypeID;
 }
 
+#[expect(
+    unsafe_code,
+    reason = "declares macOS Security framework SecCode C FFI symbols"
+)]
 #[link(name = "Security", kind = "framework")]
 unsafe extern "C" {
     static kSecGuestAttributeAudit: CFStringRef;
@@ -194,11 +206,8 @@ fn copy_guest_for_pid(pid: u32) -> Option<CfOwned> {
     // SAFETY: `kSecGuestAttributePid` is a constant immutable framework global.
     let key: CFTypeRef = unsafe { kSecGuestAttributePid };
     let val: CFTypeRef = num.as_ptr();
-    // SAFETY: `kCFTypeDictionaryKeyCallBacks` is an immutable framework global.
-    let key_callbacks: *const c_void = unsafe { &raw const kCFTypeDictionaryKeyCallBacks };
-    // SAFETY: `kCFTypeDictionaryValueCallBacks` is an immutable framework
-    // global.
-    let value_callbacks: *const c_void = unsafe { &raw const kCFTypeDictionaryValueCallBacks };
+    let key_callbacks: *const c_void = &raw const kCFTypeDictionaryKeyCallBacks;
+    let value_callbacks: *const c_void = &raw const kCFTypeDictionaryValueCallBacks;
     // SAFETY: `key` and `val` are valid single-element pointers with standard
     // CFType dictionary callbacks.
     let attrs = CfOwned::from_non_null(unsafe {
@@ -249,16 +258,18 @@ pub(super) fn peer_uid(socket: impl AsFd) -> io::Result<u32> {
     reason = "macOS exposes Unix stream peer credentials through BSD getpeereid(2)"
 )]
 fn peer_euid_egid(socket: impl AsFd) -> io::Result<(u32, u32)> {
-    let mut euid: u32 = 0;
-    let mut egid: u32 = 0;
+    let mut user_id: u32 = 0;
+    let mut group_id: u32 = 0;
     // SAFETY: `socket` is a valid open file descriptor borrowed for the call,
-    // and `euid` and `egid` are valid writable pointers.
-    let rc = unsafe { getpeereid(socket.as_fd().as_raw_fd(), &raw mut euid, &raw mut egid) };
-    if rc == 0 {
-        Ok((euid, egid))
-    } else {
-        Err(io::Error::last_os_error())
-    }
+    // and `user_id` and `group_id` are valid writable pointers.
+    let rc = unsafe {
+        getpeereid(
+            socket.as_fd().as_raw_fd(),
+            &raw mut user_id,
+            &raw mut group_id,
+        )
+    };
+    if rc == 0 { Ok((user_id, group_id)) } else { Err(io::Error::last_os_error()) }
 }
 
 pub(super) fn peer_identity(socket: impl AsFd) -> io::Result<PeerIdentity> {
@@ -409,11 +420,8 @@ fn copy_guest_for_audit_token(token: AuditToken) -> Option<CfOwned> {
     // global.
     let key: CFTypeRef = unsafe { kSecGuestAttributeAudit };
     let val: CFTypeRef = data.as_ptr();
-    // SAFETY: `kCFTypeDictionaryKeyCallBacks` is an immutable framework global.
-    let key_callbacks: *const c_void = unsafe { &raw const kCFTypeDictionaryKeyCallBacks };
-    // SAFETY: `kCFTypeDictionaryValueCallBacks` is an immutable framework
-    // global.
-    let value_callbacks: *const c_void = unsafe { &raw const kCFTypeDictionaryValueCallBacks };
+    let key_callbacks: *const c_void = &raw const kCFTypeDictionaryKeyCallBacks;
+    let value_callbacks: *const c_void = &raw const kCFTypeDictionaryValueCallBacks;
     // SAFETY: `key` and `val` are single-element valid pointers with standard
     // CFType dictionary callbacks.
     let attrs = CfOwned::from_non_null(unsafe {

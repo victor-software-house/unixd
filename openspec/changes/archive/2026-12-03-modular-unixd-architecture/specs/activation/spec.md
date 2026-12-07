@@ -2,7 +2,7 @@
 
 ### Requirement: Runtime directory and socket path budgeting
 
-`unixd-os` SHALL provide `RuntimeDir` and `SocketKey` that derive per-user socket paths from `$XDG_RUNTIME_DIR`, Apple's per-user temporary directory, or `TMPDIR`, automatically falling back to `/tmp/<app>-<uid>/<hash>` when the resulting path would exceed the platform `sun_path` limit (103 bytes on macOS, 107 bytes on Linux), and listing active sockets in that directory.
+`unixd-os` SHALL provide `RuntimeDir` and `SocketKey` that derive per-user socket paths from `$XDG_RUNTIME_DIR`, Apple's per-user temporary directory, or `TMPDIR`, and list active sockets in that directory. They SHALL fall back automatically to `/tmp/<app>-<uid>/<hash>` when the resulting path would exceed the platform `sun_path` limit (103 bytes on macOS, 107 bytes on Linux).
 
 #### Scenario: Long runtime directory falls back inside sun_path budget
 

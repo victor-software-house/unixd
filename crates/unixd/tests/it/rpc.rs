@@ -1,5 +1,5 @@
 //! Synchronous one-shot RPC, `ProtocolRange` negotiation, fault propagation,
-//! and daemon-versus-direct `unixd-cache` equivalence.
+//! and daemon versus direct `unixd-cache` equivalence.
 
 use std::io::{Read as _, Write as _};
 use std::os::unix::net::{UnixListener, UnixStream};

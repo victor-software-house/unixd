@@ -21,7 +21,7 @@
 
 ## Risks
 
-1. launchd's man page asks new jobs to avoid `inetdCompatibility`. If the live
+1. launchd's man page advises new jobs to avoid `inetdCompatibility`. If the live
    proof shows a defect, the fallback on macOS is `raunch`, which needs one
    `unsafe` call, and that needs the maintainer's decision.
 2. Whether launchd keeps a waiting connection across a relaunch with this key

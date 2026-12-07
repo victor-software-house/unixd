@@ -9,7 +9,7 @@
 - **WHEN** a client in a temporary directory triggers the first start, the directory is removed, and a second request arrives
 - **THEN** the second request succeeds
 
-#### Scenario: Socket survives idle exit
+#### Scenario: Socket remains after idle exit
 
 - **WHEN** an activated daemon exits after `Lifecycle::idle_timeout`
 - **THEN** the socket file still exists and the next connection starts a new daemon
@@ -36,5 +36,5 @@ Under the optional `service` feature, `service::install` SHALL write units for `
 
 #### Scenario: Signal drain under hard deadline
 
-- **WHEN** a running daemon receives `SIGTERM` while a client holds an open connection
+- **WHEN** a running daemon receives `SIGTERM` while a client keeps an open connection
 - **THEN** the daemon stops accepting new connections, drains open connections up to `Lifecycle::drain_timeout`, and exits cleanly

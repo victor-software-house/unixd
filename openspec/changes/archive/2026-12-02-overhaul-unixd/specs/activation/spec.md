@@ -19,13 +19,13 @@
 #### Scenario: Hardened self-spawn behind verified flocks
 
 - **WHEN** a client configured with `AutoStart` connects to an unavailable managed socket
-- **THEN** the client acquires `start.lock`, spawns the daemon in `/`, waits for its `ready` line, and connects to a single daemon holding a verified `daemon.lock`
+- **THEN** the client acquires `start.lock`, spawns the daemon in `/`, waits for its `ready` line, and connects to a single daemon with a verified `daemon.lock`
 
 ## ADDED Requirements
 
 ### Requirement: Atomic socket creation and stale cleanup
 
-`ListenerSource::Managed` SHALL bind its socket at mode `0600` atomically under a process-wide umask lock inside a `0700` user-owned directory and SHALL remove a stale socket only while holding `daemon.lock` after a probe connect returns `ConnectionRefused`.
+`ListenerSource::Managed` SHALL bind its socket at mode `0600` atomically under a process-wide umask lock inside a `0700` user-owned directory and SHALL remove a stale socket only under `daemon.lock` after a probe connect returns `ConnectionRefused`.
 
 #### Scenario: Stale socket after crash
 

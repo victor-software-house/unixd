@@ -137,11 +137,12 @@ impl KeychainOptions {
         self
     }
 
-    /// Controls whether [`MacosKeychain`] refuses to run unless
-    /// [`is_developer_id_signed`] returns `true` (default: `true`).
+    /// Disables the [`is_developer_id_signed`] check so [`MacosKeychain`]
+    /// attempts `Security.framework` calls directly (for example in
+    /// custom-entitled test harnesses).
     #[must_use]
-    pub const fn with_require_developer_id(mut self, require: bool) -> Self {
-        self.require_developer_id = require;
+    pub const fn without_developer_id_check(mut self) -> Self {
+        self.require_developer_id = false;
         self
     }
 
@@ -335,7 +336,7 @@ fn keychain_symbols() -> KeychainSymbols {
     }
 }
 
-/// Returns `true` when the running process carries a valid Apple-anchored
+/// Returns `true` when the running process has a valid Apple-anchored
 /// Developer ID code signature with the hardened runtime enabled and without
 /// the ad-hoc flag.
 #[must_use]

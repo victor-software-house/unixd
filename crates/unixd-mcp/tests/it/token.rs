@@ -13,7 +13,7 @@ use unixd_os::identity::{PeerPolicy, own_uid};
 use unixd_os::shutdown::Shutdown;
 use unixd_os::socket::bind_private_socket;
 
-use crate::common::short_private_dir;
+use crate::common::{seed_corrupt_token_file, short_private_dir};
 
 #[test]
 fn token_store_persists_0600_file_reloads_and_redacts_display() {
@@ -98,8 +98,7 @@ fn concurrent_token_store_provision_converges_on_single_token() {
 fn concurrent_token_store_repair_converges_on_corrupt_file() {
     let dir = short_private_dir();
     let token_path = dir.path().join(DEFAULT_TOKEN_FILENAME);
-    fs::write(&token_path, b"corrupt\n").expect("seed corrupt token file");
-    fs::set_permissions(&token_path, fs::Permissions::from_mode(0o600)).expect("chmod 0600");
+    seed_corrupt_token_file(&token_path);
 
     let storage = TokenStorage::auto(dir.path());
     let mut handles = Vec::new();

@@ -468,7 +468,17 @@ fn mux_drains_on_sigterm_and_exits_after_idle_timeout() {
     )
     .unwrap();
     let server = thread::spawn(move || mux2.run(ListenerSource::Bound(listener2)).unwrap());
-    thread::sleep(Duration::from_millis(40));
+    let ConnectOutcome::Welcomed {
+        protocol: _,
+        client,
+        welcome: _,
+    } = Connector::new(&socket2, Protocol::new(1))
+        .connect::<String, u64>(&"probe".to_owned(), |_, _| false)
+        .unwrap()
+    else {
+        panic!("expected welcome before SIGTERM");
+    };
+    drop(client);
     let pid = Pid::from_raw(i32::try_from(process::id()).unwrap()).unwrap();
     kill_process(pid, Signal::TERM).unwrap();
     server.join().unwrap();

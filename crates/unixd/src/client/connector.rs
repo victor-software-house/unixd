@@ -29,7 +29,7 @@ pub struct AutoStart {
     /// Hardened process spawn specification (`program`, `args`, `cwd`,
     /// `env_policy`, `env_set`, `detach`, `ready_line`, `ready_timeout`).
     pub spec: SpawnSpec,
-    /// Optional runtime directory holding `start.lock` and `daemon.lock`.
+    /// Optional runtime directory containing `start.lock` and `daemon.lock`.
     /// Defaults to the parent directory of the socket path.
     pub runtime_dir: Option<PathBuf>,
 }
@@ -77,7 +77,7 @@ impl AutoStart {
         self
     }
 
-    /// Overrides the directory holding `start.lock` and `daemon.lock`.
+    /// Overrides the directory containing `start.lock` and `daemon.lock`.
     #[must_use]
     pub fn with_runtime_dir(mut self, dir: impl Into<PathBuf>) -> Self {
         self.runtime_dir = Some(dir.into());
@@ -192,7 +192,7 @@ impl<C: FrameCodec> Connector<C> {
 
     /// Connects and completes the [`Hello`] handshake.
     ///
-    /// When an older-protocol daemon refuses the handshake and `stop_older`
+    /// When an older-protocol daemon rejects the handshake and `stop_older`
     /// returns `true` after requesting shutdown, `connect` waits for
     /// `daemon.lock` release and starts the replacement daemon through
     /// [`AutoStart`].
@@ -229,7 +229,7 @@ impl<C: FrameCodec> Connector<C> {
         #[cfg(feature = "tracing")]
         tracing::debug!("unixd.client.autostart");
         auto.spawn_and_wait(Some(spawn_deadline))?;
-        self.try_join_once(meta, spawn_deadline)?
+        self.try_join(meta, spawn_deadline, &mut |_, _| false)?
             .ok_or(ConnectError::Unavailable)
     }
 
@@ -276,45 +276,6 @@ impl<C: FrameCodec> Connector<C> {
                     return Ok(None);
                 }
                 Ok(Some(ConnectOutcome::DaemonNewer { min, max }))
-            }
-        }
-    }
-
-    fn try_join_once<M, W>(
-        &self,
-        meta: &M,
-        deadline: Instant,
-    ) -> Result<Option<ConnectOutcome<W, C>>, ConnectError>
-    where
-        M: Serialize,
-        W: DeserializeOwned,
-    {
-        let Some(outcome) = self.try_join_raw(meta, deadline)? else {
-            return Ok(None);
-        };
-        match outcome {
-            RawJoin::Welcomed {
-                protocol,
-                client,
-                welcome,
-            } => Ok(Some(ConnectOutcome::Welcomed {
-                protocol,
-                client,
-                welcome,
-            })),
-            RawJoin::Rejected { code, message } => {
-                Ok(Some(ConnectOutcome::Rejected { code, message }))
-            }
-            RawJoin::ProtocolMismatch {
-                client: _,
-                min,
-                max,
-            } => {
-                if max < self.protocol {
-                    Ok(Some(ConnectOutcome::DaemonOlder { min, max }))
-                } else {
-                    Ok(Some(ConnectOutcome::DaemonNewer { min, max }))
-                }
             }
         }
     }
