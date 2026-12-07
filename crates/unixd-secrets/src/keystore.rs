@@ -1,13 +1,13 @@
 //! Zero-Tokio persistent OS credential stores returning zeroized
 //! [`SecretBox`] values.
 //!
-//! - On macOS ([`macos`]), [`macos::MacosKeychain`] talks directly to
+//! - On macOS (`macos`), `macos::MacosKeychain` talks directly to
 //!   `Security.framework` Data Protection Keychain (`KeychainSync::Local` or
 //!   `KeychainSync::ICloud`) with Developer ID signature verification and no
 //!   Legacy Login Keychain or ad-hoc fallback.
-//! - On Linux ([`linux`]), [`CredentialsDir`] reads `systemd`
+//! - On Linux (`linux`), [`CredentialsDir`] reads `systemd`
 //!   `$CREDENTIALS_DIRECTORY` entries with symlink/FIFO rejection and bounded
-//!   reads, and [`linux::KeyutilsKeystore`] talks to the kernel keyring via
+//!   reads, and `linux::KeyutilsKeystore` talks to the kernel keyring via
 //!   direct `add_key` and `keyctl` (`KEYCTL_SEARCH`, `KEYCTL_READ`,
 //!   `KEYCTL_UNLINK`) syscalls.
 
@@ -87,7 +87,7 @@ impl error::Error for KeystoreError {
             | Self::NotDeveloperIdSigned
             | Self::Unavailable(_)
             | Self::Locked
-            | Self::TooLarge { .. }
+            | Self::TooLarge { limit: _ }
             | Self::InvalidUtf8
             | Self::Os(_) => None,
         }

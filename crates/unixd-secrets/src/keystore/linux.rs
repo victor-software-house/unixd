@@ -44,6 +44,8 @@ const MAX_READ_RETRIES: usize = 4;
 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 const EPERM: i32 = 1;
 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+const ENOENT: i32 = 2;
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 const EACCES: i32 = 13;
 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 const ENOSYS: i32 = 38;
@@ -192,6 +194,78 @@ fn is_missing_key(err: &io::Error) -> bool {
 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 #[expect(
     unsafe_code,
+    reason = "invokes Linux keyctl(KEYCTL_READ) on the target keyring to verify direct membership"
+)]
+fn is_direct_child(target: KeyringTarget, serial: i32) -> Result<bool, KeystoreError> {
+    let keyring_id = c_long::from(target.raw_id());
+    // SAFETY: querying keyring byte length with NULL buffer and length 0 is
+    // documented by `keyctl_read(3)`.
+    let len_rc = unsafe {
+        syscall(
+            SYS_KEYCTL,
+            c_long::from(KEYCTL_READ),
+            keyring_id,
+            ptr::null_mut::<c_char>(),
+            0_usize,
+            ZERO_ARG,
+        )
+    };
+    if len_rc < 0 {
+        let err = io::Error::last_os_error();
+        if is_missing_key(&err) {
+            return Ok(false);
+        }
+        return Err(map_keyutils_errno(err));
+    }
+    let Ok(mut byte_len) = usize::try_from(len_rc) else {
+        return Err(KeystoreError::Os(-1));
+    };
+
+    for _ in 0..MAX_READ_RETRIES {
+        if byte_len == 0 {
+            return Ok(false);
+        }
+        let mut buf = vec![0_u8; byte_len];
+        // SAFETY: `buf` has `byte_len` writable bytes for `KEYCTL_READ`.
+        let read_rc = unsafe {
+            syscall(
+                SYS_KEYCTL,
+                c_long::from(KEYCTL_READ),
+                keyring_id,
+                buf.as_mut_ptr(),
+                byte_len,
+                ZERO_ARG,
+            )
+        };
+        if read_rc < 0 {
+            let err = io::Error::last_os_error();
+            if is_missing_key(&err) {
+                return Ok(false);
+            }
+            return Err(map_keyutils_errno(err));
+        }
+        let Ok(actual) = usize::try_from(read_rc) else {
+            return Err(KeystoreError::Os(-1));
+        };
+        if actual > byte_len {
+            byte_len = actual;
+            continue;
+        }
+        buf.truncate(actual);
+        return Ok(buf.chunks_exact(size_of::<i32>()).any(|chunk| {
+            <[u8; 4]>::try_from(chunk).is_ok_and(|bytes| i32::from_ne_bytes(bytes) == serial)
+        }));
+    }
+
+    Err(KeystoreError::Io(io::Error::new(
+        io::ErrorKind::Interrupted,
+        "kernel keyring grew concurrently across membership read retries",
+    )))
+}
+
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+#[expect(
+    unsafe_code,
     reason = "invokes Linux keyctl(KEYCTL_SEARCH) syscall scoped to one target keyring with no linking"
 )]
 fn lookup_serial(desc: &CString, target: KeyringTarget) -> Result<Option<i32>, KeystoreError> {
@@ -219,6 +293,9 @@ fn lookup_serial(desc: &CString, target: KeyringTarget) -> Result<Option<i32>, K
     let Ok(serial) = i32::try_from(rc) else {
         return Err(KeystoreError::Os(-1));
     };
+    if !is_direct_child(target, serial)? {
+        return Ok(None);
+    }
     Ok(Some(serial))
 }
 
@@ -375,7 +452,7 @@ fn delete_key(service: &str, account: &str, target: KeyringTarget) -> Result<boo
     };
     if rc < 0 {
         let err = io::Error::last_os_error();
-        if is_missing_key(&err) {
+        if is_missing_key(&err) || err.raw_os_error() == Some(ENOENT) {
             return Ok(false);
         }
         return Err(map_keyutils_errno(err));
