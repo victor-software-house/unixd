@@ -3,6 +3,10 @@ use std::fs;
 use indoc::indoc;
 use tempfile::TempDir;
 
+#[expect(
+    clippy::expect_used,
+    reason = "test fixture helper panics on setup failure"
+)]
 pub(crate) fn stage_socket_units() -> TempDir {
     let dir = tempfile::tempdir().expect("tempdir");
     fs::write(dir.path().join("tether-v1.socket"), "[Socket]\n").expect("primary");

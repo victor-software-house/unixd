@@ -304,10 +304,11 @@ pub(crate) fn uninstall(service: &Service) -> Result<(), InstallError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fixture::stage_socket_units;
 
     #[test]
     fn list_owned_socket_units_ignores_sibling_services_with_shared_prefix() {
-        let dir = crate::fixture::stage_socket_units();
+        let dir = stage_socket_units();
 
         let owned = list_owned_socket_units(dir.path(), "tether-v1");
         assert_eq!(

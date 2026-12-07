@@ -4,10 +4,6 @@
 use cc::Build;
 
 #[cfg(target_os = "macos")]
-#[expect(
-    clippy::print_stdout,
-    reason = "Cargo build scripts emit rerun and link directives on stdout"
-)]
 fn main() {
     println!("cargo:rerun-if-changed=objc/sm_app_service.m");
     Build::new()
