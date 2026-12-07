@@ -56,19 +56,14 @@ pub use sm_app_service::{
     ServiceStatus, bundled_agent_status, legacy_plist_status, register_bundled_agent,
     unregister_bundled_agent,
 };
-use unixd_os::activation::activate_named_sockets;
-pub use unixd_os::activation::{ActivatedSocket, ActivationError};
+pub use unixd_os::activation::{ActivatedSocket, ActivationError, DEFAULT_SOCKET_NAME};
+use unixd_os::activation::{activate_named_socket, activate_named_sockets};
 use unixd_os::hardening::raise_nofile_limit;
 use unixd_os::private::PathError;
 use unixd_os::runtime::MAX_SOCKET_PATH;
 use unixd_os::socket::verify_activated_socket;
 #[doc(no_inline)]
 pub use unixd_protocol::Protocol;
-
-/// Default logical socket name used when [`InstallOptions::socket_name`] is not
-/// overridden (`Sockets` dictionary key on macOS, `FileDescriptorName=` on
-/// Linux).
-pub const DEFAULT_SOCKET_NAME: &str = "Listener";
 
 /// A daemon's service-manager identity: its short name and [`Protocol`].
 ///
@@ -497,22 +492,30 @@ pub fn adopt_named_listeners(names: &[&str]) -> Result<Vec<ActivatedSocket>, Act
     activate_named_sockets(names)
 }
 
-/// Adopts the listening Unix socket passed on standard input by legacy
-/// `inetdCompatibility` / `StandardInput=socket` setups, changes working
-/// directory to `/`, raises `RLIMIT_NOFILE`, sets the listener non-blocking,
-/// and verifies that the socket is `0600` or stricter inside a `0700`
-/// user-owned directory.
+/// Adopts the primary activated Unix socket, trying named activation under
+/// [`DEFAULT_SOCKET_NAME`] (`launch_activate_socket` / `LISTEN_FDNAMES`) first
+/// and falling back to standard input (`fd 0`) for legacy `inetdCompatibility`
+/// / `StandardInput=socket` units. Changes working directory to `/`, raises
+/// `RLIMIT_NOFILE`, sets the listener non-blocking, and verifies `0600` /
+/// `0700` user ownership.
 ///
-/// Prefer [`adopt_named_listeners`] for newly installed units, which use named
-/// activation without hijacking fd `0`.
+/// Prefer [`adopt_named_listeners`] when adopting custom or multiple named
+/// sockets.
 ///
 /// # Errors
 ///
-/// [`PathError::UnsafePath`] if stdin is not a private user-owned Unix socket,
-/// or [`PathError::Io`] on OS failure.
+/// [`PathError::UnsafePath`] if the adopted socket is not a private user-owned
+/// Unix socket, or [`PathError::Io`] on OS failure.
 pub fn adopt_activated_listener() -> Result<UnixListener, PathError> {
     env::set_current_dir("/")?;
     let _ = raise_nofile_limit();
+    match activate_named_socket(DEFAULT_SOCKET_NAME) {
+        Ok(listener) => return Ok(listener),
+        Err(ActivationError::NotActivated | ActivationError::SocketNotFound(_)) => {}
+        Err(ActivationError::UnsafePath) => return Err(PathError::UnsafePath),
+        Err(ActivationError::Io(io_error)) => return Err(PathError::Io(io_error)),
+        Err(other) => return Err(PathError::Io(io::Error::other(other.to_string()))),
+    }
     let owned = io::stdin().as_fd().try_clone_to_owned()?;
     let listener = UnixListener::from(owned);
     verify_activated_socket(&listener)?;

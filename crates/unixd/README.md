@@ -52,7 +52,7 @@ impl RpcHandler for Echo {
 
 let server = RpcServer::new(Echo, Protocol::new(1), Limits::default());
 server.serve(
-    ListenerSource::Activated,
+    ListenerSource::activated_named("Listener"),
     Lifecycle::default(),
     &Shutdown::new(),
 )?;

@@ -8,7 +8,9 @@ use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::{env, error, fmt, fs, io, path};
 
-use unixd_os::activation::{ActivationError, activate_named_socket, activate_named_sockets};
+use unixd_os::activation::{
+    ActivationError, DEFAULT_SOCKET_NAME, activate_named_socket, activate_named_sockets,
+};
 use unixd_os::hardening::{detach_session, raise_nofile_limit};
 use unixd_os::lock::{InstanceLock, LockError};
 use unixd_os::private::{PathError, ensure_private_dir};
@@ -33,10 +35,12 @@ pub enum ReadyNotify {
 /// How a daemon obtains its listening Unix socket.
 #[derive(Debug)]
 pub enum ListenerSource {
-    /// Adopt and verify the listening socket passed on standard input by legacy
-    /// `inetdCompatibility` / `StandardInput=socket` setups. Prefer
-    /// [`Self::ActivatedNamed`] for new units, which adopts named sockets
-    /// without reading fd `0`.
+    /// Adopt and verify the primary listening socket from `launchd` or
+    /// `systemd --user`. Tries named activation under
+    /// [`crate::DEFAULT_SOCKET_NAME`] (`"Listener"`) first and falls back to
+    /// legacy standard-input activation (`inetdCompatibility` /
+    /// `StandardInput=socket`) when no named descriptor was passed. Use
+    /// [`Self::ActivatedNamed`] for custom socket names.
     Activated,
     /// Adopt and verify one named listening socket from `launchd`
     /// (`launch_activate_socket`) or `systemd --user` (`LISTEN_PID`,
@@ -130,10 +134,17 @@ impl ListenerSource {
             Self::Activated => {
                 env::set_current_dir("/")?;
                 let _ = raise_nofile_limit();
-                let owned = io::stdin().as_fd().try_clone_to_owned()?;
-                let listener = UnixListener::from(owned);
-                verify_activated_socket(&listener)?;
-                listener.set_nonblocking(true)?;
+                let listener = match activate_named_socket(DEFAULT_SOCKET_NAME) {
+                    Ok(listener) => listener,
+                    Err(ActivationError::NotActivated | ActivationError::SocketNotFound(_)) => {
+                        let owned = io::stdin().as_fd().try_clone_to_owned()?;
+                        let listener = UnixListener::from(owned);
+                        verify_activated_socket(&listener)?;
+                        listener.set_nonblocking(true)?;
+                        listener
+                    }
+                    Err(error) => return Err(error.into()),
+                };
                 Ok(BoundListener {
                     listener,
                     guard: ListenerGuard {

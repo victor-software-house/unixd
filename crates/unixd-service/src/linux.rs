@@ -261,23 +261,33 @@ pub(crate) fn install(
     Ok(())
 }
 
-pub(crate) fn uninstall(service: &Service) -> Result<(), InstallError> {
-    let label = service.label();
-    let units = unit_dir()?;
+pub(crate) fn list_owned_socket_units(units: &Path, label: &str) -> Vec<String> {
     let primary_socket = format!("{label}.socket");
     let extra_prefix = format!("{label}-");
+    let owner_line = format!("Service={label}.service");
     let mut matching_sockets = Vec::new();
-    if let Ok(entries) = fs::read_dir(&units) {
+    if let Ok(entries) = fs::read_dir(units) {
         for entry in entries.flatten() {
             let name = entry.file_name();
             if let Some(text) = name.to_str()
                 && (text == primary_socket
-                    || (text.starts_with(&extra_prefix) && text.ends_with(".socket")))
+                    || (text.starts_with(&extra_prefix)
+                        && text.ends_with(".socket")
+                        && fs::read_to_string(entry.path())
+                            .is_ok_and(|body| body.lines().any(|line| line == owner_line))))
             {
                 matching_sockets.push(text.to_owned());
             }
         }
     }
+    matching_sockets.sort();
+    matching_sockets
+}
+
+pub(crate) fn uninstall(service: &Service) -> Result<(), InstallError> {
+    let label = service.label();
+    let units = unit_dir()?;
+    let matching_sockets = list_owned_socket_units(&units, &label);
     if !matching_sockets.is_empty() {
         let mut disable = systemctl();
         disable.arg("disable").arg("--now");
@@ -293,4 +303,44 @@ pub(crate) fn uninstall(service: &Service) -> Result<(), InstallError> {
     remove_if_present(&units.join(format!("{label}.service")))?;
     remove_if_present(&service.socket_path()?)?;
     run(systemctl().arg("daemon-reload"))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io;
+
+    use indoc::indoc;
+
+    use super::*;
+
+    #[test]
+    fn list_owned_socket_units_ignores_sibling_services_with_shared_prefix() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        fs::write(dir.path().join("tether-v1.socket"), "[Socket]\n")?;
+        fs::write(
+            dir.path().join("tether-v1-mcp.socket"),
+            indoc! {"
+                [Socket]
+                Service=tether-v1.service
+            "},
+        )?;
+        fs::write(
+            dir.path().join("tether-v1-mcp-v1.socket"),
+            indoc! {"
+                [Socket]
+                Service=tether-v1-mcp-v1.service
+            "},
+        )?;
+
+        let owned = list_owned_socket_units(dir.path(), "tether-v1");
+        assert_eq!(
+            owned,
+            vec![
+                "tether-v1-mcp.socket".to_owned(),
+                "tether-v1.socket".to_owned(),
+            ],
+            "only the primary socket and extra sockets pointing at Service=tether-v1.service match"
+        );
+        Ok(())
+    }
 }

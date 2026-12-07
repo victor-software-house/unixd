@@ -7,6 +7,10 @@ use std::{error, fmt, io};
 
 use crate::private::PathError;
 
+/// Default named activation socket key used by `launchd` (`Sockets`) and
+/// `systemd --user` (`FileDescriptorName=`).
+pub const DEFAULT_SOCKET_NAME: &str = "Listener";
+
 /// A named, non-blocking, `O_CLOEXEC`, permission-verified listening socket
 /// adopted from the platform service manager (`launchd` or `systemd --user`).
 #[derive(Debug)]
@@ -67,7 +71,7 @@ impl From<PathError> for ActivationError {
     fn from(error: PathError) -> Self {
         match error {
             PathError::Io(io_error) => Self::Io(io_error),
-            PathError::UnsafePath | _ => Self::UnsafePath,
+            PathError::UnsafePath => Self::UnsafePath,
         }
     }
 }
@@ -243,7 +247,7 @@ mod linux {
     #[derive(Debug)]
     struct StashState {
         activated: bool,
-        entries: Vec<(String, OwnedFd)>,
+        entries: Vec<(String, UnixListener)>,
     }
 
     static STASH: Mutex<Option<StashState>> = Mutex::new(None);
@@ -264,22 +268,25 @@ mod linux {
                 return Err(ActivationError::SocketNotFound(wanted.to_owned()));
             }
         }
+        // Verify and configure every matching descriptor in place before
+        // removing anything from the stash so a failure never drops or closes
+        // listeners that systemd passed only once.
+        for (name, listener) in &state.entries {
+            if names.contains(&name.as_str()) {
+                verify_activated_socket(listener)?;
+                listener.set_nonblocking(true)?;
+            }
+        }
         let mut adopted = Vec::with_capacity(names.len());
         for &wanted in names {
-            let mut matched = Vec::new();
             let mut index = 0;
             while index < state.entries.len() {
                 if state.entries[index].0 == wanted {
-                    matched.push(state.entries.remove(index));
+                    let (name, listener) = state.entries.remove(index);
+                    adopted.push(ActivatedSocket { name, listener });
                 } else {
                     index += 1;
                 }
-            }
-            for (name, fd) in matched {
-                let listener = UnixListener::from(fd);
-                verify_activated_socket(&listener)?;
-                listener.set_nonblocking(true)?;
-                adopted.push(ActivatedSocket { name, listener });
             }
         }
         drop(guard);
@@ -376,7 +383,7 @@ mod linux {
                 .filter(|item| !item.is_empty())
                 .unwrap_or("unknown")
                 .to_owned();
-            entries.push((name, owned));
+            entries.push((name, UnixListener::from(owned)));
         }
 
         Ok(StashState {
