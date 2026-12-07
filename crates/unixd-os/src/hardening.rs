@@ -36,6 +36,13 @@ pub fn harden_process() -> io::Result<()> {
 /// [`deny_debugger_attach`] in debug or `allow-debug` builds.
 const ALLOW_DEBUG_ENV: &str = "UNIXD_ALLOW_DEBUG";
 
+/// Whether `UNIXD_ALLOW_DEBUG=1` is honored by [`deny_debugger_attach`].
+#[derive(Clone, Copy)]
+enum DebugBypass {
+    Allowed,
+    Denied,
+}
+
 /// Prevents debuggers from attaching to the current process.
 ///
 /// On macOS this calls `ptrace(PT_DENY_ATTACH, 0, 0, 0)`. Only builds compiled
@@ -49,9 +56,20 @@ const ALLOW_DEBUG_ENV: &str = "UNIXD_ALLOW_DEBUG";
 /// # Errors
 ///
 /// Returns an OS I/O error if macOS `ptrace(PT_DENY_ATTACH)` fails.
+#[cfg_attr(
+    not(target_os = "macos"),
+    expect(
+        clippy::unnecessary_wraps,
+        reason = "macOS returns io::Result from ptrace(PT_DENY_ATTACH)"
+    )
+)]
 pub fn deny_debugger_attach() -> io::Result<()> {
-    let allow_bypass = cfg!(debug_assertions) || cfg!(feature = "allow-debug");
-    if should_bypass_debugger_deny(env::var_os(ALLOW_DEBUG_ENV).as_deref(), allow_bypass) {
+    let policy = if cfg!(debug_assertions) || cfg!(feature = "allow-debug") {
+        DebugBypass::Allowed
+    } else {
+        DebugBypass::Denied
+    };
+    if should_bypass_debugger_deny(env::var_os(ALLOW_DEBUG_ENV).as_deref(), policy) {
         return Ok(());
     }
     #[cfg(target_os = "macos")]
@@ -64,8 +82,8 @@ pub fn deny_debugger_attach() -> io::Result<()> {
     }
 }
 
-fn should_bypass_debugger_deny(env_val: Option<&OsStr>, allow_bypass: bool) -> bool {
-    allow_bypass && env_val == Some(OsStr::new("1"))
+fn should_bypass_debugger_deny(env_val: Option<&OsStr>, policy: DebugBypass) -> bool {
+    matches!(policy, DebugBypass::Allowed) && env_val == Some(OsStr::new("1"))
 }
 
 #[cfg(target_os = "macos")]
@@ -193,14 +211,26 @@ pub fn detach_session() -> io::Result<()> {
 mod tests {
     use std::ffi::OsStr;
 
-    use super::should_bypass_debugger_deny;
+    use super::{DebugBypass, should_bypass_debugger_deny};
 
     #[test]
     fn bypass_env_requires_debug_or_feature_and_exact_one() {
-        assert!(should_bypass_debugger_deny(Some(OsStr::new("1")), true));
-        assert!(!should_bypass_debugger_deny(Some(OsStr::new("1")), false));
-        assert!(!should_bypass_debugger_deny(Some(OsStr::new("0")), true));
-        assert!(!should_bypass_debugger_deny(Some(OsStr::new("true")), true));
-        assert!(!should_bypass_debugger_deny(None, true));
+        assert!(should_bypass_debugger_deny(
+            Some(OsStr::new("1")),
+            DebugBypass::Allowed
+        ));
+        assert!(!should_bypass_debugger_deny(
+            Some(OsStr::new("1")),
+            DebugBypass::Denied
+        ));
+        assert!(!should_bypass_debugger_deny(
+            Some(OsStr::new("0")),
+            DebugBypass::Allowed
+        ));
+        assert!(!should_bypass_debugger_deny(
+            Some(OsStr::new("true")),
+            DebugBypass::Allowed
+        ));
+        assert!(!should_bypass_debugger_deny(None, DebugBypass::Allowed));
     }
 }
