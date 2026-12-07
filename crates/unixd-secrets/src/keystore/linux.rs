@@ -252,9 +252,11 @@ fn is_direct_child(target: KeyringTarget, serial: i32) -> Result<bool, KeystoreE
             continue;
         }
         buf.truncate(actual);
-        return Ok(buf.chunks_exact(size_of::<i32>()).any(|chunk| {
-            <[u8; 4]>::try_from(chunk).is_ok_and(|bytes| i32::from_ne_bytes(bytes) == serial)
-        }));
+        return Ok(buf
+            .as_chunks::<{ size_of::<i32>() }>()
+            .0
+            .iter()
+            .any(|&bytes| i32::from_ne_bytes(bytes) == serial));
     }
 
     Err(KeystoreError::Io(io::Error::new(
