@@ -333,7 +333,7 @@ pub(super) fn requirement_for_policy(policy: &PeerPolicy) -> Option<String> {
             entitlement,
         } => (is_valid_team_id(team_id) && is_valid_identifier(entitlement)).then(|| {
             format!(
-                r#"{DEVELOPER_ID_BASE} and certificate leaf[subject.OU] = "{team_id}" and entitlement["{entitlement}"]"#
+                r#"{DEVELOPER_ID_BASE} and certificate leaf[subject.OU] = "{team_id}" and entitlement["{entitlement}"] = true"#
             )
         }),
         PeerPolicy::RequireCdHash(digest) => matches!(digest.len(), 20 | 32).then(|| {

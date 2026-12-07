@@ -55,8 +55,8 @@ fn requirement_for_policy_binds_developer_id_and_rejects_malformed_inputs() {
         "entitlement policy must bind Team ID"
     );
     assert!(
-        ent.contains(r#"entitlement["com.apple.security.app-sandbox"]"#),
-        "entitlement policy must check entitlement"
+        ent.contains(r#"entitlement["com.apple.security.app-sandbox"] = true"#),
+        "entitlement policy must require boolean true"
     );
 
     let cdhash = requirement_for_policy(&PeerPolicy::RequireCdHash(vec![0xab; 20]))
