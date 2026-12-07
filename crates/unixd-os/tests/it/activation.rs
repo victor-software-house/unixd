@@ -66,24 +66,35 @@ fn run_linux_named_activation_child() {
         env::set_var("LISTEN_PID", process::id().to_string());
     }
     let adopted = activate_named_sockets(&["rpc", "mcp"]).unwrap();
-    assert_eq!(adopted.len(), 2);
-    assert_eq!(adopted[0].name, "rpc");
-    assert_eq!(adopted[1].name, "mcp");
+    assert_eq!(adopted.len(), 2, "expected both rpc and mcp descriptors");
+    assert_eq!(adopted[0].name, "rpc", "first adopted socket name");
+    assert_eq!(adopted[1].name, "mcp", "second adopted socket name");
 
     // All LISTEN_* variables must be cleared so child processes never inherit
     // them.
-    assert!(env::var_os("LISTEN_PID").is_none());
-    assert!(env::var_os("LISTEN_FDS").is_none());
-    assert!(env::var_os("LISTEN_FDNAMES").is_none());
+    assert!(
+        env::var_os("LISTEN_PID").is_none(),
+        "LISTEN_PID must be cleared after adoption"
+    );
+    assert!(
+        env::var_os("LISTEN_FDS").is_none(),
+        "LISTEN_FDS must be cleared after adoption"
+    );
+    assert!(
+        env::var_os("LISTEN_FDNAMES").is_none(),
+        "LISTEN_FDNAMES must be cleared after adoption"
+    );
 
     // Both listeners must be non-blocking and accept connections.
     assert_eq!(
         adopted[0].listener.accept().unwrap_err().kind(),
-        ErrorKind::WouldBlock
+        ErrorKind::WouldBlock,
+        "rpc listener must be non-blocking"
     );
     assert_eq!(
         adopted[1].listener.accept().unwrap_err().kind(),
-        ErrorKind::WouldBlock
+        ErrorKind::WouldBlock,
+        "mcp listener must be non-blocking"
     );
 
     let rpc_path = adopted[0]
@@ -107,7 +118,10 @@ fn run_linux_named_activation_child() {
 
     // Requesting an absent name fails with SocketNotFound.
     let missing = activate_named_sockets(&["missing"]).unwrap_err();
-    assert!(matches!(missing, ActivationError::SocketNotFound(ref n) if n == "missing"));
+    assert!(
+        matches!(missing, ActivationError::SocketNotFound(ref n) if n == "missing"),
+        "absent socket name must return SocketNotFound, got {missing:?}"
+    );
 }
 
 #[cfg(target_os = "linux")]
