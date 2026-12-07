@@ -157,7 +157,7 @@ impl<H: RpcHandler + 'static> RpcServer<H> {
             }));
         }
 
-        let mut listener_armed = true;
+        let mut listener_state = ListenerState::Armed;
         let mut loop_ctx = AcceptLoop {
             listener: &listener,
             wake_rx: &mut wake_rx,
@@ -167,11 +167,11 @@ impl<H: RpcHandler + 'static> RpcServer<H> {
             capacity,
             lifecycle,
             shutdown,
-            listener_armed: &mut listener_armed,
+            listener_state: &mut listener_state,
         };
         let run_result = loop_ctx.run();
 
-        if listener_armed {
+        if listener_state == ListenerState::Armed {
             let _ = poller.deregister(listener.as_fd());
         }
         drop(listener);
@@ -197,6 +197,12 @@ impl<H: RpcHandler + 'static> RpcServer<H> {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ListenerState {
+    Armed,
+    Paused,
+}
+
 struct AcceptLoop<'a> {
     listener: &'a UnixListener,
     wake_rx: &'a mut UnixStream,
@@ -206,10 +212,27 @@ struct AcceptLoop<'a> {
     capacity: usize,
     lifecycle: Lifecycle,
     shutdown: &'a Shutdown,
-    listener_armed: &'a mut bool,
+    listener_state: &'a mut ListenerState,
 }
 
 impl AcceptLoop<'_> {
+    fn sync_listener_interest(&mut self, desired: ListenerState) -> io::Result<()> {
+        match (*self.listener_state, desired) {
+            (ListenerState::Paused, ListenerState::Armed) => {
+                self.poller
+                    .register(self.listener.as_fd(), TOKEN_LISTENER, Interest::READ)?;
+                *self.listener_state = ListenerState::Armed;
+            }
+            (ListenerState::Armed, ListenerState::Paused) => {
+                self.poller.deregister(self.listener.as_fd())?;
+                *self.listener_state = ListenerState::Paused;
+            }
+            (ListenerState::Armed, ListenerState::Armed)
+            | (ListenerState::Paused, ListenerState::Paused) => {}
+        }
+        Ok(())
+    }
+
     fn run(&mut self) -> io::Result<()> {
         let mut events: Vec<Event> = Vec::with_capacity(16);
         let mut idle_since = Some(Instant::now());
@@ -235,8 +258,12 @@ impl AcceptLoop<'_> {
             } else {
                 idle_since = None;
             }
-            let accept_open = current_active < self.capacity;
-            sync_listener_interest(self.poller, self.listener, self.listener_armed, accept_open)?;
+            let desired = if current_active < self.capacity {
+                ListenerState::Armed
+            } else {
+                ListenerState::Paused
+            };
+            self.sync_listener_interest(desired)?;
             let timeout = poll_timeout(idle_since, self.lifecycle.idle_timeout, self.shutdown);
             if let Err(err) = self.poller.wait(&mut events, timeout) {
                 if err.kind() != ErrorKind::Interrupted {
@@ -275,22 +302,6 @@ impl AcceptLoop<'_> {
         }
         Ok(())
     }
-}
-
-fn sync_listener_interest(
-    poller: &mut Poller,
-    listener: &UnixListener,
-    listener_armed: &mut bool,
-    accept_open: bool,
-) -> io::Result<()> {
-    if accept_open && !*listener_armed {
-        poller.register(listener.as_fd(), TOKEN_LISTENER, Interest::READ)?;
-        *listener_armed = true;
-    } else if !accept_open && *listener_armed {
-        poller.deregister(listener.as_fd())?;
-        *listener_armed = false;
-    }
-    Ok(())
 }
 
 struct DrainTracker {
