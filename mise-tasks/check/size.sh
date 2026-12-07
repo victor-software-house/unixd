@@ -10,7 +10,7 @@ fi
 
 config="$(cargo metadata --format-version 1 --no-deps --locked | jq -c '.metadata.size // empty')"
 if [[ -z "${config}" ]]; then
-  for features in "client" "mux" "rpc" "client,cache" "client,service" "client,secrets" "client,tokio"; do
+  for features in "client" "mux" "rpc" "client,cache" "client,service" "client,secrets" "client,mcp" "client,tokio"; do
     binary="$(cargo build --locked --release --package unixd --example size \
       --no-default-features --features "${features}" --message-format json-render-diagnostics |
       jq -r 'select(.reason == "compiler-artifact" and .target.name == "size") | .executable')"

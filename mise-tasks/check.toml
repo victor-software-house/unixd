@@ -6,6 +6,7 @@
   "! cargo tree --locked -p unixd-cache --edges normal | grep -q 'tokio'",
   "! cargo tree --locked -p unixd-service --edges normal | grep -q 'tokio'",
   "! cargo tree --locked -p unixd-secrets --edges normal | grep -q 'tokio'",
+  "! cargo tree --locked -p unixd-mcp --edges normal | grep -q 'tokio'",
   "! cargo tree --locked -p unixd --edges normal | grep -q 'tokio'",
   "! cargo tree --locked -p unixd --edges normal | grep -q 'signal-hook'",
 ] }

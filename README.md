@@ -10,11 +10,12 @@ Thin clients link only `unixd-os` and `unixd-protocol` (no server threads, no To
 | Crate | Role | Async runtime | Docs |
 |:--|:--|:--|:--|
 | [`unixd`](crates/unixd/README.md) | Facade plus sync `Mux`, `RpcServer`, `RpcClient`, `Connector`, `ReconnectingLink`, `SingleFlight` | None by default | [docs.rs](https://docs.rs/unixd) |
-| [`unixd-os`](crates/unixd-os/README.md) | `RuntimeDir`, `SocketKey`, private sockets and files, verified locks, `SpawnSpec`, hardening, `Clock`, `Shutdown`, `Duration` | None | [docs.rs](https://docs.rs/unixd-os) |
+| [`unixd-os`](crates/unixd-os/README.md) | `RuntimeDir`, `SocketKey`, `Poller`, `PeerPolicy`, named activation, `ActivityTransaction`, private sockets and files, verified locks, `SpawnSpec`, hardening, `Clock`, `Shutdown`, `Duration` | None | [docs.rs](https://docs.rs/unixd-os) |
 | [`unixd-protocol`](crates/unixd-protocol/README.md) | `ProtocolRange`, externally-tagged envelopes, `FrameCodec` (`Ndjson`, `LengthPrefixed`), 64 KiB `FrameStream`, `FrameBuffer`, `Limits` | None | [docs.rs](https://docs.rs/unixd-protocol) |
 | [`unixd-cache`](crates/unixd-cache/README.md) | Bounded on-disk response cache with two freshness horizons and cross-process key locks | None | [docs.rs](https://docs.rs/unixd-cache) |
-| [`unixd-service`](crates/unixd-service/README.md) | `launchd` and `systemd --user` unit install with `env` and verified stdin activation | None | [docs.rs](https://docs.rs/unixd-service) |
+| [`unixd-service`](crates/unixd-service/README.md) | `launchd` and `systemd --user` named socket activation, `SMAppService` bundled agents, and dual-slot `upgrade_handoff` | None | [docs.rs](https://docs.rs/unixd-service) |
 | [`unixd-secrets`](crates/unixd-secrets/README.md) | In-memory zeroized `SecretStore` with epoch fencing and core-dump hardening | None | [docs.rs](https://docs.rs/unixd-secrets) |
+| [`unixd-mcp`](crates/unixd-mcp/README.md) | Streamable HTTP MCP over Unix sockets, shared loopback router with `Host`/`Origin`/bearer defenses, and stateless stdio bridge | None | [docs.rs](https://docs.rs/unixd-mcp) |
 | [`unixd-tokio`](crates/unixd-tokio/README.md) | `Semaphore`-bounded `AsyncRpcServer`, native `AsyncRpcClient`, lock-safe `AsyncSingleFlight`, `AsyncFrameStream` | Tokio | [docs.rs](https://docs.rs/unixd-tokio) |
 
 Dependency boundaries are enforced mechanically by `cargo-deny` `wrappers` and `mise run check:runtime-free`.
@@ -27,6 +28,7 @@ Dependency boundaries are enforced mechanically by `cargo-deny` `wrappers` and `
 | Persistent push session daemon | `unixd = { default-features = false, features = ["mux"] }` | Single-threaded `kqueue`/`epoll` `Mux`, `HubHandle`, `Connector`, `AutoStart`, `ReconnectingLink` |
 | Sync one-shot RPC daemon | `unixd = { default-features = false, features = ["rpc"] }` | Bounded worker-pool `RpcServer`, `RpcClient`, `SingleFlight` |
 | Async secret or broker daemon | `unixd = { default-features = false, features = ["tokio", "service", "secrets"] }` | `AsyncRpcServer`, `AsyncRpcClient`, `AsyncSingleFlight`, `launchd`/`systemd`, `SecretStore` |
+| Single-daemon Streamable HTTP MCP tool or router | `unixd = { default-features = false, features = ["mcp"] }` | `unixd-mcp`, `unixd-secrets`, `unixd-os` (zero Tokio) |
 | Direct CLI disk cache (no daemon) | `unixd-cache` | `unixd-os`, `sha2`, `serde`, `serde_json`, `tempfile` |
 
 ## Adding to a project

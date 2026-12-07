@@ -12,6 +12,8 @@ packages:
 patterns:
   unixd-cache:
     match: 'unixd-cache = { path = "crates/unixd-cache", version = "={version}"'
+  unixd-mcp:
+    match: 'unixd-mcp = { path = "crates/unixd-mcp", version = "={version}"'
   unixd-os:
     match: 'unixd-os = { path = "crates/unixd-os", version = "={version}"'
   unixd-protocol:
@@ -28,6 +30,7 @@ pins:
     package: unixd
     patterns:
       - unixd-cache
+      - unixd-mcp
       - unixd-os
       - unixd-protocol
       - unixd-secrets

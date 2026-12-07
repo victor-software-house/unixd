@@ -2,6 +2,7 @@
 members = [
   "crates/unixd",
   "crates/unixd-cache",
+  "crates/unixd-mcp",
   "crates/unixd-os",
   "crates/unixd-protocol",
   "crates/unixd-secrets",
@@ -37,6 +38,7 @@ tokio = { version = "1.54.1", default-features = false }
 tokio-util = { version = "0.7.20", default-features = false }
 tracing = { version = "0.1.44", default-features = false, features = ["std"] }
 unixd-cache = { path = "crates/unixd-cache", version = "=0.0.7", default-features = false }
+unixd-mcp = { path = "crates/unixd-mcp", version = "=0.0.7", default-features = false }
 unixd-os = { path = "crates/unixd-os", version = "=0.0.7", default-features = false }
 unixd-protocol = { path = "crates/unixd-protocol", version = "=0.0.7", default-features = false }
 unixd-secrets = { path = "crates/unixd-secrets", version = "=0.0.7", default-features = false }

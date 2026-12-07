@@ -31,6 +31,15 @@ fn main() {
 
         let _ = black_box(SecretStore::<String>::new(SecretLimits::default()));
     }
+    #[cfg(feature = "mcp")]
+    {
+        use std::io;
+
+        use unixd::mcp::{BridgeConfig, HttpLimits, run_stdio_bridge};
+
+        let cfg = BridgeConfig::new(&sock).with_limits(HttpLimits::default());
+        let _ = black_box(run_stdio_bridge(&cfg, io::empty(), io::sink()));
+    }
     #[cfg(feature = "tokio")]
     {
         use unixd::AsyncRpcClient;

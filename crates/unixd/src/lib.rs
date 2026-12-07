@@ -63,6 +63,8 @@
 //!   activation, macOS `SMAppService` bundled agents, and dual-slot upgrades.
 //! - `secrets` (`unixd-secrets`): zeroized `SecretStore` with epoch fencing.
 //! - `cache` (`unixd-cache`): bounded on-disk stale-if-error cache.
+//! - `mcp` (`unixd-mcp`): zero-Tokio Streamable HTTP MCP over Unix sockets,
+//!   shared loopback router, and stateless stdio-to-UDS bridge.
 //! - `tokio` (`unixd-tokio`): `Semaphore`-bounded `AsyncRpcServer`, native
 //!   `AsyncRpcClient`, and lock-safe `AsyncSingleFlight`.
 //!
@@ -105,6 +107,10 @@ pub use startup::{BoundListener, ListenerSource, ReadyNotify, StartupError};
 #[cfg_attr(docsrs, doc(cfg(feature = "cache")))]
 #[doc(no_inline)]
 pub use unixd_cache as cache;
+#[cfg(feature = "mcp")]
+#[cfg_attr(docsrs, doc(cfg(feature = "mcp")))]
+#[doc(no_inline)]
+pub use unixd_mcp as mcp;
 #[doc(no_inline)]
 pub use unixd_os as os;
 #[doc(no_inline)]

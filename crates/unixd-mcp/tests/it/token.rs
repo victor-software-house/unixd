@@ -1,0 +1,149 @@
+//! Integration tests for bearer token persistence (`0600`), redaction,
+//! constant-time verification, and `PeerPolicy`-gated socket token export.
+
+use std::os::unix::fs::PermissionsExt as _;
+use std::time::Duration;
+use std::{fs, thread};
+
+use unixd_mcp::{
+    BearerToken, DEFAULT_TOKEN_FILENAME, TokenBackend, TokenError, TokenExportServer, TokenStorage,
+    TokenStore, constant_time_str_eq, export_token_from_socket,
+};
+use unixd_os::identity::{PeerPolicy, own_uid};
+use unixd_os::shutdown::Shutdown;
+use unixd_os::socket::bind_private_socket;
+
+use crate::common::short_private_dir;
+
+#[test]
+fn token_store_persists_0600_file_reloads_and_redacts_display() {
+    let dir = short_private_dir();
+    let storage = TokenStorage::auto(dir.path());
+    let first = TokenStore::provision_or_load(&storage).expect("provision initial token");
+    assert_eq!(
+        first.backend(),
+        TokenBackend::PrivateRuntimeFile,
+        "unsigned test build uses private runtime file"
+    );
+
+    let token_path = dir.path().join(DEFAULT_TOKEN_FILENAME);
+    let meta = fs::metadata(&token_path).expect("token file exists");
+    assert_eq!(
+        meta.permissions().mode() & 0o777,
+        0o600,
+        "token file is 0600"
+    );
+
+    let exported = first
+        .export_with_presence("test export", Duration::from_secs(1))
+        .expect("export bearer token");
+    assert_eq!(exported.expose().len(), 64, "256-bit hex token is 64 chars");
+    assert!(
+        first.verify(exported.expose()),
+        "constant-time verify matches"
+    );
+    assert!(
+        !first.verify("wrong-token"),
+        "constant-time verify rejects mismatch"
+    );
+    assert_eq!(
+        format!("{exported:?}"),
+        "BearerToken([REDACTED])",
+        "Debug redacts token"
+    );
+    assert_eq!(format!("{exported}"), "[REDACTED]", "Display redacts token");
+    assert!(
+        !format!("{first:?}").contains(exported.expose()),
+        "TokenStore Debug redacts token"
+    );
+
+    let reloaded = TokenStore::provision_or_load(&storage).expect("reload persisted token");
+    assert!(
+        reloaded.verify(exported.expose()),
+        "reloaded store keeps the persisted token"
+    );
+}
+
+#[test]
+fn bearer_token_validation_and_constant_time_eq() {
+    assert!(
+        BearerToken::try_new(String::new()).is_err(),
+        "empty token rejected"
+    );
+    assert!(
+        BearerToken::try_new("has space".to_owned()).is_err(),
+        "space rejected"
+    );
+    assert!(
+        BearerToken::try_new(format!("has{}newline", '\n')).is_err(),
+        "newline rejected"
+    );
+    assert!(
+        constant_time_str_eq("abc123", "abc123"),
+        "equal strings match"
+    );
+    assert!(
+        !constant_time_str_eq("abc123", "abc124"),
+        "different byte rejected"
+    );
+    assert!(
+        !constant_time_str_eq("abc123", "abc12"),
+        "different length rejected"
+    );
+    assert!(!constant_time_str_eq("", ""), "empty strings rejected");
+}
+
+#[test]
+fn token_export_server_serves_matching_peer_and_rejects_disallowed_peer() {
+    let dir = short_private_dir();
+    let store = TokenStore::ephemeral().expect("ephemeral token store");
+    let expected = store
+        .export_for_authorized_peer()
+        .expect("read expected token")
+        .expose()
+        .to_owned();
+
+    let allow_sock = dir.path().join("export-ok.sock");
+    let allow_listener = bind_private_socket(&allow_sock).expect("bind allow export socket");
+    let shutdown_ok = Shutdown::new();
+    let stop_ok = shutdown_ok.clone();
+    let store_ref = &store;
+    thread::scope(|scope| {
+        let handle = scope.spawn(move || {
+            let server = TokenExportServer::new(store_ref, PeerPolicy::SameUid);
+            server
+                .serve(&allow_listener, &stop_ok)
+                .expect("export server exited cleanly");
+        });
+        let fetched = export_token_from_socket(&allow_sock, Duration::from_secs(3))
+            .expect("authorized peer receives token");
+        assert!(
+            fetched.constant_time_eq(&expected),
+            "exported token matches store"
+        );
+        shutdown_ok.request();
+        handle.join().expect("join export server");
+    });
+
+    let deny_sock = dir.path().join("export-deny.sock");
+    let deny_listener = bind_private_socket(&deny_sock).expect("bind deny export socket");
+    let shutdown_deny = Shutdown::new();
+    let stop_deny = shutdown_deny.clone();
+    let foreign_uid = own_uid().saturating_add(4242);
+    thread::scope(|scope| {
+        let handle = scope.spawn(move || {
+            let server = TokenExportServer::new(store_ref, PeerPolicy::Uid(foreign_uid));
+            server
+                .serve(&deny_listener, &stop_deny)
+                .expect("deny export server exited cleanly");
+        });
+        let err = export_token_from_socket(&deny_sock, Duration::from_secs(3))
+            .expect_err("unauthorized peer must not receive token");
+        assert!(
+            matches!(err, TokenError::InvalidToken),
+            "closed socket yields InvalidToken, got {err:?}"
+        );
+        shutdown_deny.request();
+        handle.join().expect("join deny export server");
+    });
+}
