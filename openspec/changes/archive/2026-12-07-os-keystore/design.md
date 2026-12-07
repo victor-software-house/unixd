@@ -53,7 +53,7 @@ Persistent OS credential storage lives in [`unixd-secrets`][unixd-secrets] under
 - **Linking `libkeyutils` via C FFI:** breaks static musl builds and adds a system library dependency.
 - **Adding `linux-keyutils` crate:** pulls direct `libc` and `bitflags` workspace dependencies into `unixd-secrets` for three trivial kernel syscalls.
 
-[tasks]: ../../../tasks.yaml
-[contract]: ../../../docs/design/daemon-and-cache.md
-[unixd-secrets]: ../../../crates/unixd-secrets/src/lib.rs
-[unixd-mcp-macos]: ../../../crates/unixd-mcp/src/token/macos.rs
+[tasks]: ../../../../tasks.yaml
+[contract]: ../../../../docs/design/daemon-and-cache.md
+[unixd-secrets]: ../../../../crates/unixd-secrets/src/lib.rs
+[unixd-mcp-macos]: ../../../../crates/unixd-mcp/src/token/macos.rs
