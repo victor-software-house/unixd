@@ -54,7 +54,9 @@
 #![doc = document_features::document_features!()]
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
+#[path = "activation/named.rs"]
 pub mod activation;
+#[path = "activation/activity.rs"]
 pub mod activity;
 pub mod clock;
 pub mod duration;

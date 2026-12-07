@@ -16,6 +16,7 @@ use unixd_service::{
 struct SlotInstance {
     socket: PathBuf,
     stop: Arc<AtomicBool>,
+    accept_drained: Arc<AtomicBool>,
     in_flight: Arc<AtomicUsize>,
     slow_entered: Arc<(Mutex<bool>, Condvar)>,
     slow_release: Arc<(Mutex<bool>, Condvar)>,
@@ -30,19 +31,21 @@ impl SlotInstance {
         listener.set_nonblocking(true).unwrap();
 
         let stop = Arc::new(AtomicBool::new(false));
+        let accept_drained = Arc::new(AtomicBool::new(false));
         let in_flight = Arc::new(AtomicUsize::new(0));
         let slow_entered = Arc::new((Mutex::new(false), Condvar::new()));
         let slow_release = Arc::new((Mutex::new(false), Condvar::new()));
 
         let tag = slot.suffix().to_owned();
         let stop_bg = Arc::clone(&stop);
+        let drained_bg = Arc::clone(&accept_drained);
         let in_flight_bg = Arc::clone(&in_flight);
         let entered_bg = Arc::clone(&slow_entered);
         let release_bg = Arc::clone(&slow_release);
 
         let handle = thread::spawn(move || {
             let mut workers = Vec::new();
-            while !stop_bg.load(Ordering::Acquire) {
+            loop {
                 match listener.accept() {
                     Ok((mut stream, _)) => {
                         let _ = stream.set_nonblocking(false);
@@ -83,11 +86,15 @@ impl SlotInstance {
                         }));
                     }
                     Err(error) if error.kind() == ErrorKind::WouldBlock => {
+                        if stop_bg.load(Ordering::Acquire) {
+                            break;
+                        }
                         thread::sleep(Duration::from_millis(2));
                     }
                     Err(_) => break,
                 }
             }
+            drained_bg.store(true, Ordering::Release);
             for worker in workers {
                 let _ = worker.join();
             }
@@ -96,6 +103,7 @@ impl SlotInstance {
         Self {
             socket,
             stop,
+            accept_drained,
             in_flight,
             slow_entered,
             slow_release,
@@ -167,10 +175,10 @@ impl SlotController for TestController {
     }
 
     fn is_drained(&mut self, slot: Slot) -> Result<bool, InstallError> {
-        Ok(self
-            .slot_mut(slot)
-            .as_ref()
-            .is_none_or(|instance| instance.in_flight.load(Ordering::Acquire) == 0))
+        Ok(self.slot_mut(slot).as_ref().is_none_or(|instance| {
+            instance.accept_drained.load(Ordering::Acquire)
+                && instance.in_flight.load(Ordering::Acquire) == 0
+        }))
     }
 
     fn retire(&mut self, slot: Slot) -> Result<(), InstallError> {
