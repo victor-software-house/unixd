@@ -37,8 +37,8 @@ This change belongs to [UXD-012][tasks].
 2. Dependencies: zero Tokio in `unixd-os`, `unixd-service`, and `unixd`; macOS Security.framework FFI isolated in `unixd-os`; HTTP/1.1 parsing isolated in `unixd-mcp`.
 3. Compatibility: drops legacy `inetdCompatibility` and `StandardInput=socket` in favor of named socket activation across the `0.0.x` workspace before `1.0.0`.
 
-[unixd-service]: ../../../crates/unixd-service/src/lib.rs
-[unixd-os]: ../../../crates/unixd-os/src/lib.rs
-[unixd-crate]: ../../../crates/unixd/src/lib.rs
-[memory-rs]: ../../../crates/unixd-os/src/memory.rs
-[tasks]: ../../../tasks.yaml
+[unixd-service]: ../../../../crates/unixd-service/src/lib.rs
+[unixd-os]: ../../../../crates/unixd-os/src/lib.rs
+[unixd-crate]: ../../../../crates/unixd/src/lib.rs
+[memory-rs]: ../../../../crates/unixd-os/src/memory.rs
+[tasks]: ../../../../tasks.yaml
