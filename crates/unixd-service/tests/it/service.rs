@@ -2,6 +2,8 @@ use std::env;
 use std::ffi::OsString;
 use std::path::Path;
 
+#[cfg(target_os = "macos")]
+use unixd_service::ProcessType;
 use unixd_service::{InstallError, InstallOptions, Protocol, Service};
 
 #[test]
@@ -28,7 +30,7 @@ fn service_label_carries_protocol_and_rejects_oversized_socket_path() {
 
 #[cfg(target_os = "linux")]
 #[test]
-fn systemd_units_render_env_working_dir_and_restart_limits() {
+fn systemd_units_render_named_sockets_env_working_dir_and_restart_limits() {
     let service = Service::new("tether", Protocol::new(1));
     let options = InstallOptions::new()
         .with_working_dir("/srv/tether")
@@ -42,12 +44,50 @@ fn systemd_units_render_env_working_dir_and_restart_limits() {
         &options,
     )
     .unwrap();
+    assert!(socket_unit.contains("FileDescriptorName=Listener"));
     assert!(socket_unit.contains("TriggerLimitBurst=200"));
     assert!(socket_unit.contains("SocketMode=0600"));
+    assert!(!service_unit.contains("StandardInput=socket"));
     assert!(service_unit.contains("StartLimitBurst=100"));
     assert!(service_unit.contains("WorkingDirectory=/srv/tether"));
     assert!(service_unit.contains(r#"Environment="PATH=/usr/local/bin:/usr/bin""#));
     assert!(service_unit.contains(r#"Environment="FOO=a$b%%c""#));
+
+    // Multi-socket unit set emits distinct FileDescriptorName= units.
+    let multi_opts = InstallOptions::new()
+        .with_socket_name("rpc")
+        .with_extra_socket("mcp", "/run/user/1000/tether/tether-mcp.sock");
+    let (socket_units, multi_service) = unixd_service::render_systemd_unit_set(
+        &service,
+        Path::new("/run/user/1000/tether/tether-rpc.sock"),
+        Path::new("/usr/local/bin/tether"),
+        &[OsString::from("serve")],
+        &multi_opts,
+    )
+    .unwrap();
+    assert_eq!(socket_units.len(), 2);
+    assert_eq!(socket_units[0].0, "tether-v1.socket");
+    assert!(socket_units[0].1.contains("FileDescriptorName=rpc"));
+    assert_eq!(socket_units[1].0, "tether-v1-mcp.socket");
+    assert!(socket_units[1].1.contains("FileDescriptorName=mcp"));
+    assert!(socket_units[1].1.contains("Service=tether-v1.service"));
+    assert!(multi_service.contains("Requires=tether-v1.socket tether-v1-mcp.socket"));
+    assert!(!multi_service.contains("StandardInput=socket"));
+
+    // Duplicate extra socket name is rejected.
+    let dup = InstallOptions::new()
+        .with_socket_name("rpc")
+        .with_extra_socket("rpc", "/run/user/1000/tether/dup.sock");
+    assert!(matches!(
+        unixd_service::render_systemd_unit_set(
+            &service,
+            Path::new("/run/user/1000/tether/tether-rpc.sock"),
+            Path::new("/usr/local/bin/tether"),
+            &[],
+            &dup,
+        ),
+        Err(InstallError::InvalidUnitValue(_))
+    ));
 
     // Embedded newline in Environment value is rejected to prevent directive
     // injection.
@@ -100,7 +140,7 @@ fn systemd_units_render_env_working_dir_and_restart_limits() {
 
 #[cfg(target_os = "macos")]
 #[test]
-fn launchd_plist_renders_env_working_dir_and_logs() {
+fn launchd_plist_renders_named_sockets_qos_and_transactions() {
     let service = Service::new("tether", Protocol::new(1));
     let options = InstallOptions::new()
         .with_working_dir("/tmp")
@@ -115,9 +155,57 @@ fn launchd_plist_renders_env_working_dir_and_logs() {
         &options,
     )
     .unwrap();
+    assert!(!xml.contains("inetdCompatibility"));
+    assert!(xml.contains("<key>Listener</key>"));
+    assert!(xml.contains("<key>SockFamily</key>"));
+    assert!(xml.contains("<string>Unix</string>"));
+    assert!(xml.contains("<key>ProcessType</key>"));
+    assert!(xml.contains("<string>Interactive</string>"));
+    assert!(xml.contains("<key>EnablePressuredExit</key>"));
+    assert!(xml.contains("<key>EnableTransactions</key>"));
     assert!(xml.contains("EnvironmentVariables"));
     assert!(xml.contains("/usr/local/bin:/usr/bin"));
     assert!(xml.contains("WorkingDirectory"));
     assert!(xml.contains("StandardOutPath"));
     assert!(xml.contains("StandardErrorPath"));
+
+    // Custom QoS, disabled pressured exit, bundle ID, and multiple named
+    // sockets.
+    let custom = InstallOptions::new()
+        .with_process_type(ProcessType::Background)
+        .without_pressured_exit()
+        .with_associated_bundle_id("com.example.tether")
+        .with_socket_name("rpc")
+        .with_extra_socket("mcp", "/tmp/tether-mcp.sock");
+    let custom_xml = unixd_service::render_launchd_plist(
+        &service,
+        Path::new("/tmp/tether-rpc.sock"),
+        Path::new("/usr/local/bin/tether"),
+        &[OsString::from("serve")],
+        &custom,
+    )
+    .unwrap();
+    assert!(custom_xml.contains("<string>Background</string>"));
+    assert!(!custom_xml.contains("EnablePressuredExit"));
+    assert!(!custom_xml.contains("EnableTransactions"));
+    assert!(custom_xml.contains("AssociatedBundleIdentifiers"));
+    assert!(custom_xml.contains("com.example.tether"));
+    assert!(custom_xml.contains("<key>rpc</key>"));
+    assert!(custom_xml.contains("<key>mcp</key>"));
+
+    // Omitting ProcessType works.
+    let no_qos = InstallOptions::new().without_process_type();
+    let no_qos_xml = unixd_service::render_launchd_plist(
+        &service,
+        Path::new("/tmp/tether-v1.sock"),
+        Path::new("/usr/local/bin/tether"),
+        &[],
+        &no_qos,
+    )
+    .unwrap();
+    assert!(!no_qos_xml.contains("ProcessType"));
+
+    // Objective-C SMAppService shim status queries execute cleanly.
+    let _ = unixd_service::bundled_agent_status("com.example.nonexistent.plist");
+    let _ = unixd_service::legacy_plist_status(Path::new("/tmp/nonexistent-unixd-agent.plist"));
 }

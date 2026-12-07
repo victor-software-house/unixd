@@ -8,6 +8,9 @@ use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::{env, error, fmt, fs, io, path};
 
+use unixd_os::activation::{
+    ActivationError, DEFAULT_SOCKET_NAME, activate_named_socket, activate_named_sockets,
+};
 use unixd_os::hardening::{detach_session, raise_nofile_limit};
 use unixd_os::lock::{InstanceLock, LockError};
 use unixd_os::private::{PathError, ensure_private_dir};
@@ -32,12 +35,20 @@ pub enum ReadyNotify {
 /// How a daemon obtains its listening Unix socket.
 #[derive(Debug)]
 pub enum ListenerSource {
-    /// Adopt and verify the listening socket passed on standard input by
-    /// `launchd` (`inetdCompatibility` `Wait = true`) or `systemd --user`
-    /// (`StandardInput=socket`). Verifies `0600` socket permissions inside a
-    /// `0700` user-owned directory, moves to `/`, raises `RLIMIT_NOFILE`, and
-    /// never unlinks the socket on exit.
+    /// Adopt and verify the primary listening socket from `launchd` or
+    /// `systemd --user`. Tries named activation under
+    /// [`crate::DEFAULT_SOCKET_NAME`] (`"Listener"`) first and falls back to
+    /// legacy standard-input activation (`inetdCompatibility` /
+    /// `StandardInput=socket`) when no named descriptor was passed. Use
+    /// [`Self::ActivatedNamed`] for custom socket names.
     Activated,
+    /// Adopt and verify one named listening socket from `launchd`
+    /// (`launch_activate_socket`) or `systemd --user` (`LISTEN_PID`,
+    /// `LISTEN_FDS`, `LISTEN_FDNAMES`) without reading or modifying fd `0`.
+    /// Verifies `0600` socket permissions inside a `0700` user-owned directory,
+    /// moves to `/`, raises `RLIMIT_NOFILE`, sets `O_CLOEXEC` and non-blocking
+    /// mode, and never unlinks the socket on exit.
+    ActivatedNamed(String),
     /// Bind and own a private `0600` socket inside a `0700` runtime directory
     /// under a verified `daemon.lock` instance lock with host listen backlog.
     /// Unlinks the socket on clean exit while still holding the lock.
@@ -69,23 +80,83 @@ impl ListenerSource {
         }
     }
 
+    /// Adopts one named socket from the platform service manager without
+    /// touching standard input.
+    pub fn activated_named(name: impl Into<String>) -> Self {
+        Self::ActivatedNamed(name.into())
+    }
+
+    /// Adopts a set of named sockets (for example `&["rpc", "mcp"]`) from
+    /// `launchd` or `systemd --user` without reading fd `0`.
+    ///
+    /// Changes working directory to `/` and raises `RLIMIT_NOFILE` once before
+    /// verifying every adopted descriptor.
+    ///
+    /// # Errors
+    ///
+    /// [`StartupError::NotActivated`] if no activation descriptors were passed,
+    /// [`StartupError::SocketNotFound`] if any requested name is absent,
+    /// [`StartupError::UnsafePath`] if a socket fails private permission
+    /// checks, or [`StartupError::Io`] on OS failure.
+    pub fn bind_named_set(names: &[&str]) -> Result<Vec<(String, BoundListener)>, StartupError> {
+        env::set_current_dir("/")?;
+        let _ = raise_nofile_limit();
+        let sockets = activate_named_sockets(names)?;
+        Ok(sockets
+            .into_iter()
+            .map(|entry| {
+                (
+                    entry.name,
+                    BoundListener {
+                        listener: entry.listener,
+                        guard: ListenerGuard {
+                            owned_socket: None,
+                            _lock: None,
+                        },
+                    },
+                )
+            })
+            .collect())
+    }
+
     /// Acquires and binds the listening socket according to this source.
     ///
     /// # Errors
     ///
     /// [`StartupError::AlreadyRunning`] if another managed daemon holds
-    /// `daemon.lock` or answers on the socket, [`StartupError::UnsafePath`] if
-    /// the directory, lock, or activated socket is not private to the current
-    /// user, or [`StartupError::Io`] on OS failure.
+    /// `daemon.lock` or answers on the socket, [`StartupError::NotActivated`]
+    /// or [`StartupError::SocketNotFound`] for missing named activation
+    /// sockets, [`StartupError::UnsafePath`] if the directory, lock, or
+    /// activated socket is not private to the current user, or
+    /// [`StartupError::Io`] on OS failure.
     pub fn bind(self) -> Result<BoundListener, StartupError> {
         match self {
             Self::Activated => {
                 env::set_current_dir("/")?;
                 let _ = raise_nofile_limit();
-                let owned = io::stdin().as_fd().try_clone_to_owned()?;
-                let listener = UnixListener::from(owned);
-                verify_activated_socket(&listener)?;
-                listener.set_nonblocking(true)?;
+                let listener = match activate_named_socket(DEFAULT_SOCKET_NAME) {
+                    Ok(listener) => listener,
+                    Err(ActivationError::NotActivated | ActivationError::SocketNotFound(_)) => {
+                        let owned = io::stdin().as_fd().try_clone_to_owned()?;
+                        let listener = UnixListener::from(owned);
+                        verify_activated_socket(&listener)?;
+                        listener.set_nonblocking(true)?;
+                        listener
+                    }
+                    Err(error) => return Err(error.into()),
+                };
+                Ok(BoundListener {
+                    listener,
+                    guard: ListenerGuard {
+                        owned_socket: None,
+                        _lock: None,
+                    },
+                })
+            }
+            Self::ActivatedNamed(name) => {
+                env::set_current_dir("/")?;
+                let _ = raise_nofile_limit();
+                let listener = activate_named_socket(&name)?;
                 Ok(BoundListener {
                     listener,
                     guard: ListenerGuard {
@@ -210,6 +281,11 @@ impl Drop for ListenerGuard {
 pub enum StartupError {
     /// Another daemon already holds `daemon.lock` or answers on the socket.
     AlreadyRunning,
+    /// The process was not started with service-manager socket activation.
+    NotActivated,
+    /// The requested named activation socket was not passed by the service
+    /// manager.
+    SocketNotFound(String),
     /// The runtime directory, lock path, or activated socket is not private to
     /// the current user.
     UnsafePath,
@@ -221,6 +297,10 @@ impl fmt::Display for StartupError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::AlreadyRunning => f.write_str("another daemon instance is already running"),
+            Self::NotActivated => f.write_str("process has no activated sockets"),
+            Self::SocketNotFound(name) => {
+                write!(f, "activated socket `{name}` was not provided")
+            }
             Self::UnsafePath => f.write_str("runtime path is not private to the current user"),
             Self::Io(error) => write!(f, "daemon I/O failed: {error}"),
         }
@@ -231,7 +311,10 @@ impl error::Error for StartupError {
     fn source(&self) -> Option<&(dyn error::Error + 'static)> {
         match self {
             Self::Io(error) => Some(error),
-            Self::AlreadyRunning | Self::UnsafePath => None,
+            Self::AlreadyRunning
+            | Self::NotActivated
+            | Self::SocketNotFound(_)
+            | Self::UnsafePath => None,
         }
     }
 }
@@ -257,6 +340,18 @@ impl From<LockError> for StartupError {
             LockError::AlreadyHeld => Self::AlreadyRunning,
             LockError::Io(io_error) => Self::Io(io_error),
             LockError::UnsafePath | _ => Self::UnsafePath,
+        }
+    }
+}
+
+impl From<ActivationError> for StartupError {
+    fn from(error: ActivationError) -> Self {
+        match error {
+            ActivationError::NotActivated => Self::NotActivated,
+            ActivationError::SocketNotFound(name) => Self::SocketNotFound(name),
+            ActivationError::UnsafePath => Self::UnsafePath,
+            ActivationError::Io(io_error) => Self::Io(io_error),
+            _ => Self::Io(io::Error::other(error.to_string())),
         }
     }
 }

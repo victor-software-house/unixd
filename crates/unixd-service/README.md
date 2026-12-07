@@ -6,7 +6,7 @@ Service-manager unit installation (`launchd` on macOS, `systemd --user` on Linux
 
 - **Idempotent unit installation (`install`, `uninstall`):** writes `launchd` `LaunchAgent` plists or `systemd --user` `.socket`/`.service` pairs carrying the protocol version in their label and socket path.
 - **Explicit environment and working directory (`InstallOptions`):** passes `EnvironmentVariables` (macOS) or `Environment=` (Linux), `WorkingDirectory`, and stdout/stderr log paths directly in the unit without `/usr/bin/env` wrappers.
-- **Verified stdin adoption (`adopt_activated_listener`):** moves to `/`, lifts `RLIMIT_NOFILE`, adopts stdin safely, and verifies `0600` socket / `0700` user-owned directory permissions.
+- **Named socket adoption (`adopt_named_listeners` and `adopt_activated_listener`):** moves to `/`, lifts `RLIMIT_NOFILE`, adopts named descriptors (`launch_activate_socket` / `LISTEN_FDNAMES`) without reading stdin (falling back to legacy stdin only on `adopt_activated_listener`), and verifies `0600` socket / `0700` user-owned directory permissions.
 
 ## Example
 

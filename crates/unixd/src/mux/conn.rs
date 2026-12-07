@@ -6,6 +6,7 @@ use std::fmt;
 use std::os::unix::net::UnixStream;
 use std::time::Instant;
 
+use unixd_os::activity::ActivityTransaction;
 use unixd_protocol::{FrameBuffer, FrameCodec, Limits};
 
 /// Unique identifier for an admitted client within one daemon run.
@@ -44,6 +45,7 @@ pub(crate) struct Conn<C> {
     pub(crate) phase: Phase,
     pub(crate) closed: bool,
     pub(crate) want_write: bool,
+    _activity: ActivityTransaction,
 }
 
 impl<C: FrameCodec> Conn<C> {
@@ -60,6 +62,7 @@ impl<C: FrameCodec> Conn<C> {
             },
             closed: false,
             want_write: false,
+            _activity: ActivityTransaction::begin(),
         }
     }
 }

@@ -3,13 +3,14 @@
 
 use std::ffi::{c_int, c_void};
 use std::os::fd::{AsFd, AsRawFd as _, FromRawFd as _, OwnedFd};
-use std::path::PathBuf;
+use std::os::unix::ffi::OsStrExt as _;
+use std::path::{Path, PathBuf};
 use std::{fs, io};
 
 use rustix::io::Errno;
 use rustix::net::sockopt;
 
-use super::PeerIdentity;
+use super::{BinaryStatus, PeerIdentity};
 
 const SOL_SOCKET: c_int = 1;
 
@@ -18,6 +19,27 @@ const SO_PEERPIDFD: c_int = 86;
 
 #[cfg(not(any(target_arch = "sparc", target_arch = "sparc64")))]
 const SO_PEERPIDFD: c_int = 77;
+
+pub(super) fn check_process_binary(pid: u32, expected_path: Option<&Path>) -> BinaryStatus {
+    let Ok(exe) = fs::read_link(format!("/proc/{pid}/exe")) else {
+        return BinaryStatus::Unknown;
+    };
+    if exe.as_os_str().as_bytes().ends_with(b" (deleted)") {
+        return BinaryStatus::Stale {
+            reason: "executable was unlinked or replaced on disk",
+        };
+    }
+    if let Some(expected) = expected_path {
+        let expected_canon = fs::canonicalize(expected).unwrap_or_else(|_| expected.to_path_buf());
+        let live_canon = fs::canonicalize(&exe).unwrap_or(exe);
+        if live_canon != expected_canon {
+            return BinaryStatus::Stale {
+                reason: "running executable path does not match expected binary",
+            };
+        }
+    }
+    BinaryStatus::Current
+}
 
 pub(super) fn peer_uid(socket: impl AsFd) -> io::Result<u32> {
     Ok(sockopt::socket_peercred(socket)?.uid.as_raw())

@@ -19,9 +19,9 @@ Compile, format, lint, and test checks run in PR CI on Linux and macOS runners.
 
 ## 3. Native activation and dual-slot upgrades (`unixd-service` and `unixd`)
 
-- [ ] 3.1 Replace `inetdCompatibility` and `StandardInput=socket` with named `launch_activate_socket` (macOS) and `LISTEN_FDS` / `LISTEN_FDNAMES` (Linux), adding `ProcessType`, `EnablePressuredExit`, `EnableTransactions` (`ActivityTransaction`), and a small ObjC `cc` shim for `SMAppService` bundled agents and Login Items status checks in [`unixd-service`][unixd-service] and [`startup.rs`][startup-rs].
+- [x] 3.1 Replace `inetdCompatibility` and `StandardInput=socket` with named `launch_activate_socket` (macOS) and `LISTEN_FDS` / `LISTEN_FDNAMES` (Linux), adding `ProcessType`, `EnablePressuredExit`, `EnableTransactions` (`ActivityTransaction`), and a small ObjC `cc` shim for `SMAppService` bundled agents and Login Items status checks in [`unixd-service`][unixd-service] and [`startup.rs`][startup-rs].
   Verify: rendered plist/unit snapshot tests confirm named sockets and QoS keys, and activation tests adopt multiple named descriptors without touching stdin.
-- [ ] 3.2 Add dual-slot `upgrade_handoff` with atomic symlink `rename(2)`, graceful drain, and stale-binary detection (`SecCodeCheckValidity` on macOS, `/proc/<pid>/exe` on Linux).
+- [x] 3.2 Add dual-slot `upgrade_handoff` with atomic symlink `rename(2)`, graceful drain, and stale-binary detection (`SecCodeCheckValidity` on macOS, `/proc/<pid>/exe` on Linux).
   Verify: upgrade test completes in-flight requests on slot A while new clients connect to slot B with zero failed connects.
 
 ## 4. Streamable HTTP MCP router and stdio bridge (`unixd-mcp`)

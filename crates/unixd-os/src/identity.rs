@@ -11,7 +11,7 @@ use std::fmt::Write as _;
 use std::os::fd::AsFd;
 #[cfg(target_os = "linux")]
 use std::os::fd::OwnedFd;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::{error, fmt, io};
 
 use rustix::process::geteuid;
@@ -166,6 +166,44 @@ impl error::Error for PeerAuthError {
             Self::IdentityUnavailable(error) => Some(error),
             Self::UidRejected | Self::CodeSignatureRejected | Self::UnsupportedPolicy => None,
         }
+    }
+}
+
+/// Whether a running process still matches its on-disk executable.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum BinaryStatus {
+    /// Running process matches its on-disk executable (and on macOS its code
+    /// signature has not drifted from disk).
+    Current,
+    /// Running process is executing an older, unlinked, or replaced binary.
+    Stale {
+        /// Short static explanation without paths or user identifiers.
+        reason: &'static str,
+    },
+    /// Status could not be inspected (for example process exited or permission
+    /// denied).
+    Unknown,
+}
+
+/// Checks whether the running process `pid` still matches its on-disk
+/// executable (and, when `expected_path` is provided, matches that canonical
+/// executable path).
+///
+/// On Linux inspects `/proc/<pid>/exe` for the kernel ` (deleted)` suffix or a
+/// canonical path mismatch. On macOS resolves `proc_pidpath(pid)` and validates
+/// the running process's `SecCode` via `SecCodeCheckValidity`, treating
+/// `errSecCSStaticCodeChanged` (`-67034`) or a path mismatch as
+/// [`BinaryStatus::Stale`].
+#[must_use]
+pub fn check_process_binary(pid: u32, expected_path: Option<&Path>) -> BinaryStatus {
+    #[cfg(target_os = "linux")]
+    {
+        linux::check_process_binary(pid, expected_path)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        macos::check_process_binary(pid, expected_path)
     }
 }
 

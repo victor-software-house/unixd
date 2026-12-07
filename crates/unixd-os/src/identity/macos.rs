@@ -5,11 +5,12 @@
 use std::ffi::{OsString, c_int, c_void};
 use std::os::fd::{AsFd, AsRawFd as _};
 use std::os::unix::ffi::OsStringExt as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::{fs, io, ptr, slice};
 
 use super::{
-    AuditToken, PeerAuthError, PeerIdentity, PeerPolicy, encode_hex, requirement_for_policy,
+    AuditToken, BinaryStatus, PeerAuthError, PeerIdentity, PeerPolicy, encode_hex,
+    requirement_for_policy,
 };
 
 const SOL_LOCAL: c_int = 0;
@@ -22,7 +23,9 @@ const K_SEC_CS_SIGNING_INFORMATION: u32 = 1 << 1;
 const K_SEC_CODE_SIGNATURE_ADHOC: u32 = 0x0002;
 const K_SEC_CODE_SIGNATURE_RUNTIME: u32 = 0x10000;
 const K_CF_STRING_ENCODING_UTF8: u32 = 0x0800_0100;
+const K_CF_NUMBER_SINT32_TYPE: isize = 3;
 const K_CF_NUMBER_SINT64_TYPE: isize = 4;
+const ERR_SEC_CS_STATIC_CODE_CHANGED: OSStatus = -67034;
 
 type OSStatus = i32;
 type CFIndex = isize;
@@ -76,6 +79,11 @@ unsafe extern "C" {
         encoding: u32,
         is_external_representation: u8,
     ) -> CFStringRef;
+    fn CFNumberCreate(
+        allocator: CFAllocatorRef,
+        the_type: isize,
+        value_ptr: *const c_void,
+    ) -> CFNumberRef;
     fn CFNumberGetValue(number: CFNumberRef, the_type: isize, value_ptr: *mut c_void) -> u8;
     fn CFNumberGetTypeID() -> CFTypeID;
 }
@@ -83,6 +91,7 @@ unsafe extern "C" {
 #[link(name = "Security", kind = "framework")]
 unsafe extern "C" {
     static kSecGuestAttributeAudit: CFStringRef;
+    static kSecGuestAttributePid: CFStringRef;
     static kSecCodeInfoFlags: CFStringRef;
     static kSecCodeInfoUnique: CFStringRef;
 
@@ -138,6 +147,96 @@ impl Drop for CfOwned {
             CFRelease(self.0);
         }
     }
+}
+
+pub(super) fn check_process_binary(pid: u32, expected_path: Option<&Path>) -> BinaryStatus {
+    let Some(live_path) = resolve_pid_path(pid) else {
+        return BinaryStatus::Unknown;
+    };
+    if !live_path.exists() {
+        return BinaryStatus::Stale {
+            reason: "executable was unlinked on disk",
+        };
+    }
+    if let Some(expected) = expected_path {
+        let expected_canon = fs::canonicalize(expected).unwrap_or_else(|_| expected.to_path_buf());
+        if live_path != expected_canon {
+            return BinaryStatus::Stale {
+                reason: "running executable path does not match expected binary",
+            };
+        }
+    }
+    if let Some(code) = copy_guest_for_pid(pid)
+        && check_static_code_changed(&code)
+    {
+        return BinaryStatus::Stale {
+            reason: "on-disk code signature changed",
+        };
+    }
+    BinaryStatus::Current
+}
+
+#[expect(
+    unsafe_code,
+    reason = "resolves running macOS SecCodeRef for a PID via Security.framework"
+)]
+fn copy_guest_for_pid(pid: u32) -> Option<CfOwned> {
+    let raw_pid = i32::try_from(pid).ok()?;
+    // SAFETY: `raw_pid` is a valid 32-bit signed integer matching
+    // `K_CF_NUMBER_SINT32_TYPE`.
+    let num = CfOwned::from_non_null(unsafe {
+        CFNumberCreate(
+            ptr::null(),
+            K_CF_NUMBER_SINT32_TYPE,
+            (&raw const raw_pid).cast(),
+        )
+    })?;
+    // SAFETY: `kSecGuestAttributePid` is a constant immutable framework global.
+    let key: CFTypeRef = unsafe { kSecGuestAttributePid };
+    let val: CFTypeRef = num.as_ptr();
+    // SAFETY: `kCFTypeDictionaryKeyCallBacks` is an immutable framework global.
+    let key_callbacks: *const c_void = unsafe { &raw const kCFTypeDictionaryKeyCallBacks };
+    // SAFETY: `kCFTypeDictionaryValueCallBacks` is an immutable framework
+    // global.
+    let value_callbacks: *const c_void = unsafe { &raw const kCFTypeDictionaryValueCallBacks };
+    // SAFETY: `key` and `val` are valid single-element pointers with standard
+    // CFType dictionary callbacks.
+    let attrs = CfOwned::from_non_null(unsafe {
+        CFDictionaryCreate(
+            ptr::null(),
+            &raw const key,
+            &raw const val,
+            1,
+            key_callbacks,
+            value_callbacks,
+        )
+    })?;
+    let mut guest: SecCodeRef = ptr::null();
+    // SAFETY: `attrs` is a valid CFDictionaryRef and `guest` is a valid
+    // out-pointer.
+    let status = unsafe {
+        SecCodeCopyGuestWithAttributes(
+            ptr::null(),
+            attrs.as_ptr(),
+            K_SEC_CS_DEFAULT_FLAGS,
+            &raw mut guest,
+        )
+    };
+    (status == 0)
+        .then(|| CfOwned::from_non_null(guest))
+        .flatten()
+}
+
+#[expect(
+    unsafe_code,
+    reason = "checks whether a running SecCode's on-disk static code changed via SecCodeCheckValidity"
+)]
+fn check_static_code_changed(code: &CfOwned) -> bool {
+    // SAFETY: `code` is a valid owned SecCodeRef and null requirement checks
+    // integrity against the on-disk static code.
+    let status =
+        unsafe { SecCodeCheckValidity(code.as_ptr(), K_SEC_CS_DEFAULT_FLAGS, ptr::null()) };
+    status == ERR_SEC_CS_STATIC_CODE_CHANGED
 }
 
 pub(super) fn peer_uid(socket: impl AsFd) -> io::Result<u32> {
