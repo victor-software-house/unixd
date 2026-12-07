@@ -28,6 +28,29 @@ fn service_label_carries_protocol_and_rejects_oversized_socket_path() {
     }
 }
 
+#[test]
+fn install_error_command_display_formats_stderr() {
+    let bare = InstallError::Command {
+        argv: vec!["systemctl".to_owned(), "--user".to_owned()],
+        status: "exit status: 1".to_owned(),
+        stderr: String::new(),
+    };
+    assert_eq!(
+        bare.to_string(),
+        "`systemctl --user` failed (exit status: 1)"
+    );
+
+    let with_stderr = InstallError::Command {
+        argv: vec!["systemctl".to_owned(), "--user".to_owned()],
+        status: "exit status: 1".to_owned(),
+        stderr: "unit not found".to_owned(),
+    };
+    assert_eq!(
+        with_stderr.to_string(),
+        "`systemctl --user` failed (exit status: 1): unit not found"
+    );
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn systemd_units_render_named_sockets_env_working_dir_and_restart_limits() {

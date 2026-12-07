@@ -229,7 +229,7 @@ impl<C: FrameCodec> Connector<C> {
         #[cfg(feature = "tracing")]
         tracing::debug!("unixd.client.autostart");
         auto.spawn_and_wait(Some(spawn_deadline))?;
-        self.try_join_once(meta, spawn_deadline)?
+        self.try_join(meta, spawn_deadline, &mut |_, _| false)?
             .ok_or(ConnectError::Unavailable)
     }
 
@@ -277,44 +277,6 @@ impl<C: FrameCodec> Connector<C> {
                 }
                 Ok(Some(ConnectOutcome::DaemonNewer { min, max }))
             }
-        }
-    }
-
-    fn try_join_once<M, W>(
-        &self,
-        meta: &M,
-        deadline: Instant,
-    ) -> Result<Option<ConnectOutcome<W, C>>, ConnectError>
-    where
-        M: Serialize,
-        W: DeserializeOwned,
-    {
-        let Some(outcome) = self.try_join_raw(meta, deadline)? else {
-            return Ok(None);
-        };
-        match outcome {
-            RawJoin::Welcomed {
-                protocol,
-                client,
-                welcome,
-            } => Ok(Some(ConnectOutcome::Welcomed {
-                protocol,
-                client,
-                welcome,
-            })),
-            RawJoin::Rejected { code, message } => {
-                Ok(Some(ConnectOutcome::Rejected { code, message }))
-            }
-            RawJoin::ProtocolMismatch {
-                client: _,
-                min,
-                max,
-            } if max < self.protocol => Ok(Some(ConnectOutcome::DaemonOlder { min, max })),
-            RawJoin::ProtocolMismatch {
-                client: _,
-                min,
-                max,
-            } => Ok(Some(ConnectOutcome::DaemonNewer { min, max })),
         }
     }
 

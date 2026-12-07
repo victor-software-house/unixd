@@ -20,31 +20,31 @@ packages:
 # Keep workspace sibling exact-version pins aligned on every version bump.
 patterns:
   unixd-cache:
-    match: 'unixd-cache = { path = "crates/unixd-cache", version = "={version}" }'
+    match: 'unixd-cache = { path = "crates/unixd-cache", version = "={version}", default-features = false }'
     occurrences: once
     whole_line: true
   unixd-mcp:
-    match: 'unixd-mcp = { path = "crates/unixd-mcp", version = "={version}" }'
+    match: 'unixd-mcp = { path = "crates/unixd-mcp", version = "={version}", default-features = false }'
     occurrences: once
     whole_line: true
   unixd-os:
-    match: 'unixd-os = { path = "crates/unixd-os", version = "={version}" }'
+    match: 'unixd-os = { path = "crates/unixd-os", version = "={version}", default-features = false }'
     occurrences: once
     whole_line: true
   unixd-protocol:
-    match: 'unixd-protocol = { path = "crates/unixd-protocol", version = "={version}" }'
+    match: 'unixd-protocol = { path = "crates/unixd-protocol", version = "={version}", default-features = false }'
     occurrences: once
     whole_line: true
   unixd-secrets:
-    match: 'unixd-secrets = { path = "crates/unixd-secrets", version = "={version}" }'
+    match: 'unixd-secrets = { path = "crates/unixd-secrets", version = "={version}", default-features = false }'
     occurrences: once
     whole_line: true
   unixd-service:
-    match: 'unixd-service = { path = "crates/unixd-service", version = "={version}" }'
+    match: 'unixd-service = { path = "crates/unixd-service", version = "={version}", default-features = false }'
     occurrences: once
     whole_line: true
   unixd-tokio:
-    match: 'unixd-tokio = { path = "crates/unixd-tokio", version = "={version}" }'
+    match: 'unixd-tokio = { path = "crates/unixd-tokio", version = "={version}", default-features = false }'
     occurrences: once
     whole_line: true
 
