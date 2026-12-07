@@ -8,13 +8,24 @@ if [[ "${platform}" != "Linux-x86_64" ]]; then
   exit 0
 fi
 
+text_section_size() {
+  local binary="${1}"
+  local section size _rest
+  while read -r section size _rest; do
+    if [[ "${section}" == ".text" ]]; then
+      printf '%s\n' "${size}"
+      return 0
+    fi
+  done < <(size -A "${binary}")
+}
+
 config="$(cargo metadata --format-version 1 --no-deps --locked | jq -c '.metadata.size // empty')"
 if [[ -z "${config}" ]]; then
   for features in "client" "mux" "rpc" "client,cache" "client,service" "client,secrets" "client,mcp" "client,tokio"; do
     binary="$(cargo build --locked --release --package unixd --example size \
       --no-default-features --features "${features}" --message-format json-render-diagnostics |
       jq -r 'select(.reason == "compiler-artifact" and .target.name == "size") | .executable')"
-    text="$(size -A "${binary}" | awk '$1 == ".text" { print $2 }')"
+    text="$(text_section_size "${binary}")"
     echo "check:size: (${features}): .text ${text} bytes"
   done
   exit 0
@@ -26,7 +37,7 @@ while IFS=$'\t' read -r tier features budget; do
   binary="$(cargo build --locked --release --package unixd --example size \
     --no-default-features --features "${features}" --message-format json-render-diagnostics |
     jq -r 'select(.reason == "compiler-artifact" and .target.name == "size") | .executable')"
-  text="$(size -A "${binary}" | awk '$1 == ".text" { print $2 }')"
+  text="$(text_section_size "${binary}")"
   if [[ ! "${text}" =~ ^[0-9]+$ ]]; then
     echo "check:size: ${tier}: size -A found no .text size in ${binary}" >&2
     status=1

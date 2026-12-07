@@ -131,8 +131,8 @@ impl StartLock {
     }
 }
 
-/// Exclusive per-key lock that unlinks its lock file on [`Drop`] while still
-/// holding the kernel `flock`, so lock files exist only while held.
+/// Exclusive per-key lock that unlinks its lock file on [`Drop`] while the
+/// kernel `flock` is still active, so lock files exist only while locked.
 #[derive(Debug)]
 pub struct KeyLockGuard {
     path: PathBuf,
@@ -187,7 +187,7 @@ impl Drop for KeyLockGuard {
     }
 }
 
-/// Waits up to `deadline` for the process holding `lock_path` to release its
+/// Waits up to `deadline` for the process owning `lock_path` to release its
 /// exclusive `flock`, without spawning any detached blocking thread.
 ///
 /// Returns `Ok(true)` once the lock is released (or absent), and `Ok(false)`

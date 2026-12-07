@@ -1,4 +1,4 @@
-use super::{PeerPolicy, requirement_for_policy};
+use super::{DEVELOPER_ID_BASE, PeerPolicy, requirement_for_policy};
 
 #[test]
 fn requirement_for_policy_binds_developer_id_and_rejects_malformed_inputs() {
@@ -18,17 +18,10 @@ fn requirement_for_policy_binds_developer_id_and_rejects_malformed_inputs() {
 
     let team = requirement_for_policy(&PeerPolicy::RequireTeamId("ABCDE12345".to_owned()))
         .expect("valid team id builds requirement");
-    assert!(
-        team.contains("field.1.2.840.113635.100.6.2.6"),
-        "missing Developer ID intermediate OID"
-    );
-    assert!(
-        team.contains("field.1.2.840.113635.100.6.1.13"),
-        "missing Developer ID leaf OID"
-    );
-    assert!(
-        team.contains(r#"certificate leaf[subject.OU] = "ABCDE12345""#),
-        "missing Team ID constraint"
+    assert_eq!(
+        team,
+        format!(r#"{DEVELOPER_ID_BASE} and certificate leaf[subject.OU] = "ABCDE12345""#),
+        "Team ID policy must bind Developer ID OIDs and subject.OU"
     );
 
     let signing = requirement_for_policy(&PeerPolicy::RequireSigningId {
@@ -36,13 +29,12 @@ fn requirement_for_policy_binds_developer_id_and_rejects_malformed_inputs() {
         signing_id: "dev.example.tool".to_owned(),
     })
     .expect("valid signing policy builds requirement");
-    assert!(
-        signing.contains(r#"subject.OU] = "ABCDE12345""#),
-        "signing policy must bind Team ID"
-    );
-    assert!(
-        signing.contains(r#"identifier "dev.example.tool""#),
-        "signing policy must bind identifier"
+    assert_eq!(
+        signing,
+        format!(
+            r#"{DEVELOPER_ID_BASE} and certificate leaf[subject.OU] = "ABCDE12345" and identifier "dev.example.tool""#
+        ),
+        "signing policy must bind Team ID and identifier"
     );
 
     let ent = requirement_for_policy(&PeerPolicy::RequireEntitlement {
@@ -50,19 +42,19 @@ fn requirement_for_policy_binds_developer_id_and_rejects_malformed_inputs() {
         entitlement: "com.apple.security.app-sandbox".to_owned(),
     })
     .expect("valid entitlement policy builds requirement");
-    assert!(
-        ent.contains(r#"subject.OU] = "ABCDE12345""#),
-        "entitlement policy must bind Team ID"
-    );
-    assert!(
-        ent.contains(r#"entitlement["com.apple.security.app-sandbox"] = true"#),
-        "entitlement policy must require boolean true"
+    assert_eq!(
+        ent,
+        format!(
+            r#"{DEVELOPER_ID_BASE} and certificate leaf[subject.OU] = "ABCDE12345" and entitlement["com.apple.security.app-sandbox"] = true"#
+        ),
+        "entitlement policy must bind Team ID and require boolean true"
     );
 
     let cdhash = requirement_for_policy(&PeerPolicy::RequireCdHash(vec![0xab; 20]))
         .expect("valid SHA-1 cdhash builds requirement");
-    assert!(
-        cdhash.contains(r#"cdhash H"abababababababababababababababababababab""#),
+    assert_eq!(
+        cdhash,
+        format!(r#"{DEVELOPER_ID_BASE} and cdhash H"abababababababababababababababababababab""#),
         "CDHash policy must encode exact hex digest"
     );
 

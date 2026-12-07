@@ -6,6 +6,10 @@ message: Embedded string literal exceeds 20 lines
 note: >-
   Move embedded scripts, templates, and documents into files under src/assets/
   included from an asset module, or into fixture files under tests/fixtures/.
+ignores:
+  - "tests/fixtures/**"
+  - "crates/*/tests/fixtures/**"
+  - "crates/*/tests/it/fixtures/**"
 rule:
   all:
     - any:

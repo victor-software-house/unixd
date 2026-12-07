@@ -26,7 +26,7 @@ Compile, format, lint, and test checks run in PR CI on Linux and macOS runners.
 
 ## 4. Streamable HTTP MCP router and stdio bridge (`unixd-mcp`)
 
-- [x] 4.1 Add `crates/unixd-mcp` with local HTTP/1.1 + SSE Streamable MCP over Unix sockets, shared loopback router (`/mcp/<tool>`), strict `Host`/`Origin`/bearer-token checks (`unixd-secrets` Data Protection Keychain on signed macOS builds; `0600` runtime file on Linux), and stateless stdio-to-UDS bridge.
+- [x] 4.1 Add `crates/unixd-mcp` with local HTTP/1.1 + SSE Streamable MCP over Unix sockets and a stateless stdio-to-UDS bridge. Include a shared loopback router (`/mcp/<tool>`) with strict `Host`, `Origin`, and bearer-token checks (`unixd-secrets` Data Protection Keychain on signed macOS builds; `0600` runtime file on Linux).
   Verify: integration tests prove `Host`/`Origin`/token rejection, SSE streaming, multi-session sharing of one daemon, and clean bridge exit on stdin EOF.
 - [x] 4.2 Update [`docs/design/daemon-and-cache.md`][contract] to reflect the new crates, named activation, `Poller`, `PeerPolicy`, and `unixd-mcp`.
   Verify: `mise run specs`, `specs:budget`, `lint:prose`, and `verify` pass in CI.

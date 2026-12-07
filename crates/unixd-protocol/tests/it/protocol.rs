@@ -5,8 +5,8 @@ use std::time::{Duration, Instant};
 use serde_json::value::RawValue;
 use unixd_protocol::{
     DecodeStep, Fault, FrameBuffer, FrameCodec as _, FrameIoError, FrameStream, Hello, HelloReply,
-    LengthPrefixedCodec, Lifecycle, Limits, NdjsonCodec, Negotiation, Outcome, Protocol,
-    ProtocolRange, Refusal, RpcRequest, RpcResponse,
+    InvalidRangeError, LengthPrefixedCodec, Lifecycle, Limits, NdjsonCodec, Negotiation, Outcome,
+    Protocol, ProtocolRange, Refusal, RpcRequest, RpcResponse,
 };
 
 #[test]
@@ -22,7 +22,13 @@ fn protocol_range_negotiation_and_structured_refusals() {
         Negotiation::Admitted(Protocol::new(4))
     );
     assert_eq!(range.negotiate(Protocol::new(5)), Negotiation::ClientNewer);
-    let _ = ProtocolRange::try_new(Protocol::new(4), Protocol::new(2)).unwrap_err();
+    assert_eq!(
+        ProtocolRange::try_new(Protocol::new(4), Protocol::new(2)),
+        Err(InvalidRangeError {
+            min: Protocol::new(4),
+            max: Protocol::new(2),
+        })
+    );
 
     // Handshake envelopes round-trip without serde(flatten).
     let hello = Hello {
@@ -172,5 +178,5 @@ fn limits_and_lifecycle_deserialize_friendly_durations_and_reject_unknown() {
     assert!(!no_pressure.reclaim_on_pressure);
 
     let bad: Result<Limits, _> = serde_json::from_str(r#"{"unknown_field":1}"#);
-    let _ = bad.unwrap_err();
+    assert!(bad.unwrap_err().is_data());
 }

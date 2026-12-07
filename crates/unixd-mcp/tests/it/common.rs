@@ -256,3 +256,9 @@ pub(crate) fn bearer_header(token: &str) -> (String, String) {
 pub(crate) fn session_header(sid: &str) -> (String, String) {
     (MCP_SESSION_HEADER.to_owned(), sid.to_owned())
 }
+
+/// Seeds a `0600` file with corrupt token bytes to test concurrent repair.
+pub(crate) fn seed_corrupt_token_file(path: &Path) {
+    fs::write(path, b"corrupt\n").expect("seed corrupt token file");
+    fs::set_permissions(path, Permissions::from_mode(0o600)).expect("chmod 0600");
+}

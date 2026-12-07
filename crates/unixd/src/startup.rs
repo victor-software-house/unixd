@@ -32,7 +32,7 @@ pub enum ReadyNotify {
     Stdout,
 }
 
-/// How a daemon obtains its listening Unix socket.
+/// How a daemon gets its listening Unix socket.
 #[derive(Debug)]
 pub enum ListenerSource {
     /// Adopt and verify the primary listening socket from `launchd` or
@@ -51,9 +51,9 @@ pub enum ListenerSource {
     ActivatedNamed(String),
     /// Bind and own a private `0600` socket inside a `0700` runtime directory
     /// under a verified `daemon.lock` instance lock with host listen backlog.
-    /// Unlinks the socket on clean exit while still holding the lock.
+    /// Unlinks the socket on clean exit while the lock is still active.
     Managed {
-        /// Private runtime directory holding the socket and `daemon.lock`.
+        /// Private runtime directory containing the socket and `daemon.lock`.
         dir: PathBuf,
         /// Socket file name inside `dir` (for example `daemon.sock`).
         socket_name: String,
@@ -123,7 +123,7 @@ impl ListenerSource {
     ///
     /// # Errors
     ///
-    /// [`StartupError::AlreadyRunning`] if another managed daemon holds
+    /// [`StartupError::AlreadyRunning`] if another managed daemon locks
     /// `daemon.lock` or answers on the socket, [`StartupError::NotActivated`]
     /// or [`StartupError::SocketNotFound`] for missing named activation
     /// sockets, [`StartupError::UnsafePath`] if the directory, lock, or
@@ -250,7 +250,8 @@ impl BoundListener {
         &self.listener
     }
 
-    /// Returns the managed socket path, if this daemon owns the socket file.
+    /// Returns the managed socket path when this listener created the socket
+    /// file.
     #[must_use]
     pub fn owned_socket(&self) -> Option<&Path> {
         self.guard.owned_socket.as_deref()
@@ -279,7 +280,7 @@ impl Drop for ListenerGuard {
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum StartupError {
-    /// Another daemon already holds `daemon.lock` or answers on the socket.
+    /// Another daemon already locks `daemon.lock` or answers on the socket.
     AlreadyRunning,
     /// The process was not started with service-manager socket activation.
     NotActivated,

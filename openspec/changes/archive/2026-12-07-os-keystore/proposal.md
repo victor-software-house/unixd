@@ -6,7 +6,7 @@
 Every consumer that needs persistent per-user secrets on macOS or Linux must duplicate OS credential FFI or pull heavy third-party keyring crates:
 
 1. [`unixd-mcp`][unixd-mcp-token] carries 540 lines of macOS `Security.framework` and `CoreFoundation` FFI (`token/macos.rs` and `token/macos_cf.rs`) for Data Protection Keychain storage and `SecCodeCopySelf` Developer ID verification, hardcoded to local-only (`ThisDeviceOnly`) items.
-2. External Rust daemon and CLI consumers need the same audited pure-Rust Data Protection Keychain backend with optional iCloud Keychain synchronization (`kSecAttrSynchronizable`), zero Legacy Login Keychain or ad-hoc signing fallbacks, and matching zero-Tokio Linux backends (`$CREDENTIALS_DIRECTORY` and kernel `keyutils`).
+2. External Rust daemon and CLI consumers need the same audited pure-Rust Data Protection Keychain backend with optional iCloud Keychain synchronization (`kSecAttrSynchronizable`) and zero Legacy Login Keychain or ad-hoc signing fallbacks. They also need matching zero-Tokio Linux backends (`$CREDENTIALS_DIRECTORY` and kernel `keyutils`).
 
 Centralizing persistent OS keystores inside [`unixd-secrets`][unixd-secrets] eliminates FFI duplication across `unixd-mcp` and downstream tools while keeping `unixd-secrets` free of async runtimes and external FFI crates.
 

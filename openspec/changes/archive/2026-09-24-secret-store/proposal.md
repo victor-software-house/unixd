@@ -2,7 +2,7 @@
 
 ## Why
 
-UXD-007. A consumer may need to hold a token or a decrypted key between
+The [secret store task](../../../../tasks.yaml) adds in-memory secrets. A consumer may need to hold a token or a decrypted key between
 requests. [`unixd-cache`][disk-cache] writes every entry to disk, so a secret
 cannot go there, encrypted or not. A plain CLI run ends with the request, so
 only the daemon can keep a secret across requests.
@@ -21,14 +21,14 @@ maximum. None writes a secret to disk.
    `Debug`.
 4. Creating a store turns core dumps off, and on Linux marks the process not
    dumpable, which also keeps a debugger of the same user out.
-5. The direct path has no store; the consumer asks the daemon for a secret
+5. The direct path has no store; the consumer requests a secret from the daemon
    or goes to the secret's source.
 
 ## Capabilities
 
 ### New Capabilities
 
-- `secrets`: holding, expiring, and protecting secrets in daemon memory.
+- `secrets`: storing, expiring, and protecting secrets in daemon memory.
 
 ### Modified Capabilities
 

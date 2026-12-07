@@ -21,11 +21,11 @@
 
 ### Requirement: Single-thread poll lifecycle with zero idle wakeups
 
-`Mux` SHALL run accept, client I/O, `SIGINT`/`SIGTERM`, `Shutdown`, and `Lifecycle::idle_timeout` on one `rustix::event::poll` thread with reusable poll buffers, SHALL NOT livelock when one client's socket returns `WouldBlock` while another client is idle, and SHALL raise macOS `RLIMIT_NOFILE` to `kern.maxfilesperproc` and bind sockets with the host listen backlog.
+`Mux` SHALL run accept, client I/O, `SIGINT`/`SIGTERM`, `Shutdown`, and `Lifecycle::idle_timeout` on one `rustix::event::poll` thread with reusable poll buffers, and SHALL NOT livelock when one client's socket returns `WouldBlock` while another client is idle. It SHALL raise macOS `RLIMIT_NOFILE` to `kern.maxfilesperproc` and bind sockets with the host listen backlog.
 
 #### Scenario: Signal drain under hard deadline
 
-- **WHEN** a running daemon receives `SIGTERM` while a client holds an open connection
+- **WHEN** a running daemon receives `SIGTERM` while a client keeps an open connection
 - **THEN** the daemon stops accepting new connections, drains open connections up to `Lifecycle::drain_timeout`, and exits cleanly
 
 #### Scenario: Slow client beside idle client does not livelock Mux

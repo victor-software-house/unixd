@@ -620,11 +620,7 @@ fn sync_write_interests<C: FrameCodec>(poller: &mut Poller, conns: &mut HashMap<
     for (&token, conn) in conns.iter_mut() {
         let need_write = conn.buffer.has_pending_write();
         if need_write != conn.want_write {
-            let interest = if need_write {
-                Interest::READ_WRITE
-            } else {
-                Interest::READ
-            };
+            let interest = if need_write { Interest::READ_WRITE } else { Interest::READ };
             if poller
                 .reregister(conn.stream.as_fd(), token, interest)
                 .is_ok()

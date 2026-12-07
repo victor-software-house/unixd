@@ -4,7 +4,7 @@
 
 - [x] 1.1 Update Copier template to `v0.0.171`, regenerate mise locks, and register `UXD-010` in [`tasks.yaml`][tasks].
   - 2026-12-03 UTC: landed in [PR #80][pr-80] ([`080b60c`][merge-80]); verified by [CI run `47005065006`][ci-run] (`Static checks`, `Template`).
-- [x] 1.2 Update root [`Cargo.toml`][cargo], [`.ctl/ver.yaml`][ver], and `check:runtime-free` to cover both `unixd-cache` and default `unixd`.
+- [x] 1.2 Update root [`Cargo.toml`][cargo], [`.config/ver.yaml`][ver], and `check:runtime-free` to cover both `unixd-cache` and default `unixd`.
   - 2026-12-03 UTC: `check:runtime-free`, `deny`, and all strict workspace lints passed in [CI run `47005065006`][ci-run].
 
 ## 2. Modularize `unixd-cache`
@@ -28,7 +28,7 @@
 
 [tasks]: ../../../../tasks.yaml
 [cargo]: ../../../../Cargo.toml
-[ver]: ../../../../.ctl/ver.yaml
+[ver]: ../../../../.config/ver.yaml
 [contract]: ../../../../docs/design/daemon-and-cache.md
 [agents]: ../../../../AGENTS.md
 [pr-80]: https://github.com/victor-software-house/unixd/pull/80

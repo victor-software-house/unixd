@@ -2,10 +2,10 @@
 
 ## Why
 
-UXD-005. The first consumer coalesces concurrent identical requests, so one
+The [coalescing task](../../../../tasks.yaml) addresses duplicate work. The first consumer coalesces concurrent identical requests, so one
 upstream call serves them all. Its code does this six times, once per request
 kind, with near-identical copies, and it runs in the direct path as well as in
-the daemon ([extraction map][map]). The design asks for coalescing in the
+the daemon ([extraction map][map]). The design specifies coalescing in the
 daemon only, and for proof that the daemon and the direct path give the same
 result and leave the same cache.
 

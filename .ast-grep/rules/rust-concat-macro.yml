@@ -7,6 +7,10 @@ note: >-
   Use formatdoc! or indoc! for multiline strings instead of concat!. In
   include_str!, include_bytes!, or include!, concat! may start only with
   env!("OUT_DIR"), or env!("CARGO_MANIFEST_DIR") in test code.
+ignores:
+  - "tests/fixtures/**"
+  - "crates/*/tests/fixtures/**"
+  - "crates/*/tests/it/fixtures/**"
 rule:
   any:
     - all:
@@ -25,6 +29,51 @@ rule:
         - not:
             has:
               kind: token_tree
+              regex: |
+                (?x)^\(\s*(?:(?:core|std)::)?concat!\s*\(\s*
+                (?:(?:core|std)::)?env!\s*\(\s*
+                "(?:OUT_DIR|CARGO_MANIFEST_DIR)"\s*\)
+    - all:
+        - kind: identifier
+        - regex: '^concat$'
+        - inside:
+            kind: token_tree
+        - precedes:
+            regex: '^!$'
+            stopBy: neighbor
+        - any:
+            - not:
+                follows:
+                  regex: '^::$'
+                  stopBy: neighbor
+            - follows:
+                regex: '^::$'
+                stopBy: neighbor
+                follows:
+                  kind: identifier
+                  regex: '^(?:core|std)$'
+                  stopBy: neighbor
+        - not:
+            inside:
+              kind: token_tree
+              stopBy: neighbor
+              inside:
+                kind: macro_invocation
+                stopBy: neighbor
+                has:
+                  field: macro
+                  regex: '^(?:(?:core|std)::)?include(?:_str|_bytes)?$'
+        - not:
+            inside:
+              kind: token_tree
+              stopBy: neighbor
+              follows:
+                regex: '^!$'
+                stopBy: neighbor
+                follows:
+                  kind: identifier
+                  regex: '^include(?:_str|_bytes)?$'
+                  stopBy: neighbor
               regex: |
                 (?x)^\(\s*(?:(?:core|std)::)?concat!\s*\(\s*
                 (?:(?:core|std)::)?env!\s*\(\s*

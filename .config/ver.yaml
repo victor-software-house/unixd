@@ -1,0 +1,70 @@
+# Virtual workspace release: one shared version in root Cargo.toml,
+# published in dependency order (`unixd-os` -> `unixd-protocol` -> leaf
+# crates -> `unixd`).
+owners:
+  - any-victor
+
+release_workflow: release.yml
+
+prepare:
+  after: [cargo, update, --workspace]
+  stage: [Cargo.lock]
+
+packages:
+  - name: unixd
+    path: Cargo.toml
+    prerelease: rc
+    publish:
+      verify: false
+
+# Keep workspace sibling exact-version pins aligned on every version bump.
+patterns:
+  unixd-cache:
+    match: 'unixd-cache = { path = "crates/unixd-cache", version = "={version}" }'
+    occurrences: once
+    whole_line: true
+  unixd-mcp:
+    match: 'unixd-mcp = { path = "crates/unixd-mcp", version = "={version}" }'
+    occurrences: once
+    whole_line: true
+  unixd-os:
+    match: 'unixd-os = { path = "crates/unixd-os", version = "={version}" }'
+    occurrences: once
+    whole_line: true
+  unixd-protocol:
+    match: 'unixd-protocol = { path = "crates/unixd-protocol", version = "={version}" }'
+    occurrences: once
+    whole_line: true
+  unixd-secrets:
+    match: 'unixd-secrets = { path = "crates/unixd-secrets", version = "={version}" }'
+    occurrences: once
+    whole_line: true
+  unixd-service:
+    match: 'unixd-service = { path = "crates/unixd-service", version = "={version}" }'
+    occurrences: once
+    whole_line: true
+  unixd-tokio:
+    match: 'unixd-tokio = { path = "crates/unixd-tokio", version = "={version}" }'
+    occurrences: once
+    whole_line: true
+
+pins:
+  - file: Cargo.toml
+    package: unixd
+    patterns:
+      - unixd-cache
+      - unixd-mcp
+      - unixd-os
+      - unixd-protocol
+      - unixd-secrets
+      - unixd-service
+      - unixd-tokio
+
+tags:
+  template: "v{version}"
+
+changelog:
+  internal_authors:
+    - any-victor
+    - "github-actions[bot]"
+    - "vsh-changeset-version[bot]"

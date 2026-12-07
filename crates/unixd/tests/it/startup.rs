@@ -1,7 +1,7 @@
 //! Managed socket binding, atomic permissions, stale socket cleanup,
 //! verified instance locks, and child-process `AutoStart` convergence.
 
-use std::os::unix::fs::{PermissionsExt as _, symlink};
+use std::os::unix::fs::PermissionsExt as _;
 use std::os::unix::net::UnixListener;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -107,10 +107,7 @@ fn managed_socket_creates_private_dir_atomic_mode_and_prevents_second_instance()
 #[test]
 fn managed_startup_refuses_symlinked_runtime_dir() {
     let dir = short_tempdir();
-    let real = dir.path().join("real");
-    fs::create_dir(&real).unwrap();
-    let link = dir.path().join("link");
-    symlink(&real, &link).unwrap();
+    let link = crate::common::create_symlinked_dir(dir.path());
 
     let result = ListenerSource::Managed {
         dir: link,

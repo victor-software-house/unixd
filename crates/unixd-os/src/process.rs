@@ -24,7 +24,8 @@ const MAX_STDERR_BYTES: usize = 8 * 1024;
 /// Maximum stdout bytes buffered while waiting for the readiness line.
 const MAX_STDOUT_BYTES: usize = 4 * 1024;
 
-/// Maximum `ETXTBSY` launch retries when a binary was just replaced on disk.
+/// Maximum `ETXTBSY` launch retries when a binary was recently replaced on
+/// disk.
 const ETXTBSY_ATTEMPTS: usize = 50;
 
 /// Delay between `ETXTBSY` retries.
@@ -163,27 +164,29 @@ impl fmt::Display for SpawnError {
                 argv,
                 status,
                 stderr,
+            } if stderr.is_empty() => {
+                write!(f, "`{}` exited before ready ({status})", argv.join(" "))
+            }
+            Self::ExitedEarly {
+                argv,
+                status,
+                stderr,
             } => {
-                if stderr.is_empty() {
-                    write!(f, "`{}` exited before ready ({status})", argv.join(" "))
-                } else {
-                    write!(
-                        f,
-                        "`{}` exited before ready ({status}): {stderr}",
-                        argv.join(" ")
-                    )
-                }
+                write!(
+                    f,
+                    "`{}` exited before ready ({status}): {stderr}",
+                    argv.join(" ")
+                )
+            }
+            Self::TimedOut { argv, stderr } if stderr.is_empty() => {
+                write!(f, "`{}` did not become ready in time", argv.join(" "))
             }
             Self::TimedOut { argv, stderr } => {
-                if stderr.is_empty() {
-                    write!(f, "`{}` did not become ready in time", argv.join(" "))
-                } else {
-                    write!(
-                        f,
-                        "`{}` did not become ready in time: {stderr}",
-                        argv.join(" ")
-                    )
-                }
+                write!(
+                    f,
+                    "`{}` did not become ready in time: {stderr}",
+                    argv.join(" ")
+                )
             }
             Self::Io(error) => write!(f, "child readiness I/O failed: {error}"),
         }
@@ -263,11 +266,7 @@ pub fn spawn_and_wait_ready(
                 PollFd::new(&stdout, PollFlags::IN),
                 PollFd::new(
                     &stderr,
-                    if err_closed {
-                        PollFlags::empty()
-                    } else {
-                        PollFlags::IN
-                    },
+                    if err_closed { PollFlags::empty() } else { PollFlags::IN },
                 ),
             ];
             match poll(&mut fds, Some(&ts)) {

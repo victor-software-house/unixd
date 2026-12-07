@@ -47,7 +47,7 @@ dependency cost here.
    and no Unix socket transport.
 2. [tarpc][tarpc] 0.38.0 has a Unix transport, but it
    [frames with `LengthDelimitedCodec`][tarpc-framing] and its own envelope.
-   The wire format would then belong to tarpc.
+   The message format would then belong to tarpc.
 3. [interprocess][interprocess] 2.4.4 abstracts socket types, which matters
    mainly on Windows. [parity-tokio-ipc][parity-ipc] 0.9.0 was last released
    2021-07-06.
@@ -56,7 +56,7 @@ dependency cost here.
    OpenSSH and gpg-agent do not version their socket names.
 
 The choice: the major version goes in the socket name and in every envelope.
-A `v` field carries additive minor changes.
+A `v` field stores additive minor changes.
 
 ## 4. Drain and idle exit
 
@@ -117,7 +117,7 @@ leaves the map when the work ends, and drain waits for work in flight.
 4. **launchd placement.** [`launchd.plist`][launchd-plist] describes
    `SockPathName` as the path to bind, with no variable expansion.
    `EnableGlobbing` applies to program arguments only. Third-party reports
-   agree that `~` and `$HOME` arrive as literal text
+   confirm that `~` and `$HOME` arrive as literal text
    ([nix-darwin #406][nix-darwin-406]). The installer must write an absolute
    path.
 5. **Prior art.**

@@ -24,6 +24,8 @@
 #![doc = document_features::document_features!()]
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
+#[cfg(all(test, target_os = "linux"))]
+mod fixture;
 pub mod handoff;
 #[cfg(target_os = "linux")]
 mod linux;
@@ -110,7 +112,7 @@ impl Service {
         Self::new(format!("{}-{}", self.name, slot.suffix()), self.protocol)
     }
 
-    /// Directory holding the service manager's listening socket:
+    /// Directory containing the service manager's listening socket:
     /// `~/Library/Application Support/<name>` on macOS and
     /// `$XDG_RUNTIME_DIR/<name>` on Linux.
     ///
@@ -137,7 +139,7 @@ impl Service {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ProcessType {
-    /// Interactive QoS (`Interactive` — default so macOS does not throttle
+    /// Interactive QoS (`Interactive`, the default so macOS does not throttle
     /// user-facing local daemons).
     #[default]
     Interactive,
@@ -370,13 +372,12 @@ impl fmt::Display for InstallError {
                 argv,
                 status,
                 stderr,
-            } => {
-                if stderr.is_empty() {
-                    write!(f, "`{}` failed ({status})", argv.join(" "))
-                } else {
-                    write!(f, "`{}` failed ({status}): {stderr}", argv.join(" "))
-                }
-            }
+            } if stderr.is_empty() => write!(f, "`{}` failed ({status})", argv.join(" ")),
+            Self::Command {
+                argv,
+                status,
+                stderr,
+            } => write!(f, "`{}` failed ({status}): {stderr}", argv.join(" ")),
             Self::Plist(error) => write!(f, "failed to encode launchd plist: {error}"),
             Self::Io(error) => write!(f, "unit file I/O failed: {error}"),
         }

@@ -62,7 +62,7 @@ What mature tools do:
 | 1 | [gpg-agent][gpg-agent] | 10 min idle, 2 h maximum | secure memory, no core dumps |
 | 2 | [ssh-agent][ssh-agent] | none unless `-t` | not dumpable on Linux, no debugger attach on macOS ([source][ssh-tracing]) |
 | 3 | [rbw-agent][rbw] | 1 h lock timeout | `mlock` and zeroize ([source][rbw-locked]), no core dumps |
-| 4 | [1Password CLI][op-security] | 10 min idle, 12 h maximum | the desktop app holds the keys |
+| 4 | [1Password CLI][op-security] | 10 min idle, 12 h maximum | the desktop app stores the keys |
 | 5 | [fnox daemon][fnox-daemon] | 8 h idle for the whole cache | memory only, peer uid check |
 
 None writes a secret to disk. [`secrecy`][secrecy] 0.10.3 gives `SecretBox`,

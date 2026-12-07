@@ -25,9 +25,9 @@ has not been run here.
 
 1. Revise `docs/design/daemon-and-cache.md`: native activation on both
    platforms, the socket received on standard input, no self-spawn, units
-   written by unixd, lifecycle rules for a manager-owned socket, the cache
-   built on `std::fs::File::lock` and `tempfile`, `Cache-Control` behind an
-   optional feature, and extraction from the first consumer.
+   written by unixd, and lifecycle rules for a manager-owned socket. Specify the
+   cache built on `std::fs::File::lock` and `tempfile`, `Cache-Control` behind
+   an optional feature, and extraction from the first consumer.
 2. Update the README scope and AGENTS.md rule 3 to match.
 3. Prove the activation path live on macOS and Linux with a throwaway example
    before any crate code depends on it (slice 1).

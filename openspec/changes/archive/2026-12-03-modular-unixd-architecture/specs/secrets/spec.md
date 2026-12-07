@@ -2,7 +2,7 @@
 
 ### Requirement: Secrets stay in memory
 
-`unixd-secrets::SecretStore` SHALL keep secrets in memory only in `secrecy::SecretBox`, harden the process via `unixd_os::hardening::harden_process`, support an injected `Clock`, re-export `SecretBox` and `Zeroize` with `#[doc(no_inline)]`, and sweep expired entries lazily and via a condition-variable thread with zero wakeups while empty.
+`unixd-secrets::SecretStore` SHALL keep secrets in memory only in `secrecy::SecretBox`, harden the process via `unixd_os::hardening::harden_process`, support an injected `Clock`, and re-export `SecretBox` and `Zeroize` with `#[doc(no_inline)]`. It SHALL sweep expired entries lazily and via a condition-variable thread with zero wakeups while empty.
 
 #### Scenario: No core dump
 

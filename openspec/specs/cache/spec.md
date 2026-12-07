@@ -3,7 +3,7 @@
 ## Purpose
 
 `unixd-cache` stores caller values on disk with fresh and stale horizons,
-holds one fetch per key across processes, and keeps the cache under
+serializes one fetch per key across processes, and keeps the cache under
 configurable bounds, with no async runtime.
 
 ## Requirements
@@ -20,18 +20,18 @@ configurable bounds, with no async runtime.
 ### Requirement: Stale-if-error is a fixed table
 
 The crate SHALL serve a stale entry only after a timeout, a network failure,
-HTTP 429, or HTTP 5xx, and SHALL NOT serve it after HTTP 401, 403, or 404, a
-response that is not valid JSON, or a response that does not match the
+HTTP 429, or HTTP 5xx. It SHALL NOT serve a stale entry after HTTP 401, 403, or
+404, a response that is not valid JSON, or a response that does not match the
 expected schema.
 
 #### Scenario: Server error
 
-- **WHEN** a caller holds a stale entry and the upstream answered HTTP 503
+- **WHEN** a caller has a stale entry and the upstream answered HTTP 503
 - **THEN** `Failure::Status(503).serves_stale()` is true
 
 #### Scenario: Not found
 
-- **WHEN** a caller holds a stale entry and the upstream answered HTTP 404
+- **WHEN** a caller has a stale entry and the upstream answered HTTP 404
 - **THEN** `Failure::Status(404).serves_stale()` is false
 
 ### Requirement: Writes are atomic
@@ -64,17 +64,17 @@ except that it SHALL skip an entry whose key another caller holds.
 ### Requirement: Prune never waits for a key lock
 
 Prune SHALL remove a file only under its key's lock taken without waiting,
-SHALL skip a key another caller holds, and SHALL run while the calling
-thread holds a `KeyLock`.
+SHALL skip a key another caller owns, and SHALL run while the calling
+thread owns a `KeyLock`.
 
 #### Scenario: Another key is locked
 
-- **WHEN** a caller holds the lock for key B and another caller stores key C past a hard cap
+- **WHEN** a caller owns the lock for key B and another caller stores key C past a hard cap
 - **THEN** the store returns `Maintenance::Pruned`
 
 #### Scenario: Another prune is running
 
-- **WHEN** one prune holds `prune.lock` and a store crosses a hard cap
+- **WHEN** one prune owns `prune.lock` and a store crosses a hard cap
 - **THEN** the store returns `Maintenance::Deferred(Error::Lock)` and the entry is written
 
 ### Requirement: Unused entries expire
@@ -95,7 +95,7 @@ process sharing the root, until it is dropped or its entry is stored.
 
 #### Scenario: Second caller waits
 
-- **WHEN** one caller holds the lock for a key and a second caller asks for it
+- **WHEN** one caller owns the lock for a key and a second caller requests it
 - **THEN** the second caller blocks, and after the first stores, its locked lookup returns the first caller's entry as `Lookup::Fresh`
 
 ### Requirement: Lock files exist only while held
@@ -116,7 +116,7 @@ schema before its stale horizon.
 
 #### Scenario: Corrupt entry
 
-- **WHEN** an entry holds invalid JSON
+- **WHEN** an entry contains invalid JSON
 - **THEN** `Cache::lookup` returns `Lookup::Miss` and the file remains, and `KeyLock::lookup` returns `Lookup::Miss` and removes it
 
 ### Requirement: Oversized entries are not stored
@@ -157,7 +157,7 @@ and SHALL NOT be served as fresh or deleted for that reason alone.
 ### Requirement: Private files
 
 The crate SHALL create its directories with mode `0700` and its files with
-mode `0600`, SHALL refuse a root that is a symlink or owned by another user,
+mode `0600`. It SHALL refuse a root that is a symlink or owned by another user,
 and SHALL write a `CACHEDIR.TAG` in the root so backup tools skip it.
 
 #### Scenario: Symlinked root
@@ -176,7 +176,7 @@ and SHALL write a `CACHEDIR.TAG` in the root so backup tools skip it.
 
 ### Requirement: Single-pass cache lookup reusing shared OS primitives
 
-`unixd-cache` SHALL reuse `unixd-os` for private directory checks, verified locks, `Clock`, and duration parsing, SHALL decode stored entries in a single JSON pass using `&RawValue` before decoding the payload type, and SHALL accept a caller clock without `Arc<dyn Clock>` in public signatures.
+`unixd-cache` SHALL reuse `unixd-os` for private directory checks, verified locks, `Clock`, and duration parsing, and SHALL accept a caller clock without `Arc<dyn Clock>` in public signatures. It SHALL decode stored entries in a single JSON pass using `&RawValue` before decoding the payload type.
 
 #### Scenario: Newer-schema entry skips payload decode in single pass
 

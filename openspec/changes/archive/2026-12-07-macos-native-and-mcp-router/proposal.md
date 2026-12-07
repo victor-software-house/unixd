@@ -20,7 +20,7 @@ This change belongs to [UXD-012][tasks].
 1. Replace legacy stdin activation with native named socket activation (`launch_activate_socket` on macOS, `LISTEN_FDS` / `LISTEN_FDNAMES` on Linux), macOS `ProcessType`, `EnablePressuredExit`, `EnableTransactions`, bundled `SMAppService` agent support and Login Items checks, and zero-downtime dual-slot socket handoff in [`unixd-service`][unixd-service] and [`unixd`][unixd-crate].
 2. Extend [`unixd-os`][unixd-os] peer checks to `PeerIdentity` (`LOCAL_PEERTOKEN` / `LOCAL_PEERPID`, `proc_pidpath`, and strict Apple-anchored Developer ID `SecCode` checks that reject ad-hoc signatures on macOS; `SO_PEERCRED` / `SO_PEERPIDFD` on Linux) plus opt-in `PT_DENY_ATTACH` hardening.
 3. Replace `poll(2)` with a zero-Tokio native kernel event loop (`kqueue(2)` on macOS, `epoll(7)` on Linux) adding `EVFILT_SIGNAL` / `signalfd`, `EVFILT_VNODE` (`O_EVTONLY`) / `inotify` config watching, `EVFILT_PROC` / `pidfd` exit watching, and macOS `EVFILT_MEMORYSTATUS` pressure hooks.
-4. Add a new `unixd-mcp` crate providing Streamable HTTP over Unix sockets, one shared local loopback Streamable HTTP router with strict `Host`/`Origin` and bearer-token checks (backed by Apple Data Protection Keychain on signed macOS builds and `0600` runtime files on Linux), and a thin stateless stdio-to-UDS bridge.
+4. Add a new `unixd-mcp` crate providing Streamable HTTP over Unix sockets and a thin stateless stdio-to-UDS bridge. Include one shared local loopback Streamable HTTP router with strict `Host`, `Origin`, and bearer-token checks backed by Apple Data Protection Keychain on signed macOS builds and `0600` runtime files on Linux.
 
 ## Capabilities
 

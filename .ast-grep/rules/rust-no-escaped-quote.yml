@@ -7,6 +7,10 @@ note: >-
   Write strings that contain double quotes as raw string literals such as
   r#"{"key": "value"}"#. Strings that also need backslash escapes such as \n,
   \t, or \u{...} stay double-quoted.
+ignores:
+  - "tests/fixtures/**"
+  - "crates/*/tests/fixtures/**"
+  - "crates/*/tests/it/fixtures/**"
 rule:
   pattern: $STR
   all:

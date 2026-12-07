@@ -53,8 +53,8 @@ impl From<io::Error> for PathError {
 ///
 /// # Errors
 ///
-/// [`PathError::UnsafePath`] if `dir` is a symlink, not a directory, or owned
-/// by another user; [`PathError::Io`] on OS failure.
+/// [`PathError::UnsafePath`] if `dir` is a symlink, a non-directory entry, or
+/// owned by another user; [`PathError::Io`] on OS failure.
 pub fn ensure_private_dir(dir: &Path) -> Result<(), PathError> {
     match fs::symlink_metadata(dir) {
         Ok(meta) => {
@@ -125,7 +125,7 @@ pub fn open_private_lock(path: &Path) -> Result<File, PathError> {
 }
 
 /// Reads a regular file up to `max_bytes` without following a symlink.
-/// Returns `Ok(None)` when the path is absent, not a regular file, or larger
+/// Returns `Ok(None)` when the path is absent, non-regular, or larger
 /// than `max_bytes`.
 ///
 /// # Errors

@@ -3,16 +3,12 @@ name: Release
 # verctl's reusable release workflow, on every push to main and on demand.
 # It plans every version commit not yet fully released and publishes each at
 # that commit, whatever main's HEAD is now, then opens or updates the Version
-# PR on verctl/release/main. Only the operator merges the Version PR.
+# PR on verctl/release/main.
 on:
   push:
     branches: [main]
   workflow_dispatch:
 
-# One release run at a time. A newer run waits instead of cancelling one that
-# may be publishing; it plans every unreleased version commit, so the queued
-# run covers what any skipped one would have. The "-caller" part keeps this
-# group apart from the called workflow's own group.
 concurrency:
   group: ${{ github.workflow }}-caller-${{ github.ref }}
   cancel-in-progress: false
@@ -26,13 +22,11 @@ jobs:
       pull-requests: write # the Version PR without the App
       id-token: write # crates.io trusted publishing and release mirror OIDC
       attestations: write # required by verctl's reusable release workflow
-    uses: victor-software-house/verctl/.github/workflows/release.yml@8d23a4390f48fa022c08f0cfb141b7092e7b651a # v0.9.1
+    uses: victor-software-house/verctl/.github/workflows/release.yml@eff4fb1aec59240db1ef139383913a69275cc9cd # v0.10.0-rc.7
     with:
-      mise-version: 2026.11.16
+      mise-version: 2026.12.4
       mise-env: ci,release
       crates-io-trusted-publishing: true
-    # The App token opens the Version PR so that its CI starts; a PR opened
-    # with GITHUB_TOKEN starts no workflow.
     secrets:
       app-client-id: ${{ secrets.CHANGESET_VERSION_APP_CLIENT_ID }}
       app-private-key: ${{ secrets.CHANGESET_VERSION_APP_PRIVATE_KEY }}

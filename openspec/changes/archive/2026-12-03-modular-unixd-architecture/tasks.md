@@ -4,8 +4,8 @@ Compile, format, lint, and test tasks run in CI (`mise run verify`) rather than 
 
 ## 1. Foundation Crates and Unified Workspace ([PR #84][pr84])
 
-- [x] 1.1 Unify root [`Cargo.toml`][cargo] at workspace version `0.0.6`, centralize `[workspace.dependencies]` with `default-features = false`, enable `print_stdout`, `print_stderr`, and full rustdoc lints, configure unified [`.ctl/ver.yaml`][ver], and configure `cargo-deny` `wrappers`.
-  - Verified: [PR #84][pr84], [PR #88][pr88], and unified `.ctl/ver.yaml` (`ver check` + `ver check versions` green).
+- [x] 1.1 Unify root [`Cargo.toml`][cargo] at workspace version `0.0.6`, centralize `[workspace.dependencies]` with `default-features = false`, enable `print_stdout`, `print_stderr`, and full rustdoc lints, configure unified [`.config/ver.yaml`][ver], and configure `cargo-deny` `wrappers`.
+  - Verified: [PR #84][pr84], [PR #88][pr88], and unified `.config/ver.yaml` (`ver check` + `ver check versions` green).
 - [x] 1.2 Implement `crates/unixd-os` (`RuntimeDir`, `SocketKey`, `peer_uid`, atomic `0600` bind + host backlog, `verify_activated_socket`, `O_NOFOLLOW` private fs, verified `(dev, ino)` locks + non-leaking `wait_for_release`, hardened `SpawnSpec`, `kern.maxfilesperproc`, `harden_process`, `reclaim`, `Clock`, `Shutdown` RAII waker, `Duration` parser) with `tests/it/main.rs`.
   - Verified: [CI run `47037849837`][ci88] (`verify:lint`, `verify:test`, `verify:doc`, `check:runtime-free` green).
 - [x] 1.3 Implement `crates/unixd-protocol` (`Protocol`, `ProtocolRange`, `Hello`/`HelloReply`/`Refusal`, RPC envelopes, `FrameCodec` with `NdjsonCodec` and `LengthPrefixedCodec`, 64 KiB `FrameStream`, `FrameBuffer`, `Limits`/`Lifecycle`) with `tests/it/main.rs`.
@@ -24,13 +24,13 @@ Compile, format, lint, and test tasks run in CI (`mise run verify`) rather than 
 
 ## 3. Facade, Fixed Sync Engines, Size Gate, and Docs ([PR #88][pr88])
 
-- [x] 3.1 Rebuild `crates/unixd` with tree-shaking features (`client`, `mux`, `rpc`, `service`, `secrets`, `cache`, `tokio`, `tracing`), fixing `Mux` livelock and reusable poll buffers, lock-safe `HubHandle`, buffered `SessionClient`, owned `ReconnectingLink`, `DropGuard` `SingleFlight`, and `RpcServer` backpressure, with full regression tests in `tests/it/main.rs`.
+- [x] 3.1 Rebuild `crates/unixd` with tree-shaking features (`client`, `mux`, `rpc`, `service`, `secrets`, `cache`, `tokio`, `tracing`) and full regression tests in `tests/it/main.rs`. Fix `Mux` livelock and reusable poll buffers, lock-safe `HubHandle`, buffered `SessionClient`, owned `ReconnectingLink`, `DropGuard` `SingleFlight`, and `RpcServer` backpressure.
   - Verified: [CI run `47037849837`][ci88] (`check:features`, `check:runtime-free`, `verify:lint`, `verify:test`, `verify:doc`, `Package check` green).
 - [x] 3.2 Add `document-features`, crate-root `## Quick start` doctests, `examples/size.rs`, `mise-tasks/check/size.sh`, updated [`docs/design/daemon-and-cache.md`][contract], [`README.md`][readme], crate READMEs, [`AGENTS.md`][agents], and unified `.changeset/unified-modular-unixd.md` (`unixd: patch!`).
   - Verified: [PR #88][pr88], [CI run `47037849837`][ci88], and unified workspace release PR.
 
 [cargo]: ../../../../Cargo.toml
-[ver]: ../../../../.ctl/ver.yaml
+[ver]: ../../../../.config/ver.yaml
 [contract]: ../../../../docs/design/daemon-and-cache.md
 [readme]: ../../../../README.md
 [agents]: ../../../../AGENTS.md

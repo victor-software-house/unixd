@@ -254,11 +254,7 @@ fn peer_euid_egid(socket: impl AsFd) -> io::Result<(u32, u32)> {
     // SAFETY: `socket` is a valid open file descriptor borrowed for the call,
     // and `euid` and `egid` are valid writable pointers.
     let rc = unsafe { getpeereid(socket.as_fd().as_raw_fd(), &raw mut euid, &raw mut egid) };
-    if rc == 0 {
-        Ok((euid, egid))
-    } else {
-        Err(io::Error::last_os_error())
-    }
+    if rc == 0 { Ok((euid, egid)) } else { Err(io::Error::last_os_error()) }
 }
 
 pub(super) fn peer_identity(socket: impl AsFd) -> io::Result<PeerIdentity> {

@@ -1,5 +1,5 @@
 # The latest stable mise is the floor; CI pins the same version.
-min_version = "2026.11.16"
+min_version = "2026.12.4"
 
 [settings]
 # Every tool comes from the locks, whether a config file, a task or the command
@@ -31,12 +31,13 @@ rust = [
   # Pinned stable: build, lint, test.
   { version = "1.100.0", profile = "minimal", components = "clippy", mr_boxington = true },
   # rustfmt's unstable options, and rustdoc as docs.rs builds it.
-  { version = "nightly-2026-11-01", profile = "minimal", components = "rustfmt" },
+  { version = "nightly-2026-11-18", profile = "minimal", components = "rustfmt" },
 ]
 mr-boxington = "1.32.0"
 "github:EmbarkStudios/cargo-deny" = "0.22.2"
 "github:bnjbvr/cargo-machete" = "0.10.1"
 "github:obi1kenobi/cargo-semver-checks" = "0.52.0"
+"packslip:victor-software-house/qctl" = "0.8.0-rc.5"
 jq = "1.8.2"
 # test runs on nextest: a signal test stops its own process, and the
 # sleep-bound tests span three binaries, which nextest runs in parallel.
@@ -45,9 +46,9 @@ jq = "1.8.2"
 # The shared Rust tasks read their toolchains from here and name none.
 [env]
 # format runs rustfmt on the nightly, for its unstable options.
-RUSTFMT_TOOLCHAIN = "+nightly-2026-11-01"
+RUSTFMT_TOOLCHAIN = "+nightly-2026-11-18"
 # doc builds on the nightly, as docs.rs does.
-RUST_NIGHTLY = "nightly-2026-11-01"
+RUST_NIGHTLY = "nightly-2026-11-18"
 # cargo skips a crates.io release younger than this, unless Cargo.lock contains it.
 CARGO_REGISTRY_GLOBAL_MIN_PUBLISH_AGE = "3 days"
 # The crates.io logins whose crates `mise run update:own` takes past the cooldown.
@@ -67,18 +68,10 @@ MBX_REMOTE_URL = """\
   {% elif bucket %}{{ bucket }}/1375290205\
   {% endif %}"""
 MBX_REMOTE_NAMESPACE = "{{ env.MBX_REMOTE_NAMESPACE | default(value='v1') }}"
+MBX_SUMMARY = "off"
+MBX_SAVINGS = "off"
 # specs:budget reads the word budget of each file kind from here.
 OPENSPEC_BUDGETS = "proposal=600 design=2500 tasks=1500 note=60 spec=1200 research=2500"
-
-# mise-tasks/ contains this repository's task fragments and file tasks.
-# An includes list replaces the default task dirs, so mise-tasks comes first.
-[task_config]
-includes = [
-  "mise-tasks",
-  # `mise run ver`, which the release workflow runs.
-  "git::https://github.com/victor-software-house/verctl.git//tasks/ver?ref=v0.9.1",
-  "git::https://github.com/victor-software-house/qctl.git//tasks/q?ref=v0.7.0",
-]
 
 # The one gate, composed from the pieces this repository keeps. deny:advisories
 # and semver need the network, so they run as their own CI steps.
@@ -93,8 +86,9 @@ depends = [
 ]
 
 # Overrides .config/mise/conf.d/rust.toml's cargo test: nextest gives the
-# signal test its own process and runs the integration suites in parallel.
+# signal test its own process, runs the integration suites in parallel, and
+# intersects CI's TEST_FILTERSET on pull requests.
 [tasks.test]
 description = "Unit and integration tests on nextest"
-run = "cargo nextest run --all-features --no-tests=warn"
+extends = "rust:nextest"
 timeout = "30m"

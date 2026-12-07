@@ -42,7 +42,7 @@ archive:
     completed: 2026-12-03T04:59:14
     evidence:
       - 'Stack #89 (PRs #84, #85, #88) merged to main at 8b4cce8; verify / Verify green on run 47037849837 across all 7 crates and 20 feature tiers'
-      - Unified virtual workspace versioning in .ctl/ver.yaml (v0.0.7 via verctl 0.9.1) and archived openspec change 2026-12-03-modular-unixd-architecture
+      - Unified virtual workspace versioning in .config/ver.yaml (v0.0.7 via verctl 0.9.1) and archived openspec change 2026-12-03-modular-unixd-architecture
     disposition: completed
 
   - id: UXD-010

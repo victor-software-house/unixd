@@ -6,6 +6,10 @@ message: Inline snapshot exceeds 10 lines
 note: >-
   Remove the @ argument and accept a file snapshot under snapshots/ with
   INSTA_UPDATE=always so the expected output is reviewed as its own file.
+ignores:
+  - "tests/fixtures/**"
+  - "crates/*/tests/fixtures/**"
+  - "crates/*/tests/it/fixtures/**"
 rule:
   all:
     - any:

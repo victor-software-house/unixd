@@ -5,8 +5,8 @@
 - **Measured:** 2026-09-24, on macOS with launchd and on Linux with systemd 259.
 - **Feeds:** [`docs/design/daemon-and-cache.md`][design]
 
-Each finding names its source. A claim that comes only from reading code, with
-no run behind it, says so.
+Each finding names its source. Any claim based only on reading code, with
+no run behind it, is marked explicitly.
 
 ## Summary
 
@@ -35,13 +35,14 @@ standard input.
 | 2 | [`launchd`][launchd-crate] | 0.3.0, 2023-08-08 | plist building only | Not an activation crate |
 | 3 | [`listenfd`][listenfd-issue] | 1.0.2 | systemd only; launchd support requested in 2019 with no reply | Linux fallback only |
 
-The stdin path needs no crate. [`launchd.plist(5)`][launchd-plist] says that
-with `inetdCompatibility` the listening socket is passed through the stdio file
-descriptors. Rust then adopts it with `stdin().as_fd().try_clone_to_owned()`
+The stdin path needs no crate. [`launchd.plist(5)`][launchd-plist] documents
+that with `inetdCompatibility` the listening socket is passed through the stdio
+file descriptors. Rust then adopts it with `stdin().as_fd().try_clone_to_owned()`
 and `UnixListener::from`, both stable since 1.63.
 
-▲ The same man page asks new jobs to avoid `inetdCompatibility`. The live runs
-below show it working on the current macOS; a later release could change that.
+▲ The same man page advises new jobs to avoid `inetdCompatibility`. The live
+runs below show it working on the current macOS; a later release could change
+that.
 
 ## 2. systemd socket activation
 
@@ -59,8 +60,8 @@ one code path serves both platforms.
 
 ## 3. Idle exit and restart limits
 
-1. Apple's [launch daemon guide][apple-launchd] says a job may exit when idle
-   and launchd starts it again on the next request. The plist `TimeOut` key is
+1. Apple's [launch daemon guide][apple-launchd] documents that a job may exit
+   when idle and launchd starts it again on the next request. The plist `TimeOut` key is
    no longer implemented, so the daemon times itself out. `KeepAlive` must stay
    unset for on-demand start.
 2. `ThrottleInterval` defaults to 10 s between launches. Measured below, it did

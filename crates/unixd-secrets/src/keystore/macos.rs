@@ -335,7 +335,7 @@ fn keychain_symbols() -> KeychainSymbols {
     }
 }
 
-/// Returns `true` when the running process carries a valid Apple-anchored
+/// Returns `true` when the running process has a valid Apple-anchored
 /// Developer ID code signature with the hardened runtime enabled and without
 /// the ad-hoc flag.
 #[must_use]

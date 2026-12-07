@@ -59,7 +59,7 @@ secrets. This change adds the smallest store that matches them.
 ## Risks
 
 1. A copy made by the consumer outside `SecretBox` is not zeroed. The API
-   hands out `&SecretBox` only, and the docs say so.
+   hands out `&SecretBox` only, and the docs document this boundary.
 2. On Linux with unencrypted swap, a secret can be written to swap.
 
 [lifecycle]: ../2026-09-24-activation-lifecycle/design.md

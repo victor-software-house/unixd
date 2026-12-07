@@ -98,8 +98,7 @@ fn concurrent_token_store_provision_converges_on_single_token() {
 fn concurrent_token_store_repair_converges_on_corrupt_file() {
     let dir = short_private_dir();
     let token_path = dir.path().join(DEFAULT_TOKEN_FILENAME);
-    fs::write(&token_path, b"corrupt\n").expect("seed corrupt token file");
-    fs::set_permissions(&token_path, fs::Permissions::from_mode(0o600)).expect("chmod 0600");
+    crate::common::seed_corrupt_token_file(&token_path);
 
     let storage = TokenStorage::auto(dir.path());
     let mut handles = Vec::new();

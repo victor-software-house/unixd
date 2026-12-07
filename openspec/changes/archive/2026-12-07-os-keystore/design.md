@@ -8,7 +8,7 @@ Persistent OS credential storage lives in [`unixd-secrets`][unixd-secrets] under
 
 1. `unixd-secrets` stays zero-Tokio and adds zero new crate dependencies: macOS uses `Security.framework` and `CoreFoundation` C FFI, Linux `CredentialsDir` uses `std::fs` and `rustix`, and Linux `KeyutilsKeystore` uses direct Linux `syscall` invocations (`add_key`, `keyctl`) on `x86_64` and `aarch64`.
 2. Every secret read returns `SecretBox<String>` so callers never receive an unzeroized heap string by accident, and `KeystoreError` never embeds secret values or file contents in `Display` or `Debug`.
-3. Async D-Bus Secret Service clients (such as `oo7`) remain out of `unixd-secrets` so `unixd` never pulls an async D-Bus stack or extra licenses into its zero-Tokio core; Tokio consumers layer an async D-Bus backend in front of `unixd-secrets` when desired.
+3. Async D-Bus Secret Service clients (such as `oo7`) remain out of `unixd-secrets` so `unixd` never pulls an async D-Bus stack or extra licenses into its zero-Tokio core. Tokio consumers can layer an async D-Bus backend in front of `unixd-secrets` when desired.
 
 ### Alternatives considered
 

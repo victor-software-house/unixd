@@ -263,7 +263,7 @@ impl fmt::Debug for TokenStore {
 
 impl TokenStore {
     /// Loads an existing 256-bit bearer token from `storage` or generates and
-    /// persists a fresh one, holding it in memory inside
+    /// persists a fresh one, storing it in memory inside
     /// [`unixd_secrets::SecretStore`].
     ///
     /// Fails closed if storage cannot be read or written.
@@ -314,7 +314,7 @@ impl TokenStore {
         })
     }
 
-    /// Creates an ephemeral in-memory [`TokenStore`] holding a fresh 256-bit
+    /// Creates an ephemeral in-memory [`TokenStore`] with a fresh 256-bit
     /// random token (intended for local tests or ephemeral router runs).
     ///
     /// # Errors

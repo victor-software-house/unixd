@@ -1,31 +1,24 @@
-use std::fs;
-use std::os::unix::fs::symlink;
-
-use tempfile::tempdir;
 use unixd_secrets::{
     CredentialsDir, DEFAULT_MAX_SECRET_BYTES, ExposeSecret as _, Keystore as _, KeystoreError,
 };
 
 #[test]
 fn credentials_dir_reads_trims_and_enforces_limits_and_safety() {
-    let dir = tempdir().unwrap();
-    fs::write(dir.path().join("api-key"), b"secret-token-value\r\n").unwrap();
-    fs::write(dir.path().join("raw-key"), b"no-newline").unwrap();
-    fs::write(dir.path().join("bad-utf8"), [0xff, 0xfe, 0xfd]).unwrap();
-    fs::write(dir.path().join("large"), vec![b'x'; 64]).unwrap();
-    fs::create_dir(dir.path().join("subdir")).unwrap();
-    symlink(dir.path().join("api-key"), dir.path().join("link-key")).unwrap();
+    let dir = crate::common::stage_credentials_dir();
 
     let store = CredentialsDir::new(dir.path());
     assert_eq!(store.label(), "credentials-directory");
     assert_eq!(store.dir(), dir.path());
     assert_eq!(store.max_bytes(), DEFAULT_MAX_SECRET_BYTES);
 
-    let loaded = store.get("svc", "api-key").unwrap().unwrap();
-    assert_eq!(loaded.expose_secret(), "secret-token-value");
+    let loaded = store.get("svc", "api-key").expect("read api-key");
+    assert_eq!(
+        loaded.expect("api-key present").expose_secret(),
+        "secret-token-value"
+    );
 
-    let raw = store.get("svc", "raw-key").unwrap().unwrap();
-    assert_eq!(raw.expose_secret(), "no-newline");
+    let raw = store.get("svc", "raw-key").expect("read raw-key");
+    assert_eq!(raw.expect("raw-key present").expose_secret(), "no-newline");
 
     assert!(store.get("svc", "missing").unwrap().is_none());
 
@@ -72,8 +65,8 @@ fn credentials_dir_reads_trims_and_enforces_limits_and_safety() {
     assert!(!err.to_string().contains("xxxx"));
 
     let unlimited = CredentialsDir::new(dir.path()).with_max_bytes(0);
-    let all = unlimited.get("svc", "large").unwrap().unwrap();
-    assert_eq!(all.expose_secret().len(), 64);
+    let all = unlimited.get("svc", "large").expect("read unlimited large");
+    assert_eq!(all.expect("large present").expose_secret().len(), 64);
 
     assert!(matches!(
         store.set("svc", "api-key", "val"),
@@ -165,8 +158,13 @@ fn linux_keyutils_validates_inputs_and_handles_roundtrip_or_unavailable() {
     let account = format!("unixd-secrets-it-{}", process::id());
     match store.set("unixd-secrets-it", &account, "kernel-secret-value") {
         Ok(()) => {
-            let loaded = store.get("unixd-secrets-it", &account).unwrap().unwrap();
-            assert_eq!(loaded.expose_secret(), "kernel-secret-value");
+            let loaded = store
+                .get("unixd-secrets-it", &account)
+                .expect("read keyutils entry");
+            assert_eq!(
+                loaded.expect("keyutils entry present").expose_secret(),
+                "kernel-secret-value"
+            );
             assert!(store.delete("unixd-secrets-it", &account).unwrap());
             assert!(store.get("unixd-secrets-it", &account).unwrap().is_none());
             assert!(!store.delete("unixd-secrets-it", &account).unwrap());

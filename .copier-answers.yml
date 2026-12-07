@@ -1,5 +1,5 @@
 # Changes here will be overwritten by Copier; edit with `copier update --data`.
-_commit: v0.0.175
+_commit: v0.0.219
 _src_path: https://github.com/victor-software-house/templates.git
 build_os: linux
 cargo_min_publish_age: 3 days
@@ -31,15 +31,19 @@ deny_bans:
     reason: only unixd-service may depend on indoc
     wrappers:
     - unixd-service
+-   crate: cc
+    reason: only unixd-service and unixd-mcp may compile Objective-C shims
+    wrappers:
+    - unixd-service
+    - unixd-mcp
 -   crate: sha2
     reason: only unixd-cache may depend on sha2
     wrappers:
     - unixd-cache
 -   crate: signal-hook
-    reason: only unixd server features may depend on signal-hook so thin clients never
-        pull it
-    wrappers:
-    - unixd
+    reason: signal-hook is banned across the workspace; use native unixd-os::Poller
+        signals instead
+    wrappers: []
 deny_ignore: []
 deny_licenses: []
 feature_sets: []
@@ -58,6 +62,8 @@ pieces:
 - lint_markdown
 - lint_toml
 - lint_typos
+- lint_shell
+- lint_prose
 - openspec
 - ci
 - drift_check
@@ -75,20 +81,46 @@ platforms:
 - linux-x64
 - macos-arm64
 project: rust-crate
+prose_fail_level: error
 published: true
 repository_id: 1375290205
 repository_visibility: public
 rust_asset_modules:
 - '**/src/assets.rs'
+rust_cargo_comment_max_block: 10
+rust_cargo_comment_max_percent: 50
+rust_cargo_comment_warn_block: 6
+rust_cargo_comment_warn_percent: 40
+rust_coverage: true
+rust_coverage_min_diff: 85
+rust_coverage_min_lines: 80
+rust_coverage_min_regions: 75
+rust_declarative_tests: true
 rust_embedded_text_max_lines: 20
+rust_fixture_globs:
+- tests/fixtures/**
+- crates/*/tests/fixtures/**
+- crates/*/tests/it/fixtures/**
+rust_fixture_support_globs:
+- '**/test_support/**'
+- '**/*-test-support/**'
+- '**/tests/it/common.rs'
+- '**/tests/it/common/**'
+- '**/fixture.rs'
+- '**/ctl-fixture/**'
 rust_inline_snapshot_max_lines: 10
 rust_inline_test_max_lines: 40
-rust_nightly: nightly-2026-11-01
+rust_insta: true
+rust_nightly: nightly-2026-11-18
 rust_no_escaped_quote: true
+rust_perf: false
 rust_placeholder_names: false
 rust_single_integration_binary: true
 rust_structure_max_dir_files: 12
 rust_structure_max_lines: 800
+rust_structure_test_max_lines: 800
+rust_structure_test_warn_lines: 500
+rust_structure_warn_dir_files: 8
 rust_structure_warn_lines: 500
 rust_version: 1.100.0
 test_profiles: []
@@ -97,7 +129,10 @@ verify_tasks:
 - verify:lint
 - verify:test
 - verify:doc
-verify_timeout: 8
+-   name: verify:macos
+    runner: macos-26
+    task: verify:macos
+verify_timeout: 15
 workflow_policy:
 - drafts
 - concurrency

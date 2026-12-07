@@ -7,7 +7,7 @@ use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
-use std::{env, fs, thread};
+use std::{env, fs, io, thread};
 
 use unixd_cache::{
     Cache, Clock, Error, Failure, Key, Limits, Lookup, Maintenance, Policy, Source, Stored,
@@ -133,7 +133,7 @@ fn part_boundaries_and_namespaces_change_the_key() {
 
 #[test]
 fn fresh_then_stale_then_miss() {
-    let root = tempfile::tempdir().unwrap();
+    let root = crate::common::temp_root();
     let (cache, clock) = open(root.path(), 1, Limits::default());
     let key = key("rust");
     assert_eq!(cache.lookup::<String>(&key).unwrap(), Lookup::Miss);
@@ -166,7 +166,7 @@ fn fresh_then_stale_then_miss() {
 
 #[test]
 fn cache_control_source_is_kept() {
-    let root = tempfile::tempdir().unwrap();
+    let root = crate::common::temp_root();
     let (cache, _) = open(root.path(), 1, Limits::default());
     let key = key("rust");
     cache
@@ -185,7 +185,7 @@ fn cache_control_source_is_kept() {
 
 #[test]
 fn older_schema_is_stale_and_newer_schema_is_ignored() {
-    let root = tempfile::tempdir().unwrap();
+    let root = crate::common::temp_root();
     let key = key("rust");
     let (old, _) = open(root.path(), 1, Limits::default());
     store(&old, &key, "v1");
@@ -214,10 +214,10 @@ fn older_schema_is_stale_and_newer_schema_is_ignored() {
 
 #[test]
 fn unlocked_lookup_keeps_and_locked_lookup_removes_invalid_entries() {
-    let root = tempfile::tempdir().unwrap();
+    let root = crate::common::temp_root();
     let (cache, _) = open(root.path(), 1, Limits::default());
     let key = key("rust");
-    fs::write(cache.entry_path(&key), b"{not json").unwrap();
+    crate::common::write_bytes(&cache.entry_path(&key), b"{not json");
     assert_eq!(cache.lookup::<String>(&key).unwrap(), Lookup::Miss);
     assert!(cache.entry_path(&key).exists());
     assert_eq!(
@@ -247,7 +247,10 @@ fn unlocked_lookup_keeps_and_locked_lookup_removes_invalid_entries() {
         cache.lock(&key).unwrap().lookup::<String>().unwrap(),
         Lookup::Miss
     );
-    fs::symlink_metadata(&path).unwrap_err();
+    assert_eq!(
+        fs::symlink_metadata(&path).unwrap_err().kind(),
+        io::ErrorKind::NotFound
+    );
 
     let short = root.path().join("s");
     let socket = UnixListener::bind(&short).unwrap();
@@ -258,14 +261,17 @@ fn unlocked_lookup_keeps_and_locked_lookup_removes_invalid_entries() {
         cache.lock(&key).unwrap().lookup::<String>().unwrap(),
         Lookup::Miss
     );
-    fs::symlink_metadata(&path).unwrap_err();
+    assert_eq!(
+        fs::symlink_metadata(&path).unwrap_err().kind(),
+        io::ErrorKind::NotFound
+    );
     drop(socket);
 }
 
 #[test]
 fn concurrent_opens_of_a_new_root_all_succeed() {
     for _ in 0..50 {
-        let root = tempfile::tempdir().unwrap();
+        let root = crate::common::temp_root();
         let path = root.path().join("cache");
         let opens: Vec<_> = (0..8)
             .map(|_| {
@@ -281,7 +287,7 @@ fn concurrent_opens_of_a_new_root_all_succeed() {
 
 #[test]
 fn a_target_above_its_hard_cap_prunes_to_the_cap() {
-    let root = tempfile::tempdir().unwrap();
+    let root = crate::common::temp_root();
     let limits = Limits {
         hard_entries: 1,
         ..Limits::default()
@@ -294,7 +300,7 @@ fn a_target_above_its_hard_cap_prunes_to_the_cap() {
 
 #[test]
 fn prune_removes_leftover_temporary_files() {
-    let root = tempfile::tempdir().unwrap();
+    let root = crate::common::temp_root();
     let (cache, _) = open(root.path(), 1, Limits::default());
     let key = key("rust");
     store(&cache, &key, "result");
@@ -302,7 +308,7 @@ fn prune_removes_leftover_temporary_files() {
         .path()
         .join("entries")
         .join(format!(".{}.abc123.tmp", key.digest()));
-    fs::write(&leftover, br#"{"partial"#).unwrap();
+    crate::common::write_bytes(&leftover, br#"{"partial"#);
 
     assert!(matches!(
         cache.lookup::<String>(&key).unwrap(),
@@ -319,7 +325,7 @@ fn prune_removes_leftover_temporary_files() {
 
 #[test]
 fn prune_removes_expired_before_oldest() {
-    let root = tempfile::tempdir().unwrap();
+    let root = crate::common::temp_root();
     let limits = Limits {
         hard_entries: 10,
         target_entries: 8,
@@ -365,7 +371,7 @@ fn prune_removes_expired_before_oldest() {
 
 #[test]
 fn write_under_the_cap_needs_no_prune() {
-    let root = tempfile::tempdir().unwrap();
+    let root = crate::common::temp_root();
     let (cache, _) = open(root.path(), 1, Limits::default());
     assert_eq!(
         store(&cache, &key("rust"), "value"),
@@ -377,7 +383,7 @@ fn write_under_the_cap_needs_no_prune() {
 
 #[test]
 fn oversized_entry_is_not_stored() {
-    let root = tempfile::tempdir().unwrap();
+    let root = crate::common::temp_root();
     let limits = Limits {
         max_entry_bytes: 256,
         ..Limits::default()
@@ -391,7 +397,7 @@ fn oversized_entry_is_not_stored() {
 
 #[test]
 fn clear_removes_every_entry() {
-    let root = tempfile::tempdir().unwrap();
+    let root = crate::common::temp_root();
     let (cache, _) = open(root.path(), 1, Limits::default());
     store(&cache, &key("a"), "a");
     store(&cache, &key("b"), "b");
@@ -402,7 +408,7 @@ fn clear_removes_every_entry() {
 
 #[test]
 fn files_and_directories_are_private() {
-    let root = tempfile::tempdir().unwrap();
+    let root = crate::common::temp_root();
     let cache_root = root.path().join("nested").join("cache");
     let (cache, _) = open(&cache_root, 1, Limits::default());
     let key = key("rust");
@@ -423,9 +429,9 @@ fn files_and_directories_are_private() {
 
 #[test]
 fn symlinked_root_is_refused() {
-    let root = tempfile::tempdir().unwrap();
+    let root = crate::common::temp_root();
     let real = root.path().join("real");
-    fs::create_dir(&real).unwrap();
+    crate::common::create_dir(&real);
     let link = root.path().join("link");
     symlink(&real, &link).unwrap();
     assert_eq!(
@@ -436,11 +442,11 @@ fn symlinked_root_is_refused() {
 
 #[test]
 fn symlinked_entries_directory_is_refused() {
-    let root = tempfile::tempdir().unwrap();
+    let root = crate::common::temp_root();
     let cache_root = root.path().join("cache");
     let elsewhere = root.path().join("elsewhere");
-    fs::create_dir_all(&cache_root).unwrap();
-    fs::create_dir(&elsewhere).unwrap();
+    crate::common::create_dir_all(&cache_root);
+    crate::common::create_dir(&elsewhere);
     symlink(&elsewhere, cache_root.join("entries")).unwrap();
     assert_eq!(
         Cache::open(&cache_root, 1, Limits::default()).unwrap_err(),
@@ -450,7 +456,7 @@ fn symlinked_entries_directory_is_refused() {
 
 #[test]
 fn a_key_lock_excludes_a_second_holder() {
-    let root = tempfile::tempdir().unwrap();
+    let root = crate::common::temp_root();
     let (cache, _) = open(root.path(), 1, Limits::default());
     let key = key("rust");
     let held = cache.lock(&key).unwrap();
@@ -478,7 +484,7 @@ fn a_key_lock_excludes_a_second_holder() {
 
 #[test]
 fn different_keys_do_not_block_each_other() {
-    let root = tempfile::tempdir().unwrap();
+    let root = crate::common::temp_root();
     let (cache, _) = open(root.path(), 1, Limits::default());
     let _first = cache.lock(&key("a")).unwrap();
     let second = cache.lock(&key("b")).unwrap();
@@ -487,14 +493,14 @@ fn different_keys_do_not_block_each_other() {
 
 #[test]
 fn relative_root_is_made_absolute() {
-    let root = tempfile::tempdir().unwrap();
+    let root = crate::common::temp_root();
     let (cache, _) = open(root.path(), 1, Limits::default());
     assert!(cache.root().is_absolute());
 }
 
 #[test]
 fn store_over_the_cap_prunes_while_another_key_is_locked() {
-    let root = tempfile::tempdir().unwrap();
+    let root = crate::common::temp_root();
     let limits = Limits {
         hard_entries: 1,
         target_entries: 1,
@@ -517,7 +523,7 @@ fn store_over_the_cap_prunes_while_another_key_is_locked() {
 
 #[test]
 fn prune_skips_a_held_key() {
-    let root = tempfile::tempdir().unwrap();
+    let root = crate::common::temp_root();
     let limits = Limits {
         hard_entries: 1,
         target_entries: 1,
@@ -536,7 +542,7 @@ fn prune_skips_a_held_key() {
 
 #[test]
 fn a_running_prune_defers_the_next() {
-    let root = tempfile::tempdir().unwrap();
+    let root = crate::common::temp_root();
     let limits = Limits {
         hard_entries: 1,
         target_entries: 1,
@@ -569,7 +575,7 @@ fn a_running_prune_defers_the_next() {
 
 #[test]
 fn lock_files_exist_only_while_held() {
-    let root = tempfile::tempdir().unwrap();
+    let root = crate::common::temp_root();
     let (cache, _) = open(root.path(), 1, Limits::default());
     let locks = root.path().join("locks");
     for index in 0..1_000 {
@@ -586,7 +592,7 @@ fn lock_files_exist_only_while_held() {
 
 #[test]
 fn a_key_lock_stays_exclusive_while_holders_delete_its_file() {
-    let root = tempfile::tempdir().unwrap();
+    let root = crate::common::temp_root();
     let (cache, _) = open(root.path(), 1, Limits::default());
     let inside = Arc::new(AtomicU64::new(0));
     let workers: Vec<_> = (0..8)
@@ -611,25 +617,25 @@ fn a_key_lock_stays_exclusive_while_holders_delete_its_file() {
 
 #[test]
 fn prune_and_clear_remove_lock_files_of_dead_processes() {
-    let root = tempfile::tempdir().unwrap();
+    let root = crate::common::temp_root();
     let (cache, _) = open(root.path(), 1, Limits::default());
     let locks = root.path().join("locks");
     let leftover = locks.join(format!("{}.lock", key("dead").digest()));
-    fs::write(&leftover, b"").unwrap();
+    crate::common::write_bytes(&leftover, b"");
     let held = cache.lock(&key("held")).unwrap();
     assert_eq!(cache.prune().unwrap().locks_removed, 1);
     assert!(!leftover.exists());
     assert_eq!(fs::read_dir(&locks).unwrap().count(), 1);
     drop(held);
 
-    fs::write(&leftover, b"").unwrap();
+    crate::common::write_bytes(&leftover, b"");
     cache.clear().unwrap();
     assert!(!leftover.exists());
 }
 
 #[test]
 fn least_recently_used_is_evicted_first() {
-    let root = tempfile::tempdir().unwrap();
+    let root = crate::common::temp_root();
     let limits = Limits {
         hard_entries: 2,
         target_entries: 2,
@@ -658,7 +664,7 @@ fn least_recently_used_is_evicted_first() {
 
 #[test]
 fn a_daily_sweep_removes_unused_entries() {
-    let root = tempfile::tempdir().unwrap();
+    let root = crate::common::temp_root();
     let (cache, clock) = open(root.path(), 1, Limits::default());
     store_for_a_year(&cache, &key("unused"), "unused");
     clock.advance(31 * DAY_MS);
@@ -683,7 +689,7 @@ fn a_daily_sweep_removes_unused_entries() {
 
 #[test]
 fn prune_reads_only_the_header() {
-    let root = tempfile::tempdir().unwrap();
+    let root = crate::common::temp_root();
     let (cache, _) = open(root.path(), 1, Limits::default());
     let tricky = Key::builder(r#"a,"value":b"#)
         .part("query", "q")
@@ -694,7 +700,7 @@ fn prune_reads_only_the_header() {
     store(&cache, &corrupt, "value");
     let path = cache.entry_path(&corrupt);
     let bytes = fs::read(&path).unwrap();
-    fs::write(&path, &bytes[..bytes.len() - 3]).unwrap();
+    crate::common::write_bytes(&path, &bytes[..bytes.len() - 3]);
 
     assert_eq!(cache.prune().unwrap().expired_removed, 0);
     assert!(matches!(
@@ -717,8 +723,16 @@ fn limits_read_from_a_config_with_defaults_for_the_rest() {
     assert_eq!(limits.unused_after, Duration::from_hours(7 * 24));
     assert_eq!(limits.touch_after, Duration::from_mins(10));
     assert_eq!(limits.hard_bytes, Limits::default().hard_bytes);
-    serde_json::from_str::<Limits>(r#"{"hard_entires": 50}"#).unwrap_err();
-    serde_json::from_str::<Limits>(r#"{"touch_after": "-5s"}"#).unwrap_err();
+    assert!(
+        serde_json::from_str::<Limits>(r#"{"hard_entires": 50}"#)
+            .unwrap_err()
+            .is_data()
+    );
+    assert!(
+        serde_json::from_str::<Limits>(r#"{"touch_after": "-5s"}"#)
+            .unwrap_err()
+            .is_data()
+    );
 }
 
 #[test]
@@ -764,7 +778,7 @@ fn default_root_ignores_an_empty_or_relative_base() {
 
 #[test]
 fn prune_removes_entries_over_a_lowered_size_ceiling() {
-    let root = tempfile::tempdir().unwrap();
+    let root = crate::common::temp_root();
     let (cache, _) = open(root.path(), 1, Limits::default());
     store(&cache, &key("large"), &"x".repeat(5000));
     drop(cache);
@@ -780,10 +794,10 @@ fn prune_removes_entries_over_a_lowered_size_ceiling() {
 
 #[test]
 fn namespace_with_json_escapes_round_trips() {
-    let root = tempfile::tempdir().unwrap();
+    let root = crate::common::temp_root();
     let (cache, _) = open(root.path(), 1, Limits::default());
-    let ns = [r#"ns"with\escapes"#, "line"].join("\n");
-    let escaped = Key::builder(&ns).part("k", "v").unwrap().build();
+    let ns = include_str!("fixtures/escaped_namespace.txt").trim_end_matches('\n');
+    let escaped = Key::builder(ns).part("k", "v").unwrap().build();
     store(&cache, &escaped, "ok");
 
     let Lookup::Fresh(found) = cache.lookup::<String>(&escaped).unwrap() else {

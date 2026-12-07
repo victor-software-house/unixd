@@ -13,7 +13,7 @@
 
 ### Requirement: Single-pass cache lookup reusing shared OS primitives
 
-`unixd-cache` SHALL reuse `unixd-os` for private directory checks, verified locks, `Clock`, and duration parsing, SHALL decode stored entries in a single JSON pass using `&RawValue` before decoding the payload type, and SHALL accept a caller clock without `Arc<dyn Clock>` in public signatures.
+`unixd-cache` SHALL reuse `unixd-os` for private directory checks, verified locks, `Clock`, and duration parsing, and SHALL accept a caller clock without `Arc<dyn Clock>` in public signatures. It SHALL decode stored entries in a single JSON pass using `&RawValue` before decoding the payload type.
 
 #### Scenario: Newer-schema entry skips payload decode in single pass
 
