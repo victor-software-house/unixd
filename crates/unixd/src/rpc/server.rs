@@ -1,7 +1,9 @@
-//! One-shot RPC server built on `rustix::event::poll` and a bounded worker
-//! pool with accept backpressure and clean condvar drain.
+//! One-shot RPC server built on `unixd_os::events::Poller` (`kqueue(2)` /
+//! `epoll(7)`) and a bounded worker pool with accept backpressure and clean
+//! condvar drain.
 
-use std::io::{ErrorKind, Read as _, Write as _};
+use std::io::{self, ErrorKind, Read as _, Write as _};
+use std::os::fd::AsFd as _;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender};
@@ -9,11 +11,10 @@ use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 use std::{fmt, thread};
 
-use rustix::event::{PollFd, PollFlags, Timespec, poll};
-use rustix::io::Errno;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::value::RawValue;
+use unixd_os::events::{Event, EventKind, Interest, KernelSignal, Poller, Token};
 use unixd_os::identity::{PeerPolicy, authorize_peer};
 use unixd_os::memory;
 use unixd_os::shutdown::Shutdown;
@@ -22,8 +23,11 @@ use unixd_protocol::{
     RpcRequest, RpcResponse,
 };
 
-use crate::signal::SignalPipe;
 use crate::startup::{BoundListener, ListenerSource, StartupError};
+
+const TOKEN_LISTENER: Token = Token::new(1);
+const TOKEN_WAKE: Token = Token::new(2);
+const TOKEN_PRESSURE: Token = Token::new(3);
 
 /// Answers one decoded RPC request synchronously inside [`RpcServer`]'s
 /// bounded worker pool.
@@ -43,7 +47,7 @@ pub trait RpcHandler: Send + Sync {
     fn handle(&self, request: Self::Request) -> Result<Self::Response, Self::Error>;
 }
 
-/// One-shot NDJSON RPC server backed by a `rustix::event::poll` accept loop
+/// One-shot NDJSON RPC server backed by a `kqueue(2)` / `epoll(7)` accept loop
 /// with backpressure, a fixed worker pool, `ProtocolRange` negotiation, and
 /// condvar-bounded drain (zero leaked join threads).
 pub struct RpcServer<H: RpcHandler> {
@@ -95,7 +99,7 @@ impl<H: RpcHandler + 'static> RpcServer<H> {
     ///
     /// # Errors
     ///
-    /// [`StartupError`] on listener setup or signal registration failure.
+    /// [`StartupError`] on listener setup or event-loop registration failure.
     pub fn serve(
         self,
         source: ListenerSource,
@@ -110,7 +114,7 @@ impl<H: RpcHandler + 'static> RpcServer<H> {
     ///
     /// # Errors
     ///
-    /// [`StartupError`] on signal registration or wake pipe failure.
+    /// [`StartupError`] on event-loop, signal, or wake-pipe setup failure.
     pub fn serve_bound(
         self,
         bound: BoundListener,
@@ -118,12 +122,19 @@ impl<H: RpcHandler + 'static> RpcServer<H> {
         shutdown: &Shutdown,
     ) -> Result<(), StartupError> {
         let (listener, _guard) = bound.into_parts();
-        let mut signals = SignalPipe::install()?;
         let (mut wake_rx, wake_tx) = UnixStream::pair()?;
         wake_rx.set_nonblocking(true)?;
         wake_tx.set_nonblocking(true)?;
         let _wake_guard = shutdown.register_pipe(wake_tx.try_clone()?);
         let wake_tx = Arc::new(Mutex::new(wake_tx));
+
+        let mut poller = Poller::new()?;
+        poller.register(wake_rx.as_fd(), TOKEN_WAKE, Interest::READ)?;
+        poller.register(listener.as_fd(), TOKEN_LISTENER, Interest::READ)?;
+        poller.watch_signals(&[KernelSignal::Int, KernelSignal::Term])?;
+        if lifecycle.reclaim_on_pressure {
+            let _ = poller.watch_memory_pressure(TOKEN_PRESSURE)?;
+        }
 
         let workers = self.limits.rpc_workers.max(1);
         let capacity = self.limits.max_concurrent_rpc.max(workers);
@@ -146,45 +157,21 @@ impl<H: RpcHandler + 'static> RpcServer<H> {
             }));
         }
 
-        let mut idle_since = Some(Instant::now());
-        loop {
-            drain_wake(&mut wake_rx);
-            if signals.drain() || shutdown.is_requested() {
-                break;
-            }
-            let current_active = active.load(Ordering::Acquire);
-            if current_active == 0 {
-                if idle_since.is_none() {
-                    idle_since = Some(Instant::now());
-                    if lifecycle.reclaim_on_idle {
-                        memory::reclaim();
-                    }
-                }
-                if let Some(since) = idle_since
-                    && !lifecycle.idle_timeout.is_zero()
-                    && since.elapsed() >= lifecycle.idle_timeout
-                {
-                    break;
-                }
-            } else {
-                idle_since = None;
-            }
-            let accept_open = current_active < capacity;
-            let timeout = poll_timeout(idle_since, lifecycle.idle_timeout, shutdown);
-            let (listener_ready, signal_ready) = poll_accept(
-                accept_open.then_some(&listener),
-                &wake_rx,
-                &signals,
-                timeout.as_ref(),
-            );
-            if signal_ready && signals.drain() {
-                break;
-            }
-            if listener_ready {
-                accept_into_pool(&listener, &job_tx, &active, capacity, &mut idle_since);
-            }
-        }
+        let mut loop_ctx = AcceptLoop {
+            listener: &listener,
+            wake_rx: &mut wake_rx,
+            poller: &mut poller,
+            job_tx: &job_tx,
+            active: &active,
+            capacity,
+            lifecycle,
+            shutdown,
+        };
+        let listener_armed = loop_ctx.run()?;
 
+        if listener_armed {
+            let _ = poller.deregister(listener.as_fd());
+        }
         drop(listener);
         drop(job_tx);
         if finished.wait_timeout(lifecycle.drain_timeout) {
@@ -206,6 +193,99 @@ impl<H: RpcHandler + 'static> RpcServer<H> {
             &self.peer_policy,
         );
     }
+}
+
+struct AcceptLoop<'a> {
+    listener: &'a UnixListener,
+    wake_rx: &'a mut UnixStream,
+    poller: &'a mut Poller,
+    job_tx: &'a SyncSender<UnixStream>,
+    active: &'a AtomicUsize,
+    capacity: usize,
+    lifecycle: Lifecycle,
+    shutdown: &'a Shutdown,
+}
+
+impl AcceptLoop<'_> {
+    fn run(&mut self) -> io::Result<bool> {
+        let mut listener_armed = true;
+        let mut events: Vec<Event> = Vec::with_capacity(16);
+        let mut idle_since = Some(Instant::now());
+        loop {
+            drain_wake(self.wake_rx);
+            if self.shutdown.is_requested() {
+                break;
+            }
+            let current_active = self.active.load(Ordering::Acquire);
+            if current_active == 0 {
+                if idle_since.is_none() {
+                    idle_since = Some(Instant::now());
+                    if self.lifecycle.reclaim_on_idle {
+                        memory::reclaim();
+                    }
+                }
+                if let Some(since) = idle_since
+                    && !self.lifecycle.idle_timeout.is_zero()
+                    && since.elapsed() >= self.lifecycle.idle_timeout
+                {
+                    break;
+                }
+            } else {
+                idle_since = None;
+            }
+            let accept_open = current_active < self.capacity;
+            sync_listener_interest(self.poller, self.listener, &mut listener_armed, accept_open)?;
+            let timeout = poll_timeout(idle_since, self.lifecycle.idle_timeout, self.shutdown);
+            if self.poller.wait(&mut events, timeout).is_err() {
+                continue;
+            }
+            let mut listener_ready = false;
+            let mut signal_received = false;
+            for event in events.drain(..) {
+                match event.kind {
+                    EventKind::Signal(_) => signal_received = true,
+                    EventKind::Io(readiness) if event.token == TOKEN_LISTENER => {
+                        if readiness.readable {
+                            listener_ready = true;
+                        }
+                    }
+                    EventKind::Io(_)
+                    | EventKind::FileChanged
+                    | EventKind::ProcessExited { pid: _ }
+                    | EventKind::MemoryPressure(_) => {}
+                }
+            }
+            if signal_received {
+                break;
+            }
+            if listener_ready {
+                accept_into_pool(
+                    self.listener,
+                    self.job_tx,
+                    self.active,
+                    self.capacity,
+                    &mut idle_since,
+                );
+            }
+        }
+        Ok(listener_armed)
+    }
+}
+
+fn sync_listener_interest(
+    poller: &mut Poller,
+    listener: &UnixListener,
+    listener_armed: &mut bool,
+    accept_open: bool,
+) -> io::Result<()> {
+    if accept_open && !*listener_armed {
+        poller.register(listener.as_fd(), TOKEN_LISTENER, Interest::READ)?;
+        *listener_armed = true;
+    } else if !accept_open && *listener_armed {
+        poller.deregister(listener.as_fd())?;
+        *listener_armed = false;
+    }
+    Ok(())
 }
 
 struct DrainTracker {
@@ -376,46 +456,15 @@ fn poll_timeout(
     idle_since: Option<Instant>,
     idle_timeout: Duration,
     shutdown: &Shutdown,
-) -> Option<Timespec> {
+) -> Option<Duration> {
     if shutdown.is_requested() {
-        return Some(Timespec {
-            tv_sec: 0,
-            tv_nsec: 0,
-        });
+        return Some(Duration::ZERO);
     }
     let since = idle_since?;
     if idle_timeout.is_zero() {
         return None;
     }
-    let left = idle_timeout.saturating_sub(since.elapsed());
-    Some(Timespec {
-        tv_sec: i64::try_from(left.as_secs()).unwrap_or(i64::MAX),
-        tv_nsec: i64::from(left.subsec_nanos()),
-    })
-}
-
-fn poll_accept(
-    listener: Option<&UnixListener>,
-    wake_rx: &UnixStream,
-    signals: &SignalPipe,
-    timeout: Option<&Timespec>,
-) -> (bool, bool) {
-    let mut fds = Vec::with_capacity(3);
-    let has_listener = listener.is_some();
-    if let Some(listener) = listener {
-        fds.push(PollFd::new(listener, PollFlags::IN));
-    }
-    fds.push(PollFd::new(wake_rx, PollFlags::IN));
-    let sig_idx = fds.len();
-    fds.push(PollFd::new(signals, PollFlags::IN));
-    match poll(&mut fds, timeout) {
-        Ok(_) => (
-            has_listener && fds[0].revents().contains(PollFlags::IN),
-            fds[sig_idx].revents().contains(PollFlags::IN),
-        ),
-        Err(Errno::INTR) => (false, true),
-        Err(_) => (false, false),
-    }
+    Some(idle_timeout.saturating_sub(since.elapsed()))
 }
 
 fn drain_wake(wake_rx: &mut UnixStream) {

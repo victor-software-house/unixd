@@ -1,4 +1,4 @@
-"check:runtime-free" = { description = "Fail if any zero-async crate depends on tokio or client-only unixd pulls signal-hook", tags = [
+"check:runtime-free" = { description = "Fail if any zero-async crate depends on tokio or unixd pulls signal-hook", tags = [
   "check",
 ], run = [
   "! cargo tree --locked -p unixd-os --edges normal | grep -q 'tokio'",
@@ -7,5 +7,5 @@
   "! cargo tree --locked -p unixd-service --edges normal | grep -q 'tokio'",
   "! cargo tree --locked -p unixd-secrets --edges normal | grep -q 'tokio'",
   "! cargo tree --locked -p unixd --edges normal | grep -q 'tokio'",
-  "! cargo tree --locked -p unixd --no-default-features --features client --edges normal | grep -q 'signal-hook'",
+  "! cargo tree --locked -p unixd --edges normal | grep -q 'signal-hook'",
 ] }

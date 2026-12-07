@@ -2,8 +2,8 @@
 //!
 //! `unixd` is synchronous by default and requires no async runtime. Thin
 //! clients can opt into `default-features = false, features = ["client"]` to
-//! skip `signal-hook` and server loops entirely, while daemons turn on only
-//! the feature tiers they use.
+//! skip server loops entirely, while daemons turn on only the feature tiers
+//! they use.
 //!
 //! ## Quick start
 //!
@@ -80,8 +80,6 @@ pub mod mux;
 #[cfg_attr(docsrs, doc(cfg(any(feature = "client", feature = "rpc"))))]
 pub mod rpc;
 #[cfg(any(feature = "mux", feature = "rpc"))]
-mod signal;
-#[cfg(any(feature = "mux", feature = "rpc"))]
 #[cfg_attr(docsrs, doc(cfg(any(feature = "mux", feature = "rpc"))))]
 pub mod startup;
 
@@ -109,6 +107,11 @@ pub use startup::{BoundListener, ListenerSource, ReadyNotify, StartupError};
 pub use unixd_cache as cache;
 #[doc(no_inline)]
 pub use unixd_os as os;
+#[doc(no_inline)]
+pub use unixd_os::events::{
+    Event, EventKind, Interest, KernelSignal, MemoryPressureLevel, Poller, Readiness, Token,
+    WatchId, WatchOptions,
+};
 #[doc(no_inline)]
 pub use unixd_os::hardening::{deny_debugger_attach, harden_process, raise_nofile_limit};
 #[doc(no_inline)]

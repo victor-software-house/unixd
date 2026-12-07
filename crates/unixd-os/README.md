@@ -8,7 +8,8 @@ Safe Unix OS primitives shared across the `unixd` workspace, with zero async run
 - **Private sockets and files (`socket`, `private`, `identity`):** atomic `0600` socket creation with host listen backlog, verified activated stdin sockets, `O_NOFOLLOW` `0700`/`0600` filesystem helpers, and peer-UID verification.
 - **Verified locks (`lock`):** `(dev, ino)`-verified `InstanceLock`, `StartLock`, and auto-unlinking `KeyLockGuard`, plus non-leaking bounded `wait_for_release`.
 - **Hardened child spawn (`process`):** explicit `EnvPolicy`, `setsid`, `ETXTBSY` retries, `poll`-bounded readiness pipe, stderr capture on early exit, and child reaping.
-- **Process hygiene (`hardening`, `memory`, `clock`, `shutdown`, `duration`):** core-dump hardening, macOS `kern.maxfilesperproc` `RLIMIT_NOFILE` lift, OS allocator trim, deterministic `Clock` / `ManualClock`, RAII `Shutdown`, and zero-dependency duration parsing.
+- **Native kernel event loop (`events`):** `Poller` multiplexes persistent socket readiness (`kqueue` on macOS, `epoll` on Linux), native `SIGINT`/`SIGTERM` delivery (`EVFILT_SIGNAL`/`signalfd`), debounced atomic-rename file watches (`O_EVTONLY` + `EVFILT_VNODE`/`inotify`), child exit notifications (`EVFILT_PROC`/`pidfd_open`), and macOS `EVFILT_MEMORYSTATUS` memory pressure reclaim callbacks.
+- **Process hygiene (`hardening`, `memory`, `clock`, `shutdown`, `duration`):** core-dump hardening, opt-in macOS `PT_DENY_ATTACH`, macOS `kern.maxfilesperproc` `RLIMIT_NOFILE` lift, OS allocator trim, deterministic `Clock` / `ManualClock`, RAII `Shutdown`, and zero-dependency duration parsing.
 
 ## Example
 

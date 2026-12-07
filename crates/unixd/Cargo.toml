@@ -31,14 +31,14 @@ workspace = true
 ## Zero-Tokio sync daemon runtime (`mux` + `rpc` + `client`).
 default = ["mux", "rpc"]
 ## Blocking session connector, `AutoStart`, `SessionClient`, `ReconnectingLink`,
-## and `RpcClient` with zero server threads and zero `signal-hook` dependency.
+## and `RpcClient` with zero server threads.
 client = ["dep:serde", "dep:serde_json"]
-## Single-threaded `rustix::event::poll` multiplexer (`Mux`, `HubHandle`,
-## `SessionHandler`, `ListenerSource`).
-mux = ["client", "dep:rustix", "dep:signal-hook"]
+## Single-threaded native kernel `Poller` (`kqueue` / `epoll`) multiplexer
+## (`Mux`, `HubHandle`, `SessionHandler`, `ListenerSource`).
+mux = ["client"]
 ## Synchronous one-shot RPC server (`RpcServer`, `SingleFlight`,
 ## `ListenerSource`).
-rpc = ["client", "dep:rustix", "dep:signal-hook"]
+rpc = ["client"]
 ## `launchd` and `systemd --user` service-unit installation and verified stdin
 ## activation (`unixd-service`).
 service = ["dep:unixd-service"]
@@ -60,10 +60,8 @@ tracing = [
 
 [dependencies]
 document-features.workspace = true
-rustix = { workspace = true, optional = true, features = ["event"] }
 serde = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true, features = ["raw_value"] }
-signal-hook = { workspace = true, optional = true }
 tracing = { workspace = true, optional = true }
 unixd-cache = { workspace = true, optional = true }
 unixd-os.workspace = true
@@ -73,6 +71,7 @@ unixd-service = { workspace = true, optional = true }
 unixd-tokio = { workspace = true, optional = true }
 
 [dev-dependencies]
+rustix = { workspace = true, features = ["process"] }
 serde = { workspace = true, features = ["derive"] }
 tempfile.workspace = true
 unixd-cache.workspace = true

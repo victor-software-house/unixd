@@ -5,4 +5,5 @@
     reason = "integration test helpers panic on setup failure like tests do"
 )]
 
+mod events;
 mod os;

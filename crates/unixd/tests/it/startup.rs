@@ -142,6 +142,7 @@ fn auto_start_converges_concurrent_clients_on_one_daemon() {
                     idle_timeout: Duration::from_millis(400),
                     drain_timeout: Duration::from_secs(1),
                     reclaim_on_idle: false,
+                    reclaim_on_pressure: false,
                 },
                 &Shutdown::new(),
             )

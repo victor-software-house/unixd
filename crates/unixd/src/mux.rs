@@ -1,12 +1,13 @@
-//! Single-threaded `rustix::event::poll` multiplexer for persistent
-//! bidirectional sessions.
+//! Single-threaded native kernel event multiplexer (`kqueue(2)` on macOS,
+//! `epoll(7)` on Linux) for persistent bidirectional sessions.
 
 mod conn;
 mod hub;
-mod poll;
 
+use std::collections::HashMap;
 use std::fmt;
-use std::io::{self, ErrorKind};
+use std::io::{self, ErrorKind, Read as _};
+use std::os::fd::AsFd as _;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::time::{Duration, Instant};
 
@@ -14,10 +15,9 @@ pub use conn::ClientId;
 use conn::{Conn, Phase};
 pub use hub::HubHandle;
 use hub::lock;
-use poll::{PollScratch, drain_wake, duration_to_timespec};
-use rustix::event::{PollFlags, Timespec};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
+use unixd_os::events::{Event, EventKind, Interest, KernelSignal, Poller, Readiness, Token};
 use unixd_os::identity::{PeerPolicy, authorize_peer};
 use unixd_os::memory;
 use unixd_os::shutdown::{Shutdown, WakeGuard};
@@ -26,8 +26,12 @@ use unixd_protocol::{
     ProtocolRange, Refusal,
 };
 
-use crate::signal::SignalPipe;
 use crate::startup::{BoundListener, ListenerGuard, ListenerSource, StartupError};
+
+const TOKEN_LISTENER: Token = Token::new(1);
+const TOKEN_WAKE: Token = Token::new(2);
+const TOKEN_PRESSURE: Token = Token::new(3);
+const FIRST_CONN_TOKEN: u64 = 4;
 
 /// Application callbacks invoked on the [`Mux`] event thread.
 ///
@@ -76,7 +80,7 @@ pub trait SessionHandler {
     fn on_drain(&mut self, _hub: &HubHandle<Self::ServerMsg>) {}
 }
 
-/// Single-threaded `rustix::event::poll` server for persistent bidirectional
+/// Single-threaded `kqueue(2)` / `epoll(7)` server for persistent bidirectional
 /// sessions.
 pub struct Mux<H: SessionHandler, C = NdjsonCodec> {
     handler: H,
@@ -182,8 +186,8 @@ impl<H: SessionHandler, C: FrameCodec> Mux<H, C> {
     ///
     /// # Errors
     ///
-    /// [`StartupError`] if acquiring the listener or installing signal
-    /// handlers fails.
+    /// [`StartupError`] if acquiring the listener or setting up the kernel
+    /// event loop fails.
     pub fn run(self, source: ListenerSource) -> Result<(), StartupError> {
         let bound = source.bind()?;
         self.run_bound(bound)
@@ -193,20 +197,29 @@ impl<H: SessionHandler, C: FrameCodec> Mux<H, C> {
     ///
     /// # Errors
     ///
-    /// [`StartupError`] if installing signal handlers fails.
+    /// [`StartupError`] if setting up the kernel event loop or signal watches
+    /// fails.
     pub fn run_bound(mut self, bound: BoundListener) -> Result<(), StartupError> {
         let (listener, _guard): (UnixListener, ListenerGuard) = bound.into_parts();
-        let mut signals = SignalPipe::install()?;
-        let mut conns: Vec<Conn<C>> = Vec::new();
-        let mut scratch = PollScratch::new();
+        let mut poller = Poller::new()?;
+        poller.register(listener.as_fd(), TOKEN_LISTENER, Interest::READ)?;
+        poller.register(self.wake_rx.as_fd(), TOKEN_WAKE, Interest::READ)?;
+        poller.watch_signals(&[KernelSignal::Int, KernelSignal::Term])?;
+        if self.lifecycle.reclaim_on_pressure {
+            let _ = poller.watch_memory_pressure(TOKEN_PRESSURE)?;
+        }
+
+        let mut conns: HashMap<Token, Conn<C>> = HashMap::new();
+        let mut next_token = FIRST_CONN_TOKEN;
+        let mut events: Vec<Event> = Vec::with_capacity(64);
         let mut idle_since: Option<Instant> = Some(Instant::now());
 
         loop {
             drain_wake(&mut self.wake_rx);
-            if signals.drain() || self.hub.inner.shutdown.is_requested() {
+            if self.hub.inner.shutdown.is_requested() {
                 break;
             }
-            self.pump_outbound(&mut conns, &mut idle_since);
+            self.pump_outbound(&mut poller, &mut conns, &mut idle_since);
             if self.hub.inner.shutdown.is_requested() {
                 break;
             }
@@ -216,35 +229,63 @@ impl<H: SessionHandler, C: FrameCodec> Mux<H, C> {
             {
                 break;
             }
+            sync_write_interests(&mut poller, &mut conns);
+
             let timeout = self.next_timeout(&conns, idle_since);
-            let (listener_ready, signal_ready) = scratch.poll_once(
-                Some(&listener),
-                &self.wake_rx,
-                &signals,
-                &conns,
-                timeout.as_ref(),
-            );
-            if signal_ready && signals.drain() {
+            if poller.wait(&mut events, timeout).is_err() {
+                continue;
+            }
+
+            let mut listener_ready = false;
+            let mut signal_received = false;
+            for event in events.drain(..) {
+                match event.kind {
+                    EventKind::Signal(_) => signal_received = true,
+                    EventKind::Io(readiness) if event.token == TOKEN_LISTENER => {
+                        if readiness.readable {
+                            listener_ready = true;
+                        }
+                    }
+                    EventKind::Io(_) if event.token == TOKEN_WAKE => {
+                        drain_wake(&mut self.wake_rx);
+                    }
+                    EventKind::Io(readiness) => {
+                        self.process_conn_event(event.token, readiness, &mut conns);
+                    }
+                    EventKind::FileChanged
+                    | EventKind::ProcessExited { pid: _ }
+                    | EventKind::MemoryPressure(_) => {}
+                }
+            }
+            if signal_received {
                 break;
             }
             if listener_ready {
-                self.accept_all(&listener, &mut conns, &mut idle_since);
+                self.accept_all(
+                    &listener,
+                    &mut poller,
+                    &mut conns,
+                    &mut next_token,
+                    &mut idle_since,
+                );
             }
-            self.process_events(&mut conns, scratch.events());
             self.expire_transients(&mut conns);
-            self.pump_outbound(&mut conns, &mut idle_since);
+            self.pump_outbound(&mut poller, &mut conns, &mut idle_since);
         }
 
+        let _ = poller.deregister(listener.as_fd());
         drop(listener);
         self.handler.on_drain(&self.hub);
-        self.drain_connections(&mut conns, &mut scratch);
+        self.drain_connections(&mut poller, &mut conns, &mut events);
         Ok(())
     }
 
     fn accept_all(
         &self,
         listener: &UnixListener,
-        conns: &mut Vec<Conn<C>>,
+        poller: &mut Poller,
+        conns: &mut HashMap<Token, Conn<C>>,
+        next_token: &mut u64,
         idle_since: &mut Option<Instant>,
     ) {
         loop {
@@ -257,8 +298,15 @@ impl<H: SessionHandler, C: FrameCodec> Mux<H, C> {
                         continue;
                     }
                     if stream.set_nonblocking(true).is_ok() {
-                        conns.push(Conn::new(stream, self.codec.clone(), self.limits));
-                        *idle_since = None;
+                        let token = Token::new(*next_token);
+                        *next_token = next_token.saturating_add(1);
+                        if poller
+                            .register(stream.as_fd(), token, Interest::READ)
+                            .is_ok()
+                        {
+                            conns.insert(token, Conn::new(stream, self.codec.clone(), self.limits));
+                            *idle_since = None;
+                        }
                     }
                 }
                 Err(error) if error.kind() == ErrorKind::Interrupted => {}
@@ -267,35 +315,36 @@ impl<H: SessionHandler, C: FrameCodec> Mux<H, C> {
         }
     }
 
-    fn process_events(&mut self, conns: &mut [Conn<C>], events: &[PollFlags]) {
-        for (index, &revents) in events.iter().enumerate() {
-            let Some(conn) = conns.get_mut(index) else {
-                break;
-            };
-            if revents.contains(PollFlags::OUT)
-                && conn.buffer.flush_nonblocking(&mut conn.stream).closed
-            {
+    fn process_conn_event(
+        &mut self,
+        token: Token,
+        readiness: Readiness,
+        conns: &mut HashMap<Token, Conn<C>>,
+    ) {
+        let Some(conn) = conns.get_mut(&token) else {
+            return;
+        };
+        if readiness.writable && conn.buffer.flush_nonblocking(&mut conn.stream).closed {
+            conn.closed = true;
+        }
+        if !conn.closed && (readiness.readable || readiness.hangup || readiness.error) {
+            let outcome = conn.buffer.read_nonblocking(&mut conn.stream);
+            if outcome.oversize {
                 conn.closed = true;
-            }
-            if !conn.closed && revents.intersects(PollFlags::IN | PollFlags::HUP | PollFlags::ERR) {
-                let outcome = conn.buffer.read_nonblocking(&mut conn.stream);
-                if outcome.oversize {
-                    conn.closed = true;
-                } else {
-                    for frame in outcome.frames {
-                        self.handle_frame(conn, &frame);
-                        if conn.closed {
-                            break;
-                        }
-                    }
-                    if outcome.closed {
-                        conn.closed = true;
+            } else {
+                for frame in outcome.frames {
+                    self.handle_frame(conn, &frame);
+                    if conn.closed {
+                        break;
                     }
                 }
+                if outcome.closed {
+                    conn.closed = true;
+                }
             }
-            if revents.intersects(PollFlags::ERR | PollFlags::NVAL) {
-                conn.closed = true;
-            }
+        }
+        if readiness.error || (readiness.hangup && !readiness.readable) {
+            conn.closed = true;
         }
     }
 
@@ -362,12 +411,12 @@ impl<H: SessionHandler, C: FrameCodec> Mux<H, C> {
         };
     }
 
-    fn expire_transients(&self, conns: &mut [Conn<C>]) {
+    fn expire_transients(&self, conns: &mut HashMap<Token, Conn<C>>) {
         let cap = self.limits.handshake_timeout;
         if cap.is_zero() {
             return;
         }
-        for conn in conns {
+        for conn in conns.values_mut() {
             let expired = match conn.phase {
                 Phase::Handshake { accepted_at } => accepted_at.elapsed() >= cap,
                 Phase::Refused { refused_at } => {
@@ -385,10 +434,15 @@ impl<H: SessionHandler, C: FrameCodec> Mux<H, C> {
     /// strictly while forward progress occurs (`staged > 0` and
     /// `wrote_bytes > 0`) so a stalled client beside an idle client never
     /// livelocks.
-    fn pump_outbound(&mut self, conns: &mut Vec<Conn<C>>, idle_since: &mut Option<Instant>) {
+    fn pump_outbound(
+        &mut self,
+        poller: &mut Poller,
+        conns: &mut HashMap<Token, Conn<C>>,
+        idle_since: &mut Option<Instant>,
+    ) {
         loop {
             let (staged_any, more_queued) = self.stage_outbound(conns);
-            let (wrote_bytes, disconnected) = self.flush_and_prune(conns);
+            let (wrote_bytes, disconnected) = self.flush_and_prune(poller, conns);
             for id in disconnected {
                 self.handler.on_disconnect(&self.hub, id);
             }
@@ -405,11 +459,11 @@ impl<H: SessionHandler, C: FrameCodec> Mux<H, C> {
         }
     }
 
-    fn stage_outbound(&self, conns: &mut [Conn<C>]) -> (bool, bool) {
+    fn stage_outbound(&self, conns: &mut HashMap<Token, Conn<C>>) -> (bool, bool) {
         let mut state = lock(&self.hub.inner.state);
         let mut staged_any = false;
         let mut more = false;
-        for conn in conns {
+        for conn in conns.values_mut() {
             let Phase::Admitted { id } = conn.phase else {
                 continue;
             };
@@ -441,12 +495,14 @@ impl<H: SessionHandler, C: FrameCodec> Mux<H, C> {
         (staged_any, more)
     }
 
-    fn flush_and_prune(&self, conns: &mut Vec<Conn<C>>) -> (usize, Vec<ClientId>) {
+    fn flush_and_prune(
+        &self,
+        poller: &mut Poller,
+        conns: &mut HashMap<Token, Conn<C>>,
+    ) -> (usize, Vec<ClientId>) {
         let mut total_wrote: usize = 0;
-        let mut disconnected = Vec::new();
-        let mut index = 0;
-        while index < conns.len() {
-            let conn = &mut conns[index];
+        let mut closed_tokens: Vec<Token> = Vec::new();
+        for (&token, conn) in conns.iter_mut() {
             if conn.buffer.has_pending_write() {
                 let flushed = conn.buffer.flush_nonblocking(&mut conn.stream);
                 total_wrote = total_wrote.saturating_add(flushed.wrote_bytes);
@@ -460,23 +516,33 @@ impl<H: SessionHandler, C: FrameCodec> Mux<H, C> {
                 conn.closed = true;
             }
             if conn.closed {
-                let removed = conns.swap_remove(index);
+                closed_tokens.push(token);
+            }
+        }
+
+        let mut disconnected = Vec::new();
+        for token in closed_tokens {
+            if let Some(removed) = conns.remove(&token) {
+                let _ = poller.deregister(removed.stream.as_fd());
                 if let Phase::Admitted { id } = removed.phase {
                     lock(&self.hub.inner.state).clients.remove(&id);
                     disconnected.push(id);
                 }
-            } else {
-                index += 1;
             }
         }
         (total_wrote, disconnected)
     }
 
-    fn drain_connections(&mut self, conns: &mut Vec<Conn<C>>, scratch: &mut PollScratch) {
+    fn drain_connections(
+        &mut self,
+        poller: &mut Poller,
+        conns: &mut HashMap<Token, Conn<C>>,
+        events: &mut Vec<Event>,
+    ) {
         let deadline = Instant::now() + self.lifecycle.drain_timeout;
         let mut dummy_idle = None;
         while !conns.is_empty() {
-            self.pump_outbound(conns, &mut dummy_idle);
+            self.pump_outbound(poller, conns, &mut dummy_idle);
             if conns.is_empty() {
                 break;
             }
@@ -486,15 +552,28 @@ impl<H: SessionHandler, C: FrameCodec> Mux<H, C> {
             if left.is_zero() {
                 break;
             }
-            let timeout = duration_to_timespec(left);
-            scratch.poll_drain(&self.wake_rx, conns, Some(&timeout));
-            self.process_events(conns, scratch.events());
+            sync_write_interests(poller, conns);
+            if poller.wait(events, Some(left)).is_err() {
+                break;
+            }
+            for event in events.drain(..) {
+                if let EventKind::Io(readiness) = event.kind {
+                    if event.token == TOKEN_WAKE {
+                        drain_wake(&mut self.wake_rx);
+                    } else {
+                        self.process_conn_event(event.token, readiness, conns);
+                    }
+                }
+            }
         }
         let remaining: Vec<ClientId> = conns
-            .drain(..)
-            .filter_map(|conn| match conn.phase {
-                Phase::Admitted { id } => Some(id),
-                Phase::Handshake { accepted_at: _ } | Phase::Refused { refused_at: _ } => None,
+            .drain()
+            .filter_map(|(_, conn)| {
+                let _ = poller.deregister(conn.stream.as_fd());
+                match conn.phase {
+                    Phase::Admitted { id } => Some(id),
+                    Phase::Handshake { accepted_at: _ } | Phase::Refused { refused_at: _ } => None,
+                }
             })
             .collect();
         for id in remaining {
@@ -503,7 +582,11 @@ impl<H: SessionHandler, C: FrameCodec> Mux<H, C> {
         }
     }
 
-    fn next_timeout(&self, conns: &[Conn<C>], idle_since: Option<Instant>) -> Option<Timespec> {
+    fn next_timeout(
+        &self,
+        conns: &HashMap<Token, Conn<C>>,
+        idle_since: Option<Instant>,
+    ) -> Option<Duration> {
         let mut soonest: Option<Duration> = None;
         if let Some(since) = idle_since
             && !self.lifecycle.idle_timeout.is_zero()
@@ -512,7 +595,7 @@ impl<H: SessionHandler, C: FrameCodec> Mux<H, C> {
         }
         let hs = self.limits.handshake_timeout;
         if !hs.is_zero() {
-            for conn in conns {
+            for conn in conns.values() {
                 let elapsed = match conn.phase {
                     Phase::Handshake { accepted_at } => Some(accepted_at.elapsed()),
                     Phase::Refused { refused_at } => Some(refused_at.elapsed()),
@@ -524,6 +607,35 @@ impl<H: SessionHandler, C: FrameCodec> Mux<H, C> {
                 }
             }
         }
-        soonest.map(duration_to_timespec)
+        soonest
+    }
+}
+
+fn sync_write_interests<C: FrameCodec>(poller: &mut Poller, conns: &mut HashMap<Token, Conn<C>>) {
+    for (&token, conn) in conns.iter_mut() {
+        let need_write = conn.buffer.has_pending_write();
+        if need_write != conn.want_write {
+            let interest = if need_write {
+                Interest::READ_WRITE
+            } else {
+                Interest::READ
+            };
+            if poller
+                .reregister(conn.stream.as_fd(), token, interest)
+                .is_ok()
+            {
+                conn.want_write = need_write;
+            }
+        }
+    }
+}
+
+fn drain_wake(wake_rx: &mut UnixStream) {
+    let mut scratch = [0_u8; 64];
+    loop {
+        match wake_rx.read(&mut scratch) {
+            Ok(0) | Err(_) => break,
+            Ok(_) => {}
+        }
     }
 }

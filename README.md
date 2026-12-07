@@ -2,8 +2,8 @@
 
 A modular Rust workspace for local per-user background daemons and bounded on-disk caching on macOS and Linux.
 
-No crate in the default dependency graph pulls in an async runtime.
-Thin clients link only `unixd-os` and `unixd-protocol` (no `signal-hook`, no server threads, no Tokio), while daemons opt into only the leaf crates they need through the `unixd` facade or by depending on leaves directly.
+No crate in the default dependency graph pulls in an async runtime or `signal-hook`.
+Thin clients link only `unixd-os` and `unixd-protocol` (no server threads, no Tokio), while daemons opt into only the leaf crates they need through the `unixd` facade or by depending on leaves directly.
 
 ## Crates
 
@@ -23,8 +23,8 @@ Dependency boundaries are enforced mechanically by `cargo-deny` `wrappers` and `
 
 | Consumer shape | Cargo dependency | What it pulls |
 |:--|:--|:--|
-| Thin sync client | `unixd = { default-features = false, features = ["client"] }` | `unixd-os`, `unixd-protocol` (no `signal-hook`, no server loops) |
-| Persistent push session daemon | `unixd = { default-features = false, features = ["mux"] }` | Single-threaded `poll` `Mux`, `HubHandle`, `Connector`, `AutoStart`, `ReconnectingLink` |
+| Thin sync client | `unixd = { default-features = false, features = ["client"] }` | `unixd-os`, `unixd-protocol` (no server loops) |
+| Persistent push session daemon | `unixd = { default-features = false, features = ["mux"] }` | Single-threaded `kqueue`/`epoll` `Mux`, `HubHandle`, `Connector`, `AutoStart`, `ReconnectingLink` |
 | Sync one-shot RPC daemon | `unixd = { default-features = false, features = ["rpc"] }` | Bounded worker-pool `RpcServer`, `RpcClient`, `SingleFlight` |
 | Async secret or broker daemon | `unixd = { default-features = false, features = ["tokio", "service", "secrets"] }` | `AsyncRpcServer`, `AsyncRpcClient`, `AsyncSingleFlight`, `launchd`/`systemd`, `SecretStore` |
 | Direct CLI disk cache (no daemon) | `unixd-cache` | `unixd-os`, `sha2`, `serde`, `serde_json`, `tempfile` |
