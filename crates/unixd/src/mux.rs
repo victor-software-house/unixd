@@ -213,6 +213,7 @@ impl<H: SessionHandler, C: FrameCodec> Mux<H, C> {
         let mut next_token = FIRST_CONN_TOKEN;
         let mut events: Vec<Event> = Vec::with_capacity(64);
         let mut idle_since: Option<Instant> = Some(Instant::now());
+        let mut loop_error: Option<io::Error> = None;
 
         loop {
             drain_wake(&mut self.wake_rx);
@@ -234,6 +235,7 @@ impl<H: SessionHandler, C: FrameCodec> Mux<H, C> {
             let timeout = self.next_timeout(&conns, idle_since);
             if let Err(err) = poller.wait(&mut events, timeout) {
                 if err.kind() != ErrorKind::Interrupted {
+                    loop_error = Some(err);
                     break;
                 }
                 continue;
@@ -280,7 +282,7 @@ impl<H: SessionHandler, C: FrameCodec> Mux<H, C> {
         drop(listener);
         self.handler.on_drain(&self.hub);
         self.drain_connections(&mut poller, &mut conns, &mut events);
-        Ok(())
+        loop_error.map_or(Ok(()), |err| Err(StartupError::from(err)))
     }
 
     fn accept_all(
