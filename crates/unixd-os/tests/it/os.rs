@@ -5,12 +5,14 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::thread;
 use std::time::{Duration, Instant};
+use std::{env, process, thread};
 
 use unixd_os::clock::{Clock, ManualClock};
-use unixd_os::hardening::{harden_process, raise_nofile_limit};
-use unixd_os::identity::{own_uid, peer_uid};
+use unixd_os::hardening::{deny_debugger_attach, harden_process, raise_nofile_limit};
+use unixd_os::identity::{
+    PeerAuthError, PeerPolicy, authorize_peer, own_uid, peer_identity, peer_uid,
+};
 use unixd_os::lock::{InstanceLock, KeyLockGuard, LockError, wait_for_release};
 use unixd_os::private::{PathError, ensure_private_dir};
 use unixd_os::process::{EnvPolicy, SpawnError, SpawnSpec, spawn_and_wait_ready};
@@ -269,5 +271,51 @@ fn clock_hardening_and_reclaim_work() {
     assert_eq!(clock.now_ms(), 6_000);
     assert!(raise_nofile_limit().unwrap() >= 256);
     harden_process().unwrap();
+    deny_debugger_attach().unwrap();
     memory::reclaim();
+}
+
+#[test]
+fn peer_identity_and_policy_authorization_verify_local_peers_and_reject_mismatches() {
+    let tmp = short_tempdir();
+    let sock = tmp.path().join("peer.sock");
+    let listener = UnixListener::bind(&sock).unwrap();
+    let _client = UnixStream::connect(&sock).unwrap();
+    let (accepted, _) = listener.accept().unwrap();
+
+    let identity = peer_identity(&accepted).unwrap();
+    assert_eq!(identity.uid, own_uid());
+    assert_eq!(identity.pid, Some(process::id()));
+    let current_exe = env::current_exe().unwrap();
+    let expected_exe = fs::canonicalize(&current_exe).unwrap_or(current_exe);
+    let actual_exe = identity
+        .executable_path
+        .as_ref()
+        .map(|path| fs::canonicalize(path).unwrap_or_else(|_| path.clone()));
+    assert_eq!(actual_exe, Some(expected_exe));
+
+    #[cfg(target_os = "macos")]
+    assert!(identity.audit_token.is_some());
+
+    let admitted = authorize_peer(&accepted, &PeerPolicy::SameUid).unwrap();
+    assert_eq!(admitted, identity);
+    let _ = authorize_peer(&accepted, &PeerPolicy::Uid(own_uid())).unwrap();
+
+    let uid_err = authorize_peer(&accepted, &PeerPolicy::Uid(u32::MAX - 1)).unwrap_err();
+    assert!(matches!(uid_err, PeerAuthError::UidRejected));
+    assert!(!uid_err.to_string().contains(&own_uid().to_string()));
+
+    for signing_policy in [
+        PeerPolicy::RequireTeamId("TEAM000000".to_owned()),
+        PeerPolicy::RequireSigningId("com.example.invalid".to_owned()),
+        PeerPolicy::RequireEntitlement("com.apple.security.app-sandbox".to_owned()),
+        PeerPolicy::RequireCdHash(vec![0_u8; 20]),
+    ] {
+        let err = authorize_peer(&accepted, &signing_policy).unwrap_err();
+        #[cfg(target_os = "macos")]
+        assert!(matches!(err, PeerAuthError::CodeSignatureRejected));
+        #[cfg(not(target_os = "macos"))]
+        assert!(matches!(err, PeerAuthError::UnsupportedPolicy));
+        assert!(!err.to_string().contains(&process::id().to_string()));
+    }
 }

@@ -14,7 +14,7 @@ use rustix::io::Errno;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::value::RawValue;
-use unixd_os::identity::{own_uid, peer_uid};
+use unixd_os::identity::{PeerPolicy, authorize_peer};
 use unixd_os::memory;
 use unixd_os::shutdown::Shutdown;
 use unixd_protocol::{
@@ -50,7 +50,7 @@ pub struct RpcServer<H: RpcHandler> {
     handler: Arc<H>,
     protocols: ProtocolRange,
     limits: Limits,
-    expected_uid: u32,
+    peer_policy: PeerPolicy,
 }
 
 impl<H: RpcHandler> fmt::Debug for RpcServer<H> {
@@ -70,15 +70,23 @@ impl<H: RpcHandler + 'static> RpcServer<H> {
             handler: Arc::new(handler),
             protocols: protocols.into(),
             limits,
-            expected_uid: own_uid(),
+            peer_policy: PeerPolicy::SameUid,
         }
+    }
+
+    /// Configures the [`PeerPolicy`] evaluated against every accepted peer
+    /// before reading any frame.
+    #[must_use]
+    pub fn with_peer_policy(mut self, policy: PeerPolicy) -> Self {
+        self.peer_policy = policy;
+        self
     }
 
     /// Overrides the expected peer UID (for testing peer rejection).
     #[doc(hidden)]
     #[must_use]
-    pub const fn with_expected_uid(mut self, uid: u32) -> Self {
-        self.expected_uid = uid;
+    pub fn with_expected_uid(mut self, uid: u32) -> Self {
+        self.peer_policy = PeerPolicy::Uid(uid);
         self
     }
 
@@ -123,13 +131,14 @@ impl<H: RpcHandler + 'static> RpcServer<H> {
         let job_rx = Arc::new(Mutex::new(job_rx));
         let active = Arc::new(AtomicUsize::new(0));
         let finished = Arc::new(DrainTracker::new(workers));
+        let peer_policy = Arc::new(self.peer_policy);
         let mut handles = Vec::with_capacity(workers);
         for _ in 0..workers {
             handles.push(spawn_worker(WorkerContext {
                 handler: Arc::clone(&self.handler),
                 protocols: self.protocols,
                 limits: self.limits,
-                expected_uid: self.expected_uid,
+                peer_policy: Arc::clone(&peer_policy),
                 rx: Arc::clone(&job_rx),
                 active: Arc::clone(&active),
                 wake_tx: Arc::clone(&wake_tx),
@@ -194,7 +203,7 @@ impl<H: RpcHandler + 'static> RpcServer<H> {
             self.handler.as_ref(),
             self.protocols,
             self.limits,
-            self.expected_uid,
+            &self.peer_policy,
         );
     }
 }
@@ -250,7 +259,7 @@ struct WorkerContext<H> {
     handler: Arc<H>,
     protocols: ProtocolRange,
     limits: Limits,
-    expected_uid: u32,
+    peer_policy: Arc<PeerPolicy>,
     rx: Arc<Mutex<Receiver<UnixStream>>>,
     active: Arc<AtomicUsize>,
     wake_tx: Arc<Mutex<UnixStream>>,
@@ -269,7 +278,7 @@ fn spawn_worker<H: RpcHandler + 'static>(ctx: WorkerContext<H>) -> thread::JoinH
                 ctx.handler.as_ref(),
                 ctx.protocols,
                 ctx.limits,
-                ctx.expected_uid,
+                &ctx.peer_policy,
             );
             ctx.active.fetch_sub(1, Ordering::AcqRel);
             let mut wake = ctx.wake_tx.lock().unwrap_or_else(PoisonError::into_inner);
@@ -310,9 +319,9 @@ fn serve_one<H: RpcHandler>(
     handler: &H,
     protocols: ProtocolRange,
     limits: Limits,
-    expected_uid: u32,
+    peer_policy: &PeerPolicy,
 ) {
-    if peer_uid(&stream).ok() != Some(expected_uid) {
+    if authorize_peer(&stream, peer_policy).is_err() {
         #[cfg(feature = "tracing")]
         tracing::debug!("unixd.rpc.peer_rejected");
         return;

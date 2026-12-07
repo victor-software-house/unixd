@@ -110,7 +110,11 @@ pub use unixd_cache as cache;
 #[doc(no_inline)]
 pub use unixd_os as os;
 #[doc(no_inline)]
-pub use unixd_os::hardening::{harden_process, raise_nofile_limit};
+pub use unixd_os::hardening::{deny_debugger_attach, harden_process, raise_nofile_limit};
+#[doc(no_inline)]
+pub use unixd_os::identity::{
+    PeerAuthError, PeerIdentity, PeerPolicy, authorize_peer, peer_identity,
+};
 #[doc(no_inline)]
 pub use unixd_os::lock::{InstanceLock, LockError, StartLock};
 #[doc(no_inline)]

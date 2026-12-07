@@ -1,7 +1,8 @@
 //! Synchronous one-shot RPC, `ProtocolRange` negotiation, fault propagation,
 //! and daemon-versus-direct `unixd-cache` equivalence.
 
-use std::os::unix::net::UnixListener;
+use std::io::{Read as _, Write as _};
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
@@ -10,8 +11,8 @@ use std::{fmt, thread};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use unixd::{
-    Failure, Lifecycle, Limits, ListenerSource, Protocol, ProtocolRange, RpcClient, RpcError,
-    RpcHandler, RpcServer, Shutdown, SingleFlight,
+    Failure, Lifecycle, Limits, ListenerSource, PeerPolicy, Protocol, ProtocolRange, RpcClient,
+    RpcError, RpcHandler, RpcServer, Shutdown, SingleFlight,
 };
 use unixd_cache::{Cache, Key, Limits as CacheLimits, Lookup, Policy};
 
@@ -190,6 +191,51 @@ fn rpc_range_faults_timeout_and_cache_equivalence() {
         panic!("expected fresh cache entry");
     };
     assert_eq!(direct.value, from_daemon);
+
+    shutdown.request();
+    thread.join().unwrap();
+}
+
+#[test]
+fn rpc_peer_policy_closes_unauthorized_client_with_zero_bytes_written() {
+    let dir = short_tempdir();
+    let sock = dir.path().join("policy.sock");
+    let listener = UnixListener::bind(&sock).unwrap();
+    let cache = Cache::open(dir.path().join("cache"), 1, CacheLimits::default()).unwrap();
+    let upstream_calls = Arc::new(AtomicUsize::new(0));
+    let handler = Handler {
+        cache,
+        flights: SingleFlight::new(),
+        upstream_calls: Arc::clone(&upstream_calls),
+    };
+    let shutdown = Shutdown::new();
+    let server = RpcServer::new(handler, Protocol::new(1), Limits::default())
+        .with_peer_policy(PeerPolicy::RequireTeamId("TEAM000000".to_owned()));
+    let server_shutdown = shutdown.clone();
+    let thread = thread::spawn(move || {
+        server
+            .serve(
+                ListenerSource::Bound(listener),
+                Lifecycle {
+                    idle_timeout: Duration::ZERO,
+                    drain_timeout: Duration::from_secs(1),
+                    reclaim_on_idle: false,
+                },
+                &server_shutdown,
+            )
+            .unwrap();
+    });
+
+    let mut stream = UnixStream::connect(&sock).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(1)))
+        .unwrap();
+    let _ = stream.write_all(br#"{"protocol":1,"id":1,"body":{"Echo":"hi"}}"#);
+    let _ = stream.write_all(b"\n");
+    let mut reply = Vec::new();
+    let _ = stream.read_to_end(&mut reply);
+    assert_eq!(reply, b"", "unauthorized peer must receive zero bytes");
+    assert_eq!(upstream_calls.load(Ordering::SeqCst), 0);
 
     shutdown.request();
     thread.join().unwrap();

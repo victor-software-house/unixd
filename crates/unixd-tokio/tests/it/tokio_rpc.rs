@@ -4,8 +4,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::UnixStream;
 use tokio::time;
+use unixd_os::identity::PeerPolicy;
 use unixd_os::shutdown::Shutdown;
 use unixd_protocol::{Failure, LengthPrefixedCodec, Lifecycle, Limits, Protocol, ProtocolRange};
 use unixd_tokio::{
@@ -170,4 +172,53 @@ async fn async_frame_stream_supports_length_prefixed_codec() {
     let mut reader = AsyncFrameStream::with_codec(b, LengthPrefixedCodec, 4096, 1024);
     writer.write_frame(b"async-binary").await.unwrap();
     assert_eq!(reader.read_frame().await.unwrap(), b"async-binary");
+}
+
+#[tokio::test]
+async fn async_rpc_peer_policy_closes_unauthorized_client_with_zero_bytes_written() {
+    let dir = tempfile::Builder::new()
+        .prefix("uxtp-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let sock = dir.path().join("policy.sock");
+    let listener = StdUnixListener::bind(&sock).unwrap();
+
+    let handler = BoundedEcho {
+        active: Arc::new(AtomicUsize::new(0)),
+        peak: Arc::new(AtomicUsize::new(0)),
+        delay: Duration::ZERO,
+    };
+    let server = AsyncRpcServer::new(handler, Protocol::new(1), Limits::default())
+        .with_peer_policy(PeerPolicy::Uid(u32::MAX - 1));
+    let shutdown = Shutdown::new();
+    let server_shutdown = shutdown.clone();
+    let task = tokio::spawn(async move {
+        server
+            .serve_std(
+                listener,
+                Lifecycle {
+                    idle_timeout: Duration::ZERO,
+                    drain_timeout: Duration::from_secs(1),
+                    reclaim_on_idle: false,
+                },
+                &server_shutdown,
+            )
+            .await
+            .unwrap();
+    });
+
+    let mut stream = UnixStream::connect(&sock).await.unwrap();
+    let _ = stream
+        .write_all(br#"{"protocol":1,"id":1,"body":"hi"}"#)
+        .await;
+    let _ = stream.write_all(b"\n").await;
+    let mut reply = Vec::new();
+    let _ = time::timeout(Duration::from_secs(1), stream.read_to_end(&mut reply)).await;
+    assert_eq!(reply, b"", "unauthorized peer must receive zero bytes");
+
+    shutdown.request();
+    time::timeout(Duration::from_secs(2), task)
+        .await
+        .unwrap()
+        .unwrap();
 }

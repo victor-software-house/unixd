@@ -25,9 +25,12 @@
 //!   [`clock::ManualClock`].
 //! - [`duration`]: zero-dependency human-friendly duration parser (`30d`,
 //!   `24h`, `10m`, `500ms`, `0s`).
-//! - [`hardening`]: `RLIMIT_CORE = 0`, Linux `PR_SET_DUMPABLE = 0`, macOS
-//!   `kern.maxfilesperproc`, and session detachment.
-//! - [`identity`]: effective UID lookup and Unix socket peer-UID verification.
+//! - [`hardening`]: `RLIMIT_CORE = 0`, Linux `PR_SET_DUMPABLE = 0`, opt-in
+//!   macOS `PT_DENY_ATTACH`, macOS `kern.maxfilesperproc`, and session
+//!   detachment.
+//! - [`identity`]: effective UID lookup, full kernel [`identity::PeerIdentity`]
+//!   extraction, and policy-driven peer authorization
+//!   ([`identity::PeerPolicy`]).
 //! - [`lock`]: verified `(dev, ino)` `flock` locks and bounded release waits.
 //! - [`memory`]: OS allocator page reclamation when idle.
 //! - [`private`]: `O_NOFOLLOW`, `0700`/`0600` user-owned filesystem helpers.

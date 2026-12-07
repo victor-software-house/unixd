@@ -1,6 +1,8 @@
-//! Process hardening: disabling core dumps, raising `RLIMIT_NOFILE`, and
-//! detaching a daemon into its own session.
+//! Process hardening: disabling core dumps, opt-in macOS debugger attach
+//! denial, raising `RLIMIT_NOFILE`, and detaching a daemon into its own
+//! session.
 
+use std::ffi::OsStr;
 use std::{env, io};
 
 use rustix::io::Errno;
@@ -28,6 +30,67 @@ pub fn harden_process() -> io::Result<()> {
     #[cfg(target_os = "linux")]
     set_dumpable_behavior(DumpableBehavior::NotDumpable)?;
     Ok(())
+}
+
+/// Environment variable checked when deciding whether to bypass
+/// [`deny_debugger_attach`] in debug or `allow-debug` builds.
+const ALLOW_DEBUG_ENV: &str = "UNIXD_ALLOW_DEBUG";
+
+/// Prevents debuggers from attaching to the current process.
+///
+/// On macOS this calls `ptrace(PT_DENY_ATTACH, 0, 0, 0)`. Only builds compiled
+/// with `cfg(debug_assertions)` or the opt-in `allow-debug` feature honor
+/// `UNIXD_ALLOW_DEBUG=1` as a bypass; release builds without `allow-debug`
+/// always apply `PT_DENY_ATTACH`.
+///
+/// On Linux this is a no-op because [`harden_process`] already clears
+/// `PR_SET_DUMPABLE`, which blocks same-UID `ptrace` attachment.
+///
+/// # Errors
+///
+/// Returns an OS I/O error if macOS `ptrace(PT_DENY_ATTACH)` fails.
+pub fn deny_debugger_attach() -> io::Result<()> {
+    let allow_bypass = cfg!(debug_assertions) || cfg!(feature = "allow-debug");
+    if should_bypass_debugger_deny(env::var_os(ALLOW_DEBUG_ENV).as_deref(), allow_bypass) {
+        return Ok(());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        macos_deny_attach()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Ok(())
+    }
+}
+
+fn should_bypass_debugger_deny(env_val: Option<&OsStr>, allow_bypass: bool) -> bool {
+    allow_bypass && env_val == Some(OsStr::new("1"))
+}
+
+#[cfg(target_os = "macos")]
+#[expect(
+    unsafe_code,
+    reason = "macOS exposes PT_DENY_ATTACH only through ptrace(2)"
+)]
+fn macos_deny_attach() -> io::Result<()> {
+    use std::ffi::{c_char, c_int};
+    use std::ptr;
+
+    const PT_DENY_ATTACH: c_int = 31;
+
+    unsafe extern "C" {
+        fn ptrace(request: c_int, pid: c_int, addr: *mut c_char, data: c_int) -> c_int;
+    }
+
+    // SAFETY: `PT_DENY_ATTACH` ignores `pid`, `addr`, and `data` and marks the
+    // current process non-traceable by debuggers.
+    let rc = unsafe { ptrace(PT_DENY_ATTACH, 0, ptr::null_mut(), 0) };
+    if rc == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
 }
 
 /// Raises the soft open-file-descriptor limit (`RLIMIT_NOFILE`) and returns
@@ -124,4 +187,20 @@ pub fn detach_session() -> io::Result<()> {
         Err(error) => return Err(error.into()),
     }
     env::set_current_dir("/")
+}
+
+#[cfg(test)]
+mod tests {
+    use std::ffi::OsStr;
+
+    use super::should_bypass_debugger_deny;
+
+    #[test]
+    fn bypass_env_requires_debug_or_feature_and_exact_one() {
+        assert!(should_bypass_debugger_deny(Some(OsStr::new("1")), true));
+        assert!(!should_bypass_debugger_deny(Some(OsStr::new("1")), false));
+        assert!(!should_bypass_debugger_deny(Some(OsStr::new("0")), true));
+        assert!(!should_bypass_debugger_deny(Some(OsStr::new("true")), true));
+        assert!(!should_bypass_debugger_deny(None, true));
+    }
 }

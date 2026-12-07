@@ -18,7 +18,7 @@ use poll::{PollScratch, drain_wake, duration_to_timespec};
 use rustix::event::{PollFlags, Timespec};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
-use unixd_os::identity::{own_uid, peer_uid};
+use unixd_os::identity::{PeerPolicy, authorize_peer};
 use unixd_os::memory;
 use unixd_os::shutdown::{Shutdown, WakeGuard};
 use unixd_protocol::{
@@ -87,7 +87,7 @@ pub struct Mux<H: SessionHandler, C = NdjsonCodec> {
     hub: HubHandle<H::ServerMsg>,
     wake_rx: UnixStream,
     _wake_guard: WakeGuard,
-    expected_uid: u32,
+    peer_policy: PeerPolicy,
 }
 
 impl<H: SessionHandler, C: fmt::Debug> fmt::Debug for Mux<H, C> {
@@ -149,7 +149,7 @@ impl<H: SessionHandler, C: FrameCodec> Mux<H, C> {
             hub,
             wake_rx,
             _wake_guard: wake_guard,
-            expected_uid: own_uid(),
+            peer_policy: PeerPolicy::SameUid,
         })
     }
 
@@ -160,11 +160,19 @@ impl<H: SessionHandler, C: FrameCodec> Mux<H, C> {
         self.hub.clone()
     }
 
+    /// Configures the [`PeerPolicy`] evaluated against every accepted peer
+    /// before reading any frame.
+    #[must_use]
+    pub fn with_peer_policy(mut self, policy: PeerPolicy) -> Self {
+        self.peer_policy = policy;
+        self
+    }
+
     /// Overrides the expected peer UID (for testing peer rejection).
     #[doc(hidden)]
     #[must_use]
-    pub const fn with_expected_uid(mut self, uid: u32) -> Self {
-        self.expected_uid = uid;
+    pub fn with_expected_uid(mut self, uid: u32) -> Self {
+        self.peer_policy = PeerPolicy::Uid(uid);
         self
     }
 
@@ -242,7 +250,7 @@ impl<H: SessionHandler, C: FrameCodec> Mux<H, C> {
         loop {
             match listener.accept() {
                 Ok((stream, _)) => {
-                    if peer_uid(&stream).ok() != Some(self.expected_uid) {
+                    if authorize_peer(&stream, &self.peer_policy).is_err() {
                         #[cfg(feature = "tracing")]
                         tracing::debug!("unixd.mux.peer_rejected");
                         drop(stream);
