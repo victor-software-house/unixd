@@ -36,7 +36,10 @@ deny_bans:
     wrappers:
     - unixd-cache
 -   crate: signal-hook
-    reason: unixd uses native kqueue EVFILT_SIGNAL and Linux signalfd through unixd-os::events::Poller
+    reason: only unixd server features may depend on signal-hook so thin clients never
+        pull it
+    wrappers:
+    - unixd
 deny_ignore: []
 deny_licenses: []
 feature_sets: []

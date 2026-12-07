@@ -64,6 +64,10 @@ struct Timespec {
     tv_nsec: c_long,
 }
 
+#[expect(
+    unsafe_code,
+    reason = "C FFI declarations for macOS kqueue, kevent64, and signal syscalls"
+)]
 unsafe extern "C" {
     fn kqueue() -> c_int;
     fn kevent64(

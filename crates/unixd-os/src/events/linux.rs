@@ -356,17 +356,17 @@ impl Backend {
 
         for ev in &self.epoll_events {
             let key = ev.data.u64();
+            let flags = ev.flags;
             match self.sources.get(&key) {
                 Some(Source::Fd(token)) => {
                     out.push(RawEvent::Io {
                         token: *token,
                         readiness: Readiness {
-                            readable: ev.flags.contains(epoll::EventFlags::IN),
-                            writable: ev.flags.contains(epoll::EventFlags::OUT),
-                            hangup: ev
-                                .flags
+                            readable: flags.contains(epoll::EventFlags::IN),
+                            writable: flags.contains(epoll::EventFlags::OUT),
+                            hangup: flags
                                 .intersects(epoll::EventFlags::RDHUP | epoll::EventFlags::HUP),
-                            error: ev.flags.contains(epoll::EventFlags::ERR),
+                            error: flags.contains(epoll::EventFlags::ERR),
                         },
                     });
                 }

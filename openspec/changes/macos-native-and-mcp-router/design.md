@@ -13,7 +13,7 @@ unixd-mcp  unixd-tokio unixd-service unixd-secrets unixd-cache unixd-protocol   
 
 1. `unixd-os` stays zero-async and zero-Swift-runtime: it uses Rust plus C FFI (`libSystem`, `Security.framework`, `libxpc`) for macOS `launch_activate_socket`, `LOCAL_PEERTOKEN`, strict Developer ID `SecCode`, `kqueue(2)` / `epoll(7)`, `O_EVTONLY`, `EVFILT_MEMORYSTATUS`, and opt-in `PT_DENY_ATTACH`, keeping every crate publishable on `crates.io` for `arm64` macOS 27+.
 2. `unixd-service` owns named `Sockets` plists, `ProcessType`, `EnablePressuredExit`, `EnableTransactions`, a small ObjC `.m` shim (built via the `cc` crate, zero Swift runtime) for `SMAppService` bundled and legacy agents, dual-slot handoff, and `systemd` `FileDescriptorName=` units.
-3. `unixd` replaces [`mux/poll.rs`][poll-rs] with the `unixd-os` kernel event loop and exposes multi-socket activation.
+3. `unixd` replaces `mux/poll.rs` with [`unixd-os` `events/poller.rs`][poller-rs] and exposes multi-socket activation.
 4. `unixd-mcp` isolates local HTTP/1.1 + Server-Sent Events (SSE) MCP framing, the shared loopback router, and the stateless stdio-to-UDS bridge without pulling HTTP into `unixd-os` or `unixd-protocol`.
 
 ## 2. Native socket activation and dual-slot upgrades
@@ -121,7 +121,7 @@ Agent (stdio MCP) ─► thin stdio bridge (`tool mcp --stdio`) ─────�
 
 [tasks]: ../../../tasks.yaml
 [contract]: ../../../docs/design/daemon-and-cache.md
-[poll-rs]: ../../../crates/unixd/src/mux/poll.rs
+[poller-rs]: ../../../crates/unixd-os/src/events/poller.rs
 [macos-rs]: ../../../crates/unixd-service/src/macos.rs
 [linux-rs]: ../../../crates/unixd-service/src/linux.rs
 [identity-rs]: ../../../crates/unixd-os/src/identity.rs

@@ -54,6 +54,10 @@ impl Default for SigSet {
     }
 }
 
+#[expect(
+    unsafe_code,
+    reason = "C FFI declarations for Linux signalfd, sigset, and signal syscalls"
+)]
 unsafe extern "C" {
     fn sigemptyset(set: *mut SigSet) -> c_int;
     fn sigaddset(set: *mut SigSet, signum: c_int) -> c_int;
