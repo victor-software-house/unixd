@@ -42,6 +42,7 @@ pub(super) const O_EVTONLY_BITS: u32 = 0x0000_8000;
 
 pub(super) const SIGINT_NUM: c_int = 2;
 pub(super) const SIGTERM_NUM: c_int = 15;
+const SIG_IGN_ADDR: usize = 1;
 pub(super) const BIT_INT: u8 = 0b01;
 pub(super) const BIT_TERM: u8 = 0b10;
 
@@ -237,6 +238,11 @@ fn uninstall_one_ignore(signum: c_int, slot: &mut SignalSlot) {
     }
     slot.count -= 1;
     if slot.count == 0 {
+        // Discard any signal still queued for `noop_signal_handler` before
+        // restoring the previous disposition (for example `SIG_DFL`).
+        let sig_ign = ptr::without_provenance::<c_void>(SIG_IGN_ADDR);
+        // SAFETY: `SIG_IGN` (1) is a valid POSIX signal disposition constant.
+        let _ = unsafe { signal(signum, sig_ign) };
         let prev = ptr::without_provenance::<c_void>(slot.previous);
         // SAFETY: `prev` is the exact opaque handler pointer returned by
         // `signal()`.
