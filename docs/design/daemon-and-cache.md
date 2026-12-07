@@ -21,7 +21,7 @@ All eight crates share one workspace layout and strict lint policy, with zero as
 - `unixd-protocol`: `Protocol`, `ProtocolRange`, externally-tagged handshake and RPC envelopes (`Hello`, `HelloReply`, `Refusal`, `RpcRequest`, `RpcResponse`, `Outcome`, `Fault`, `Failure`, `DaemonHealth`) with zero `#[serde(flatten)]`, pluggable `FrameCodec` (`NdjsonCodec`, `LengthPrefixedCodec`), 64 KiB buffered `FrameStream`, non-blocking `FrameBuffer`, and `Limits` / `Lifecycle`.
 - `unixd-cache`: bounded synchronous on-disk response cache over `unixd-os` with two freshness horizons, fixed stale-if-error matrix, cross-process key locks, single-pass `&RawValue` decoding, atomic writes, `CACHEDIR.TAG`, and LRU pruning.
 - `unixd-service`: `launchd` and `systemd --user` named socket-activation unit installation with explicit `InstallOptions::env`, `working_dir`, log paths, control-character validation, macOS `ProcessType` / `EnablePressuredExit` / `EnableTransactions` defaults, `SMAppService` bundled-agent registration and Login Items status checks via a small Objective-C `cc` shim, `adopt_activated_listener`, and zero-downtime dual-slot `upgrade_handoff`.
-- `unixd-secrets`: in-memory zeroized `SecretStore` with monotonic `Epoch` fencing (`put_if_current`, `remove_many`), deterministic `Clock`, core-dump hardening, and zero-wakeup condvar sweeping.
+- `unixd-secrets`: in-memory zeroized `SecretStore` with monotonic `Epoch` fencing (`put_if_current`, `remove_many`), deterministic `Clock`, core-dump hardening, and zero-wakeup condvar sweeping, plus zero-Tokio persistent OS `keystore` backends (macOS Data Protection Keychain with `Local` and `ICloud` `kSecAttrSynchronizable` sync and Developer ID verification; Linux `CREDENTIALS_DIRECTORY` and kernel `keyutils`).
 - `unixd-mcp`: zero-Tokio Streamable HTTP/1.1 + SSE MCP server over private `0600` Unix sockets (`McpUdsServer`), shared local loopback MCP router (`McpRouter`) with strict `Host`/`Origin`/constant-time bearer-token defenses and Data Protection Keychain / `LocalAuthentication` / `PeerPolicy` export socket support, and stateless stdio-to-UDS bridge (`stdio_bridge`).
 - `unixd-tokio`: sole Tokio crate in the workspace; provides `Semaphore`-bounded `AsyncRpcServer` sharing `unixd-os` `Shutdown`, native `AsyncRpcClient`, lock-safe `AsyncSingleFlight`, and `AsyncFrameStream`.
 - `unixd`: bare facade plus feature-gated sync engines (`client`, `mux`, `rpc`) and opt-in leaf re-exports (`service`, `secrets`, `cache`, `mcp`, `tokio`, `tracing`).
@@ -57,8 +57,11 @@ Two listener acquisition modes exist, never mixed on one listener:
 
 ## 5. Secrets (`unixd-secrets`)
 
-- Stored only in memory in `SecretBox`, process hardened (`RLIMIT_CORE = 0`, Linux `PR_SET_DUMPABLE = 0`), zeroed on drop/expiry/remove/clear, redacted from `Debug`.
+- In-memory `SecretStore` keeps secrets in `SecretBox`, process hardened (`RLIMIT_CORE = 0`, Linux `PR_SET_DUMPABLE = 0`), zeroed on drop/expiry/remove/clear, redacted from `Debug`.
 - Monotonic `Epoch` fencing rejects stale write-backs after keyed or full clears (`put_if_current`), with bounded `key_clear_epochs` compaction.
+- Persistent OS `keystore` backends return `SecretBox<String>` with zero Tokio and zero external FFI crates:
+  - macOS (`keystore::macos::MacosKeychain`): pure-Rust `Security.framework` Data Protection Keychain (`KeychainSync::Local` device-only or `KeychainSync::ICloud` `kSecAttrSynchronizable`), optional `access_group`, fail-closed Developer ID verification (`is_developer_id_signed()`), and zero Legacy Login Keychain or ad-hoc fallback; shared by `unixd-mcp` and downstream tools.
+  - Linux (`keystore::linux`): `CredentialsDir` (`$CREDENTIALS_DIRECTORY` with `O_NOFOLLOW` symlink rejection and bounded reads) and `KeyutilsKeystore` (direct Linux `add_key` / `request_key` / `keyctl` syscalls on `x86_64` and `aarch64`).
 
 ## 6. Single-daemon Streamable HTTP MCP (`unixd-mcp`)
 

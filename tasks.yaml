@@ -1,8 +1,22 @@
 # yaml-language-server: $schema=https://github.com/victor-software-house/qctl/releases/download/v0.7.0/tasks.schema.json
 schema_version: 6
 prefix: UXD
-active: null
-queue: []
+active: UXD-013
+queue:
+  - id: UXD-013
+    title: Shared persistent OS keystore in unixd-secrets
+    scope: crates/unixd-secrets, crates/unixd-mcp, crates/unixd
+    outcome: >-
+      unixd-secrets exposes a zero-Tokio Keystore trait with pure-Rust macOS Data
+      Protection Keychain (Local and iCloud kSecAttrSynchronizable, Developer ID check)
+      and Linux CREDENTIALS_DIRECTORY plus kernel keyutils backends, and unixd-mcp reuses
+      it without duplicate Security.framework FFI
+    blocked_by: []
+    acceptance:
+      - unixd-secrets::keystore provides MacosKeychain (Local and ICloud sync, optional access group, Developer ID check, zero Login Keychain or ad-hoc fallback) with zero external crates
+      - unixd-secrets::keystore provides Linux CredentialsDir and kernel keyutils backends with bounded reads, zeroized SecretBox outputs, and zero Tokio dependencies
+      - unixd-mcp delegates macOS Data Protection Keychain and Developer ID checks to unixd-secrets with duplicate FFI removed, and verify plus check:runtime-free pass on Linux and macOS CI
+    plan: openspec/changes/os-keystore/proposal.md
 archive:
   - id: UXD-012
     title: Native macOS parity and single-daemon MCP router

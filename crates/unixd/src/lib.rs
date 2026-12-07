@@ -155,7 +155,10 @@ pub use unixd_secrets as secrets;
 #[cfg(feature = "secrets")]
 #[cfg_attr(docsrs, doc(cfg(feature = "secrets")))]
 #[doc(no_inline)]
-pub use unixd_secrets::{Epoch, SecretBox, SecretLimits, SecretStore, Zeroize};
+pub use unixd_secrets::{
+    CredentialsDir, Epoch, ExposeSecret, Keystore, KeystoreError, SecretBox, SecretLimits,
+    SecretStore, Zeroize,
+};
 #[cfg(feature = "service")]
 #[cfg_attr(docsrs, doc(cfg(feature = "service")))]
 #[doc(no_inline)]
