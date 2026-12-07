@@ -297,9 +297,8 @@ fn peer_identity_and_policy_authorization_verify_local_peers_and_reject_mismatch
     #[cfg(target_os = "macos")]
     assert!(identity.audit_token.is_some());
 
-    let admitted = authorize_peer(&accepted, &PeerPolicy::SameUid).unwrap();
-    assert_eq!(admitted, identity);
-    let _ = authorize_peer(&accepted, &PeerPolicy::Uid(own_uid())).unwrap();
+    authorize_peer(&accepted, &PeerPolicy::SameUid).unwrap();
+    authorize_peer(&accepted, &PeerPolicy::Uid(own_uid())).unwrap();
 
     let uid_err = authorize_peer(&accepted, &PeerPolicy::Uid(u32::MAX - 1)).unwrap_err();
     assert!(matches!(uid_err, PeerAuthError::UidRejected));
@@ -307,8 +306,14 @@ fn peer_identity_and_policy_authorization_verify_local_peers_and_reject_mismatch
 
     for signing_policy in [
         PeerPolicy::RequireTeamId("TEAM000000".to_owned()),
-        PeerPolicy::RequireSigningId("com.example.invalid".to_owned()),
-        PeerPolicy::RequireEntitlement("com.apple.security.app-sandbox".to_owned()),
+        PeerPolicy::RequireSigningId {
+            team_id: "TEAM000000".to_owned(),
+            signing_id: "com.example.invalid".to_owned(),
+        },
+        PeerPolicy::RequireEntitlement {
+            team_id: "TEAM000000".to_owned(),
+            entitlement: "com.apple.security.app-sandbox".to_owned(),
+        },
         PeerPolicy::RequireCdHash(vec![0_u8; 20]),
     ] {
         let err = authorize_peer(&accepted, &signing_policy).unwrap_err();

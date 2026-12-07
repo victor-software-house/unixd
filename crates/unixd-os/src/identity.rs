@@ -6,6 +6,8 @@ mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
 
+#[cfg(any(target_os = "macos", test))]
+use std::fmt::Write as _;
 use std::os::fd::AsFd;
 #[cfg(target_os = "linux")]
 use std::os::fd::OwnedFd;
@@ -82,17 +84,50 @@ pub enum PeerPolicy {
     /// other platforms).
     RequireTeamId(String),
     /// Admit only same-UID peers with a valid Apple-anchored hardened-runtime
-    /// Developer ID signature (non-empty Team ID) matching `signing_id` (macOS
+    /// Developer ID signature matching both `team_id` and `signing_id` (macOS
     /// only; fails closed on other platforms).
-    RequireSigningId(String),
+    RequireSigningId {
+        /// Apple Developer ID Team Identifier (`subject.OU`).
+        team_id: String,
+        /// Code signing identifier (`identifier`).
+        signing_id: String,
+    },
     /// Admit only same-UID peers with a valid Apple-anchored hardened-runtime
-    /// Developer ID signature (non-empty Team ID) carrying boolean entitlement
-    /// `key` set to `true` (macOS only; fails closed on other platforms).
-    RequireEntitlement(String),
+    /// Developer ID signature matching `team_id` and carrying boolean
+    /// entitlement `entitlement` set to `true` (macOS only; fails closed on
+    /// other platforms).
+    RequireEntitlement {
+        /// Apple Developer ID Team Identifier (`subject.OU`).
+        team_id: String,
+        /// Boolean entitlement key required to evaluate true.
+        entitlement: String,
+    },
     /// Admit only same-UID peers with a valid Apple-anchored hardened-runtime
-    /// Developer ID signature (non-empty Team ID) whose code directory hash
-    /// matches these raw bytes (macOS only; fails closed on other platforms).
+    /// Developer ID signature whose code directory hash matches these raw
+    /// SHA-1 (20-byte) or SHA-256 (32-byte) digest bytes (macOS only; fails
+    /// closed on other platforms).
     RequireCdHash(Vec<u8>),
+}
+
+impl PeerPolicy {
+    /// Whether evaluating this policy requires platform code-signing
+    /// verification beyond a fast kernel UID check.
+    #[must_use]
+    pub const fn requires_code_signing(&self) -> bool {
+        match self {
+            Self::SameUid | Self::Uid(_) => false,
+            Self::RequireTeamId(_)
+            | Self::RequireSigningId {
+                team_id: _,
+                signing_id: _,
+            }
+            | Self::RequireEntitlement {
+                team_id: _,
+                entitlement: _,
+            }
+            | Self::RequireCdHash(_) => true,
+        }
+    }
 }
 
 /// Reason [`authorize_peer`] rejected a connected Unix socket peer.
@@ -202,8 +237,13 @@ pub fn peer_pidfd(socket: impl AsFd) -> io::Result<Option<OwnedFd>> {
     linux::peer_pidfd(socket)
 }
 
-/// Evaluates `policy` against the peer connected to `socket` and returns its
-/// [`PeerIdentity`] when admitted.
+/// Evaluates `policy` against the peer connected to `socket`.
+///
+/// UID-only policies (`SameUid`, `Uid`) execute a single kernel credential
+/// query (`SO_PEERCRED` / `getpeereid`) with no filesystem or
+/// Security.framework calls. Signing policies additionally verify the peer's
+/// Apple Developer ID signature atomically against its kernel audit token on
+/// macOS and fail closed on other platforms.
 ///
 /// Callers must invoke this before reading any frame from `socket` and close
 /// the socket immediately without writing on error.
@@ -212,37 +252,96 @@ pub fn peer_pidfd(socket: impl AsFd) -> io::Result<Option<OwnedFd>> {
 ///
 /// Returns [`PeerAuthError`] when kernel credentials cannot be read or the
 /// peer fails `policy`.
-pub fn authorize_peer(
-    socket: impl AsFd,
-    policy: &PeerPolicy,
-) -> Result<PeerIdentity, PeerAuthError> {
-    let identity = peer_identity(socket).map_err(PeerAuthError::IdentityUnavailable)?;
+pub fn authorize_peer(socket: impl AsFd, policy: &PeerPolicy) -> Result<(), PeerAuthError> {
+    let uid = peer_uid(&socket).map_err(PeerAuthError::IdentityUnavailable)?;
     let expected_uid = match policy {
         PeerPolicy::SameUid
         | PeerPolicy::RequireTeamId(_)
-        | PeerPolicy::RequireSigningId(_)
-        | PeerPolicy::RequireEntitlement(_)
+        | PeerPolicy::RequireSigningId {
+            team_id: _,
+            signing_id: _,
+        }
+        | PeerPolicy::RequireEntitlement {
+            team_id: _,
+            entitlement: _,
+        }
         | PeerPolicy::RequireCdHash(_) => own_uid(),
-        PeerPolicy::Uid(uid) => *uid,
+        PeerPolicy::Uid(expected) => *expected,
     };
-    if identity.uid != expected_uid {
+    if uid != expected_uid {
         return Err(PeerAuthError::UidRejected);
     }
-    match policy {
-        PeerPolicy::SameUid | PeerPolicy::Uid(_) => Ok(identity),
-        PeerPolicy::RequireTeamId(_)
-        | PeerPolicy::RequireSigningId(_)
-        | PeerPolicy::RequireEntitlement(_)
-        | PeerPolicy::RequireCdHash(_) => {
-            #[cfg(target_os = "macos")]
-            {
-                macos::verify_signing_policy(&identity, policy)?;
-                Ok(identity)
-            }
-            #[cfg(not(target_os = "macos"))]
-            {
-                Err(PeerAuthError::UnsupportedPolicy)
-            }
-        }
+    if !policy.requires_code_signing() {
+        return Ok(());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        macos::verify_signing_policy(&socket, policy)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Err(PeerAuthError::UnsupportedPolicy)
     }
 }
+
+#[cfg(any(target_os = "macos", test))]
+const DEVELOPER_ID_BASE: &str = "anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] and certificate leaf[field.1.2.840.113635.100.6.1.13]";
+
+#[cfg(any(target_os = "macos", test))]
+fn is_valid_team_id(value: &str) -> bool {
+    !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_alphanumeric())
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn is_valid_identifier(value: &str) -> bool {
+    !value.is_empty()
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_'))
+}
+
+#[cfg(any(target_os = "macos", test))]
+pub(super) fn encode_hex(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        let _ = write!(&mut out, "{byte:02x}");
+    }
+    out
+}
+
+/// Builds a strict, injection-free Apple designated code-signing requirement
+/// string for `policy`, binding Apple Developer ID certificate OIDs and Team
+/// ID / identifier / entitlement / CDHash in one atomic `SecCodeCheckValidity`
+/// evaluation.
+#[cfg(any(target_os = "macos", test))]
+pub(super) fn requirement_for_policy(policy: &PeerPolicy) -> Option<String> {
+    match policy {
+        PeerPolicy::SameUid | PeerPolicy::Uid(_) => None,
+        PeerPolicy::RequireTeamId(team_id) => is_valid_team_id(team_id).then(|| {
+            format!(r#"{DEVELOPER_ID_BASE} and certificate leaf[subject.OU] = "{team_id}""#)
+        }),
+        PeerPolicy::RequireSigningId {
+            team_id,
+            signing_id,
+        } => (is_valid_team_id(team_id) && is_valid_identifier(signing_id)).then(|| {
+            format!(
+                r#"{DEVELOPER_ID_BASE} and certificate leaf[subject.OU] = "{team_id}" and identifier "{signing_id}""#
+            )
+        }),
+        PeerPolicy::RequireEntitlement {
+            team_id,
+            entitlement,
+        } => (is_valid_team_id(team_id) && is_valid_identifier(entitlement)).then(|| {
+            format!(
+                r#"{DEVELOPER_ID_BASE} and certificate leaf[subject.OU] = "{team_id}" and entitlement["{entitlement}"]"#
+            )
+        }),
+        PeerPolicy::RequireCdHash(digest) => matches!(digest.len(), 20 | 32).then(|| {
+            let hex = encode_hex(digest);
+            format!(r#"{DEVELOPER_ID_BASE} and cdhash H"{hex}""#)
+        }),
+    }
+}
+
+#[cfg(test)]
+mod tests;

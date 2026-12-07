@@ -1,14 +1,16 @@
 //! macOS peer credential extraction (`getpeereid`, `LOCAL_PEERTOKEN`,
-//! `LOCAL_PEERPID`, `proc_pidpath`) and Apple Developer ID `SecCode`
+//! `LOCAL_PEERPID`, `proc_pidpath`) and atomic Apple Developer ID `SecCode`
 //! verification via Security.framework.
 
-use std::ffi::{CStr, OsString, c_char, c_int, c_void};
+use std::ffi::{OsString, c_int, c_void};
 use std::os::fd::{AsFd, AsRawFd as _};
 use std::os::unix::ffi::OsStringExt as _;
 use std::path::PathBuf;
 use std::{fs, io, ptr, slice};
 
-use super::{AuditToken, PeerAuthError, PeerIdentity, PeerPolicy};
+use super::{
+    AuditToken, PeerAuthError, PeerIdentity, PeerPolicy, encode_hex, requirement_for_policy,
+};
 
 const SOL_LOCAL: c_int = 0;
 const LOCAL_PEERPID: c_int = 0x002;
@@ -30,9 +32,7 @@ type CFAllocatorRef = *const c_void;
 type CFStringRef = *const c_void;
 type CFDataRef = *const c_void;
 type CFDictionaryRef = *const c_void;
-type CFArrayRef = *const c_void;
 type CFNumberRef = *const c_void;
-type CFBooleanRef = *const c_void;
 type SecCodeRef = *const c_void;
 type SecStaticCodeRef = *const c_void;
 type SecRequirementRef = *const c_void;
@@ -69,7 +69,6 @@ unsafe extern "C" {
         value_callbacks: *const c_void,
     ) -> CFDictionaryRef;
     fn CFDictionaryGetValue(the_dict: CFDictionaryRef, key: CFTypeRef) -> CFTypeRef;
-    fn CFDictionaryGetTypeID() -> CFTypeID;
     fn CFStringCreateWithBytes(
         alloc: CFAllocatorRef,
         bytes: *const u8,
@@ -77,34 +76,15 @@ unsafe extern "C" {
         encoding: u32,
         is_external_representation: u8,
     ) -> CFStringRef;
-    fn CFStringGetCStringPtr(the_string: CFStringRef, encoding: u32) -> *const c_char;
-    fn CFStringGetLength(the_string: CFStringRef) -> CFIndex;
-    fn CFStringGetMaximumSizeForEncoding(length: CFIndex, encoding: u32) -> CFIndex;
-    fn CFStringGetCString(
-        the_string: CFStringRef,
-        buffer: *mut c_char,
-        buffer_size: CFIndex,
-        encoding: u32,
-    ) -> u8;
-    fn CFStringGetTypeID() -> CFTypeID;
     fn CFNumberGetValue(number: CFNumberRef, the_type: isize, value_ptr: *mut c_void) -> u8;
     fn CFNumberGetTypeID() -> CFTypeID;
-    fn CFBooleanGetValue(boolean: CFBooleanRef) -> u8;
-    fn CFBooleanGetTypeID() -> CFTypeID;
-    fn CFArrayGetCount(the_array: CFArrayRef) -> CFIndex;
-    fn CFArrayGetValueAtIndex(the_array: CFArrayRef, idx: CFIndex) -> CFTypeRef;
-    fn CFArrayGetTypeID() -> CFTypeID;
 }
 
 #[link(name = "Security", kind = "framework")]
 unsafe extern "C" {
     static kSecGuestAttributeAudit: CFStringRef;
     static kSecCodeInfoFlags: CFStringRef;
-    static kSecCodeInfoTeamIdentifier: CFStringRef;
-    static kSecCodeInfoIdentifier: CFStringRef;
-    static kSecCodeInfoEntitlementsDict: CFStringRef;
     static kSecCodeInfoUnique: CFStringRef;
-    static kSecCodeInfoCdHashes: CFStringRef;
 
     fn SecCodeCopyGuestWithAttributes(
         host: SecCodeRef,
@@ -262,50 +242,40 @@ fn resolve_pid_path(pid: u32) -> Option<PathBuf> {
 }
 
 pub(super) fn verify_signing_policy(
-    identity: &PeerIdentity,
+    socket: impl AsFd,
     policy: &PeerPolicy,
 ) -> Result<(), PeerAuthError> {
-    let token = identity
-        .audit_token
-        .ok_or(PeerAuthError::CodeSignatureRejected)?;
+    let token = peer_audit_token(socket).ok_or(PeerAuthError::CodeSignatureRejected)?;
+    let req_text = requirement_for_policy(policy).ok_or(PeerAuthError::CodeSignatureRejected)?;
+    let requirement = create_requirement(&req_text).ok_or(PeerAuthError::CodeSignatureRejected)?;
     let code = copy_guest_for_audit_token(token).ok_or(PeerAuthError::CodeSignatureRejected)?;
-    let requirement =
-        create_requirement("anchor apple generic").ok_or(PeerAuthError::CodeSignatureRejected)?;
+
+    // Evaluate Developer ID chain, Team ID, and signing ID / entitlement /
+    // CDHash atomically against the running process's dynamic SecCode.
     if !check_code_validity(&code, &requirement) {
         return Err(PeerAuthError::CodeSignatureRejected);
     }
+
+    // Verify hardened runtime and non-ad-hoc flags, then cryptographically pin
+    // the inspected static code's CDHash back to the live dynamic SecCode so an
+    // on-disk binary swap between calls cannot forge flags.
     let static_code = copy_static_code(&code).ok_or(PeerAuthError::CodeSignatureRejected)?;
     let info = copy_signing_info(&static_code).ok_or(PeerAuthError::CodeSignatureRejected)?;
-
     let flags = dict_u32(&info, sec_key_flags()).ok_or(PeerAuthError::CodeSignatureRejected)?;
     if (flags & K_SEC_CODE_SIGNATURE_ADHOC) != 0 || (flags & K_SEC_CODE_SIGNATURE_RUNTIME) == 0 {
         return Err(PeerAuthError::CodeSignatureRejected);
     }
-    let team_id =
-        dict_string(&info, sec_key_team_id()).ok_or(PeerAuthError::CodeSignatureRejected)?;
-    if team_id.is_empty() {
+    let static_cdhash =
+        dict_data_bytes(&info, sec_key_unique()).ok_or(PeerAuthError::CodeSignatureRejected)?;
+    if !matches!(static_cdhash.len(), 20 | 32) {
         return Err(PeerAuthError::CodeSignatureRejected);
     }
-
-    let matched = match policy {
-        PeerPolicy::SameUid | PeerPolicy::Uid(_) => true,
-        PeerPolicy::RequireTeamId(expected) => !expected.is_empty() && team_id == *expected,
-        PeerPolicy::RequireSigningId(expected) => {
-            !expected.is_empty()
-                && dict_string(&info, sec_key_identifier()).as_deref() == Some(expected.as_str())
-        }
-        PeerPolicy::RequireEntitlement(key) => {
-            !key.is_empty() && dict_has_true_entitlement(&info, key)
-        }
-        PeerPolicy::RequireCdHash(expected) => {
-            !expected.is_empty() && dict_matches_cdhash(&info, expected)
-        }
-    };
-    if matched {
-        Ok(())
-    } else {
-        Err(PeerAuthError::CodeSignatureRejected)
+    let pin_req_text = format!(r#"cdhash H"{}""#, encode_hex(&static_cdhash));
+    let pin_req = create_requirement(&pin_req_text).ok_or(PeerAuthError::CodeSignatureRejected)?;
+    if !check_code_validity(&code, &pin_req) {
+        return Err(PeerAuthError::CodeSignatureRejected);
     }
+    Ok(())
 }
 
 #[expect(
@@ -321,20 +291,9 @@ fn sec_key_flags() -> CFStringRef {
     unsafe_code,
     reason = "reads Security.framework static CFStringRef extern symbol"
 )]
-fn sec_key_team_id() -> CFStringRef {
-    // SAFETY: `kSecCodeInfoTeamIdentifier` is a constant immutable framework
-    // global.
-    unsafe { kSecCodeInfoTeamIdentifier }
-}
-
-#[expect(
-    unsafe_code,
-    reason = "reads Security.framework static CFStringRef extern symbol"
-)]
-fn sec_key_identifier() -> CFStringRef {
-    // SAFETY: `kSecCodeInfoIdentifier` is a constant immutable framework
-    // global.
-    unsafe { kSecCodeInfoIdentifier }
+fn sec_key_unique() -> CFStringRef {
+    // SAFETY: `kSecCodeInfoUnique` is a constant immutable framework global.
+    unsafe { kSecCodeInfoUnique }
 }
 
 #[expect(
@@ -357,7 +316,7 @@ fn copy_guest_for_audit_token(token: AuditToken) -> Option<CfOwned> {
     // global.
     let value_callbacks: *const c_void = unsafe { &raw const kCFTypeDictionaryValueCallBacks };
     // SAFETY: `key` and `val` are single-element valid pointers with standard
-    // CF callbacks.
+    // CFType dictionary callbacks.
     let attrs = CfOwned::from_non_null(unsafe {
         CFDictionaryCreate(
             ptr::null(),
@@ -369,7 +328,7 @@ fn copy_guest_for_audit_token(token: AuditToken) -> Option<CfOwned> {
         )
     })?;
     let mut guest: SecCodeRef = ptr::null();
-    // SAFETY: `attrs` is a valid CFDictionary and `guest` is a valid
+    // SAFETY: `attrs` is a valid CFDictionaryRef and `guest` is a valid
     // out-pointer.
     let status = unsafe {
         SecCodeCopyGuestWithAttributes(
@@ -384,10 +343,14 @@ fn copy_guest_for_audit_token(token: AuditToken) -> Option<CfOwned> {
         .flatten()
 }
 
-#[expect(unsafe_code, reason = "creates an immutable CFString from UTF-8 bytes")]
+#[expect(
+    unsafe_code,
+    reason = "creates a CoreFoundation UTF-8 CFStringRef from a Rust &str"
+)]
 fn cf_string_from_str(text: &str) -> Option<CfOwned> {
     let len = CFIndex::try_from(text.len()).ok()?;
-    // SAFETY: `text` is valid UTF-8 for `len` bytes.
+    // SAFETY: `text` points to `len` valid UTF-8 bytes for
+    // `CFStringCreateWithBytes`.
     CfOwned::from_non_null(unsafe {
         CFStringCreateWithBytes(
             ptr::null(),
@@ -490,158 +453,27 @@ fn dict_u32(dict: &CfOwned, key: CFStringRef) -> Option<u32> {
     (ok != 0).then(|| u32::try_from(out).ok()).flatten()
 }
 
-#[expect(unsafe_code, reason = "converts a CFStringRef to an owned Rust String")]
-fn cf_string_to_string(value: CFTypeRef) -> Option<String> {
-    // SAFETY: `value` is a valid non-null CoreFoundation reference.
-    let type_id = unsafe { CFGetTypeID(value) };
-    // SAFETY: `CFStringGetTypeID` returns a constant type ID.
-    let str_type = unsafe { CFStringGetTypeID() };
-    if type_id != str_type {
-        return None;
-    }
-    // SAFETY: `value` is verified to be a CFStringRef.
-    let fast_ptr = unsafe { CFStringGetCStringPtr(value, K_CF_STRING_ENCODING_UTF8) };
-    if !fast_ptr.is_null() {
-        // SAFETY: `CFStringGetCStringPtr` returned a NUL-terminated UTF-8 C
-        // string valid while `value` stays alive.
-        let cstr = unsafe { CStr::from_ptr(fast_ptr) };
-        return cstr.to_str().ok().map(str::to_owned);
-    }
-    // SAFETY: `value` is verified to be a CFStringRef.
-    let utf16_len = unsafe { CFStringGetLength(value) };
-    // SAFETY: `CFStringGetMaximumSizeForEncoding` is pure arithmetic on length.
-    let max_bytes =
-        unsafe { CFStringGetMaximumSizeForEncoding(utf16_len, K_CF_STRING_ENCODING_UTF8) };
-    let buf_size = usize::try_from(max_bytes).ok()?.checked_add(1)?;
-    let mut buf = vec![0_u8; buf_size];
-    let cf_buf_size = CFIndex::try_from(buf.len()).ok()?;
-    // SAFETY: `value` is a valid CFStringRef and `buf` has `cf_buf_size`
-    // writable bytes.
-    let ok = unsafe {
-        CFStringGetCString(
-            value,
-            buf.as_mut_ptr().cast(),
-            cf_buf_size,
-            K_CF_STRING_ENCODING_UTF8,
-        )
-    };
-    if ok == 0 {
-        return None;
-    }
-    let nul = buf.iter().position(|&byte| byte == 0)?;
-    String::from_utf8(buf[..nul].to_vec()).ok()
-}
-
-fn dict_string(dict: &CfOwned, key: CFStringRef) -> Option<String> {
+#[expect(unsafe_code, reason = "copies bytes from a CFDataRef in signing info")]
+fn dict_data_bytes(dict: &CfOwned, key: CFStringRef) -> Option<Vec<u8>> {
     let val = dict_value(dict.as_ptr(), key)?;
-    cf_string_to_string(val)
-}
-
-#[expect(
-    unsafe_code,
-    reason = "checks a boolean entitlement inside kSecCodeInfoEntitlementsDict"
-)]
-fn dict_has_true_entitlement(info: &CfOwned, entitlement_key: &str) -> bool {
-    // SAFETY: `kSecCodeInfoEntitlementsDict` is a constant immutable framework
-    // global.
-    let ent_key = unsafe { kSecCodeInfoEntitlementsDict };
-    let Some(ent_dict) = dict_value(info.as_ptr(), ent_key) else {
-        return false;
-    };
-    // SAFETY: `ent_dict` is a valid CoreFoundation reference from `info`.
-    let ent_type = unsafe { CFGetTypeID(ent_dict) };
-    // SAFETY: `CFDictionaryGetTypeID` returns a constant type ID.
-    let dict_type = unsafe { CFDictionaryGetTypeID() };
-    if ent_type != dict_type {
-        return false;
-    }
-    let Some(cf_key) = cf_string_from_str(entitlement_key) else {
-        return false;
-    };
-    let Some(val) = dict_value(ent_dict, cf_key.as_ptr()) else {
-        return false;
-    };
-    // SAFETY: `val` is a valid CoreFoundation reference from `ent_dict`.
+    // SAFETY: `val` is a valid CoreFoundation reference from `dict`.
     let val_type = unsafe { CFGetTypeID(val) };
-    // SAFETY: `CFBooleanGetTypeID` returns a constant type ID.
-    let bool_type = unsafe { CFBooleanGetTypeID() };
-    if val_type != bool_type {
-        return false;
-    }
-    // SAFETY: `val` is verified to be a CFBooleanRef.
-    unsafe { CFBooleanGetValue(val) != 0 }
-}
-
-#[expect(unsafe_code, reason = "reads a CFDataRef byte slice from signing info")]
-fn cf_data_equals(value: CFTypeRef, expected: &[u8]) -> bool {
-    // SAFETY: `value` is a valid non-null CoreFoundation reference.
-    let val_type = unsafe { CFGetTypeID(value) };
     // SAFETY: `CFDataGetTypeID` returns a constant type ID.
     let data_type = unsafe { CFDataGetTypeID() };
     if val_type != data_type {
-        return false;
+        return None;
     }
-    // SAFETY: `value` is verified to be a CFDataRef.
-    let len = unsafe { CFDataGetLength(value) };
-    let Ok(byte_len) = usize::try_from(len) else {
-        return false;
-    };
-    if byte_len != expected.len() {
-        return false;
+    // SAFETY: `val` is verified to be a CFDataRef.
+    let len = unsafe { CFDataGetLength(val) };
+    let byte_len = usize::try_from(len).ok()?;
+    if byte_len == 0 {
+        return Some(Vec::new());
     }
-    // SAFETY: `value` is verified to be a CFDataRef.
-    let ptr = unsafe { CFDataGetBytePtr(value) };
+    // SAFETY: `val` is verified to be a CFDataRef.
+    let ptr = unsafe { CFDataGetBytePtr(val) };
     if ptr.is_null() {
-        return expected.is_empty();
+        return None;
     }
-    // SAFETY: `ptr` points to `byte_len` readable bytes owned by `value`.
-    let bytes = unsafe { slice::from_raw_parts(ptr, byte_len) };
-    constant_time_eq(bytes, expected)
-}
-
-#[expect(
-    unsafe_code,
-    reason = "compares kSecCodeInfoUnique and kSecCodeInfoCdHashes against expected bytes"
-)]
-fn dict_matches_cdhash(info: &CfOwned, expected: &[u8]) -> bool {
-    // SAFETY: `kSecCodeInfoUnique` is a constant immutable framework global.
-    let unique_key = unsafe { kSecCodeInfoUnique };
-    if let Some(unique) = dict_value(info.as_ptr(), unique_key)
-        && cf_data_equals(unique, expected)
-    {
-        return true;
-    }
-    // SAFETY: `kSecCodeInfoCdHashes` is a constant immutable framework global.
-    let hashes_key = unsafe { kSecCodeInfoCdHashes };
-    let Some(hashes) = dict_value(info.as_ptr(), hashes_key) else {
-        return false;
-    };
-    // SAFETY: `hashes` is a valid CoreFoundation reference from `info`.
-    let val_type = unsafe { CFGetTypeID(hashes) };
-    // SAFETY: `CFArrayGetTypeID` returns a constant type ID.
-    let arr_type = unsafe { CFArrayGetTypeID() };
-    if val_type != arr_type {
-        return false;
-    }
-    // SAFETY: `hashes` is verified to be a CFArrayRef.
-    let count = unsafe { CFArrayGetCount(hashes) };
-    for idx in 0..count {
-        // SAFETY: `idx` is strictly within `0..count` of `hashes`.
-        let item = unsafe { CFArrayGetValueAtIndex(hashes, idx) };
-        if !item.is_null() && cf_data_equals(item, expected) {
-            return true;
-        }
-    }
-    false
-}
-
-fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
-    if left.len() != right.len() {
-        return false;
-    }
-    let mut diff: u8 = 0;
-    for (&a, &b) in left.iter().zip(right.iter()) {
-        diff |= a ^ b;
-    }
-    diff == 0
+    // SAFETY: `ptr` points to `byte_len` readable bytes owned by `val`.
+    Some(unsafe { slice::from_raw_parts(ptr, byte_len) }.to_vec())
 }

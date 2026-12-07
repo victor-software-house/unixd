@@ -12,7 +12,7 @@ use serde_json::value::RawValue;
 use tokio::net::{UnixListener, UnixStream};
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::{Notify, Semaphore};
-use tokio::time;
+use tokio::{task, time};
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 use unixd_os::identity::{PeerPolicy, authorize_peer};
@@ -209,7 +209,28 @@ async fn serve_one<H: AsyncRpcHandler>(
     limits: Limits,
     peer_policy: &PeerPolicy,
 ) {
-    if authorize_peer(&stream, peer_policy).is_err() {
+    let (stream, authorized) = if peer_policy.requires_code_signing() {
+        let Ok(std_stream) = stream.into_std() else {
+            return;
+        };
+        let policy = peer_policy.clone();
+        let Ok((std_stream, ok)) = task::spawn_blocking(move || {
+            let ok = authorize_peer(&std_stream, &policy).is_ok();
+            (std_stream, ok)
+        })
+        .await
+        else {
+            return;
+        };
+        let Ok(stream) = UnixStream::from_std(std_stream) else {
+            return;
+        };
+        (stream, ok)
+    } else {
+        let ok = authorize_peer(&stream, peer_policy).is_ok();
+        (stream, ok)
+    };
+    if !authorized {
         #[cfg(feature = "tracing")]
         tracing::debug!("unixd.async_rpc.peer_rejected");
         return;
