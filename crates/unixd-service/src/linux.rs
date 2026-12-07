@@ -303,30 +303,30 @@ pub(crate) fn uninstall(service: &Service) -> Result<(), InstallError> {
 
 #[cfg(test)]
 mod tests {
-    use std::io;
-
     use indoc::indoc;
 
     use super::*;
 
     #[test]
-    fn list_owned_socket_units_ignores_sibling_services_with_shared_prefix() -> io::Result<()> {
-        let dir = tempfile::tempdir()?;
-        fs::write(dir.path().join("tether-v1.socket"), "[Socket]\n")?;
+    fn list_owned_socket_units_ignores_sibling_services_with_shared_prefix() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        fs::write(dir.path().join("tether-v1.socket"), "[Socket]\n").expect("primary");
         fs::write(
             dir.path().join("tether-v1-mcp.socket"),
             indoc! {"
                 [Socket]
                 Service=tether-v1.service
             "},
-        )?;
+        )
+        .expect("owned extra");
         fs::write(
             dir.path().join("tether-v1-mcp-v1.socket"),
             indoc! {"
                 [Socket]
                 Service=tether-v1-mcp-v1.service
             "},
-        )?;
+        )
+        .expect("sibling service primary");
 
         let owned = list_owned_socket_units(dir.path(), "tether-v1");
         assert_eq!(
@@ -337,6 +337,5 @@ mod tests {
             ],
             "only the primary socket and extra sockets pointing at Service=tether-v1.service match"
         );
-        Ok(())
     }
 }

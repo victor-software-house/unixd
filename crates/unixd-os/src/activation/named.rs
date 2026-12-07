@@ -255,7 +255,11 @@ mod linux {
     pub(super) fn activate(names: &[&str]) -> Result<Vec<ActivatedSocket>, ActivationError> {
         let mut guard = STASH.lock().unwrap_or_else(PoisonError::into_inner);
         if guard.is_none() {
-            *guard = Some(init_from_env()?);
+            let (stash, init_error) = init_from_env();
+            *guard = Some(stash);
+            if let Some(error) = init_error {
+                return Err(error);
+            }
         }
         let Some(state) = guard.as_mut() else {
             return Err(ActivationError::NotActivated);
@@ -297,7 +301,7 @@ mod linux {
         unsafe_code,
         reason = "systemd sd_listen_fds protocol adopts fds starting at 3 and clears LISTEN_* env vars at startup"
     )]
-    fn init_from_env() -> Result<StashState, ActivationError> {
+    fn init_from_env() -> (StashState, Option<ActivationError>) {
         let raw_pid = env::var("LISTEN_PID").ok();
         let raw_fds = env::var("LISTEN_FDS").ok();
         let raw_names = env::var("LISTEN_FDNAMES").ok();
@@ -318,41 +322,50 @@ mod linux {
             env::remove_var("LISTEN_FDNAMES");
         }
 
+        let empty = || StashState {
+            activated: false,
+            entries: Vec::new(),
+        };
         let Some(pid_text) = raw_pid else {
-            return Ok(StashState {
-                activated: false,
-                entries: Vec::new(),
-            });
+            return (empty(), None);
         };
         let Ok(listen_pid) = pid_text.parse::<u32>() else {
-            return Ok(StashState {
-                activated: false,
-                entries: Vec::new(),
-            });
+            return (empty(), None);
         };
         if listen_pid != process::id() {
-            return Ok(StashState {
-                activated: false,
-                entries: Vec::new(),
-            });
+            return (empty(), None);
         }
         let Some(fds_text) = raw_fds else {
-            return Ok(StashState {
-                activated: false,
-                entries: Vec::new(),
-            });
+            return (empty(), None);
         };
         let Ok(count) = fds_text.parse::<usize>() else {
-            return Ok(StashState {
-                activated: false,
-                entries: Vec::new(),
-            });
+            return (empty(), None);
         };
         if count == 0 {
-            return Ok(StashState {
-                activated: false,
-                entries: Vec::new(),
-            });
+            return (empty(), None);
+        }
+
+        let mut raw_fds_list = Vec::with_capacity(count);
+        for offset in 0..count {
+            let Ok(offset_i32) = i32::try_from(offset) else {
+                return (
+                    empty(),
+                    Some(ActivationError::Io(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "LISTEN_FDS exceeds supported file descriptor range",
+                    ))),
+                );
+            };
+            let Some(raw_fd) = SD_LISTEN_FDS_START.checked_add(offset_i32) else {
+                return (
+                    empty(),
+                    Some(ActivationError::Io(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "LISTEN_FDS overflows file descriptor range",
+                    ))),
+                );
+            };
+            raw_fds_list.push(raw_fd);
         }
 
         let mut names_iter = raw_names
@@ -360,24 +373,17 @@ mod linux {
             .into_iter()
             .flat_map(|value| value.split(':'));
         let mut entries = Vec::with_capacity(count);
-        for offset in 0..count {
-            let Ok(offset_i32) = i32::try_from(offset) else {
-                return Err(ActivationError::Io(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "LISTEN_FDS exceeds supported file descriptor range",
-                )));
-            };
-            let raw_fd = SD_LISTEN_FDS_START.checked_add(offset_i32).ok_or_else(|| {
-                ActivationError::Io(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "LISTEN_FDS overflows file descriptor range",
-                ))
-            })?;
+        let mut first_error = None;
+        for raw_fd in raw_fds_list {
             // SAFETY: `LISTEN_PID` matches this process and `systemd` passed
             // `count` inherited descriptors starting at fd 3
             // (`SD_LISTEN_FDS_START`).
             let owned = unsafe { OwnedFd::from_raw_fd(raw_fd) };
-            fcntl_setfd(&owned, FdFlags::CLOEXEC).map_err(io::Error::from)?;
+            if let Err(error) = fcntl_setfd(&owned, FdFlags::CLOEXEC)
+                && first_error.is_none()
+            {
+                first_error = Some(ActivationError::Io(io::Error::from(error)));
+            }
             let name = names_iter
                 .next()
                 .filter(|item| !item.is_empty())
@@ -386,9 +392,12 @@ mod linux {
             entries.push((name, UnixListener::from(owned)));
         }
 
-        Ok(StashState {
-            activated: true,
-            entries,
-        })
+        (
+            StashState {
+                activated: true,
+                entries,
+            },
+            first_error,
+        )
     }
 }
