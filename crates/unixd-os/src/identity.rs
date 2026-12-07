@@ -311,8 +311,8 @@ pub(super) fn encode_hex(bytes: &[u8]) -> String {
 
 /// Builds a strict, injection-free Apple designated code-signing requirement
 /// string for `policy`, binding Apple Developer ID certificate OIDs and Team
-/// ID / identifier / entitlement / CDHash in one atomic `SecCodeCheckValidity`
-/// evaluation.
+/// ID / identifier / entitlement / `CDHash` in one atomic
+/// `SecCodeCheckValidity` evaluation.
 #[cfg(any(target_os = "macos", test))]
 pub(super) fn requirement_for_policy(policy: &PeerPolicy) -> Option<String> {
     match policy {
