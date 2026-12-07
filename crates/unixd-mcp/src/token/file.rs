@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process;
 
 use rustix::fs::{Mode, OFlags, open};
+use unixd_os::lock::{KeyLockGuard, LockError};
 use unixd_os::private::{ensure_private_dir, read_private_file, sync_dir};
 use unixd_secrets::Zeroize as _;
 
@@ -55,36 +56,28 @@ pub(super) fn load_or_create_private_file(path: &Path) -> Result<String, TokenEr
         return Ok(existing);
     }
 
-    let mut fresh = generate_random_hex(TOKEN_RANDOM_BYTES)?;
-    let mut payload = format!("{fresh}\n");
-    let tmp_path = write_temp_private_file(parent, payload.as_bytes());
-    payload.zeroize();
-    let tmp_path = tmp_path?;
+    // Serialize token creation and corrupt-file repair across threads and
+    // processes with a `(dev, ino)`-verified `flock` that unlinks on drop, so
+    // every concurrent caller converges on one persisted token on disk.
+    let lock_path = parent.join(".unixd-mcp-token.lock");
+    let _lock = KeyLockGuard::lock_exclusive(&lock_path).map_err(lock_to_token_error)?;
+    if let Some(existing) = read_valid_token(path)? {
+        return Ok(existing);
+    }
 
-    // Publish with `hard_link` so concurrent creators never overwrite a peer's
-    // already-published token; losers re-read the winning token from disk.
-    let link_res = fs::hard_link(&tmp_path, path);
-    let _ = fs::remove_file(&tmp_path);
-    match link_res {
-        Ok(()) => {
-            sync_dir(parent)?;
-            Ok(fresh)
-        }
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-            if let Some(winner) = read_valid_token(path)? {
-                fresh.zeroize();
-                return Ok(winner);
-            }
-            let mut replacement = format!("{fresh}\n");
-            let res = write_private_file_atomic(path, replacement.as_bytes());
-            replacement.zeroize();
-            res?;
-            Ok(fresh)
-        }
-        Err(error) => {
-            fresh.zeroize();
-            Err(TokenError::Io(error))
-        }
+    let fresh = generate_random_hex(TOKEN_RANDOM_BYTES)?;
+    let mut payload = format!("{fresh}\n");
+    let res = write_private_file_atomic(path, payload.as_bytes());
+    payload.zeroize();
+    res?;
+    Ok(fresh)
+}
+
+fn lock_to_token_error(error: LockError) -> TokenError {
+    match error {
+        LockError::UnsafePath => TokenError::UnsafePath,
+        LockError::Io(io_err) => TokenError::Io(io_err),
+        LockError::AlreadyHeld | _ => TokenError::Io(io::Error::other(error)),
     }
 }
 

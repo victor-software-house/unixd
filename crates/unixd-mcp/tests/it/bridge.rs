@@ -17,7 +17,7 @@ use crate::common::{RunningUdsServer, short_private_dir};
 struct SharedBuffer(Arc<Mutex<Vec<u8>>>);
 
 impl SharedBuffer {
-    fn into_string(&self) -> String {
+    fn snapshot(&self) -> String {
         let bytes = self
             .0
             .lock()
@@ -48,7 +48,7 @@ struct ChannelReader {
 }
 
 impl Read for ChannelReader {
-    fn read(&mut self, dst: &mut [u8]) -> io::Result<usize> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         while self.pos >= self.buf.len() {
             let Ok(next) = self.rx.recv() else {
                 return Ok(0);
@@ -56,8 +56,8 @@ impl Read for ChannelReader {
             self.buf = next;
             self.pos = 0;
         }
-        let n = dst.len().min(self.buf.len() - self.pos);
-        dst[..n].copy_from_slice(&self.buf[self.pos..self.pos + n]);
+        let n = buf.len().min(self.buf.len() - self.pos);
+        buf[..n].copy_from_slice(&self.buf[self.pos..self.pos + n]);
         self.pos += n;
         Ok(n)
     }
@@ -94,7 +94,7 @@ fn three_concurrent_stdio_bridges_share_one_daemon_and_drain_on_eof() {
                 .with_limits(HttpLimits::default().with_drain_timeout(Duration::from_secs(5)));
             run_stdio_bridge(&config, Cursor::new(input.into_bytes()), out.clone())
                 .expect("bridge flushes all in-flight responses and exits cleanly");
-            out.into_string()
+            out.snapshot()
         }));
     }
 
@@ -155,7 +155,7 @@ fn three_concurrent_stdio_bridges_share_one_daemon_and_drain_on_eof() {
     )
     .expect("shared daemon remains alive after bridge exits");
     let reply: Value =
-        serde_json::from_str(probe_out.into_string().trim()).expect("decode probe reply");
+        serde_json::from_str(probe_out.snapshot().trim()).expect("decode probe reply");
     assert_eq!(reply["id"], 99, "post-EOF probe served by same daemon");
     assert_eq!(
         server.handler.calls.load(Ordering::Acquire),
@@ -214,7 +214,7 @@ fn stdio_bridge_rejects_non_2xx_daemon_reply_without_corrupting_stdout() {
         "expected DaemonStatus 400, got {err:?}"
     );
     assert!(
-        out.into_string().is_empty(),
+        out.snapshot().is_empty(),
         "plain-text HTTP error body must never be written to JSON-RPC stdout"
     );
 }
@@ -253,11 +253,11 @@ fn stdio_bridge_recovers_after_stale_session_eviction() {
     tx.send(init_line.into_bytes()).expect("send init");
 
     let deadline = Instant::now() + Duration::from_secs(3);
-    while out.into_string().lines().count() < 1 && Instant::now() < deadline {
+    while out.snapshot().lines().count() < 1 && Instant::now() < deadline {
         thread::sleep(Duration::from_millis(10));
     }
     assert_eq!(
-        out.into_string().lines().count(),
+        out.snapshot().lines().count(),
         1,
         "bridge 1 received initialize reply"
     );
@@ -287,7 +287,7 @@ fn stdio_bridge_recovers_after_stale_session_eviction() {
         .expect("join bridge 1")
         .expect("bridge 1 recovered from stale session 404");
     let lines: Vec<Value> = out
-        .into_string()
+        .snapshot()
         .lines()
         .map(|l| serde_json::from_str(l).expect("valid JSON line"))
         .collect();
@@ -335,7 +335,6 @@ fn stdio_bridge_waits_past_header_timeout_for_slow_tool_handler() {
         out.clone(),
     )
     .expect("handler slower than header_timeout must still succeed under body_timeout");
-    let reply: Value =
-        serde_json::from_str(out.into_string().trim()).expect("decode slow tool reply");
+    let reply: Value = serde_json::from_str(out.snapshot().trim()).expect("decode slow tool reply");
     assert_eq!(reply["id"], 7, "slow handler reply forwarded intact");
 }

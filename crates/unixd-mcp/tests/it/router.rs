@@ -6,7 +6,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener};
 use std::os::unix::fs::{PermissionsExt as _, symlink};
 use std::os::unix::net::UnixStream;
 use std::time::Duration;
-use std::{fs, thread};
+use std::{fs, slice, thread};
 
 use serde_json::{Value, json};
 use unixd_mcp::{
@@ -116,7 +116,7 @@ fn uds_server_handles_initialize_session_sse_notification_and_delete() {
             .lock()
             .expect("lock")
             .as_slice(),
-        &[sid.clone()],
+        slice::from_ref(&sid),
         "on_session_closed called"
     );
 

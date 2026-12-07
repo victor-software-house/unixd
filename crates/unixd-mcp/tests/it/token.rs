@@ -95,6 +95,42 @@ fn concurrent_token_store_provision_converges_on_single_token() {
 }
 
 #[test]
+fn concurrent_token_store_repair_converges_on_corrupt_file() {
+    let dir = short_private_dir();
+    let token_path = dir.path().join(DEFAULT_TOKEN_FILENAME);
+    fs::write(&token_path, b"corrupt\n").expect("seed corrupt token file");
+    fs::set_permissions(&token_path, fs::Permissions::from_mode(0o600)).expect("chmod 0600");
+
+    let storage = TokenStorage::auto(dir.path());
+    let mut handles = Vec::new();
+    for _ in 0..8 {
+        let storage_copy = storage.clone();
+        handles.push(thread::spawn(move || {
+            let store =
+                TokenStore::provision_or_load(&storage_copy).expect("concurrent repair succeeds");
+            store
+                .export_for_authorized_peer()
+                .expect("export repaired token")
+                .expose()
+                .to_owned()
+        }));
+    }
+    let tokens: Vec<String> = handles
+        .into_iter()
+        .map(|handle| handle.join().expect("join repairer thread"))
+        .collect();
+    let persisted = fs::read_to_string(&token_path).expect("read repaired token file");
+    let expected = persisted.trim();
+    assert_eq!(expected.len(), 64, "repaired token is 64-char hex");
+    for token in &tokens {
+        assert_eq!(
+            token, expected,
+            "every concurrent repairer must match the single persisted token on disk"
+        );
+    }
+}
+
+#[test]
 fn bearer_token_validation_and_constant_time_eq() {
     assert!(
         BearerToken::try_new(String::new()).is_err(),

@@ -142,15 +142,15 @@ impl McpHandler for TestMcpHandler {
 
 /// Running background `McpUdsServer` stopped cleanly on drop.
 pub(crate) struct RunningUdsServer {
-    pub(crate) socket_path: PathBuf,
     pub(crate) handler: TestMcpHandler,
     shutdown: Shutdown,
     join: Option<thread::JoinHandle<()>>,
 }
 
 impl RunningUdsServer {
-    pub(crate) fn spawn(socket_path: PathBuf, config: McpServerConfig) -> Self {
-        let listener = bind_private_socket(&socket_path).expect("bind private test MCP socket");
+    pub(crate) fn spawn(socket_path: impl AsRef<Path>, config: McpServerConfig) -> Self {
+        let listener =
+            bind_private_socket(socket_path.as_ref()).expect("bind private test MCP socket");
         let handler = TestMcpHandler::default();
         let server = McpUdsServer::new(handler.clone(), config);
         let shutdown = Shutdown::new();
@@ -161,7 +161,6 @@ impl RunningUdsServer {
                 .expect("UDS MCP server exited cleanly");
         });
         Self {
-            socket_path,
             handler,
             shutdown,
             join: Some(join),

@@ -59,7 +59,7 @@ fn reinitialize_if_still_stale<W: Write + Send + 'static>(
         .read()
         .unwrap_or_else(PoisonError::into_inner)
         .clone();
-    if current.as_deref() != Some(stale_sid) {
+    if current.as_deref().is_some_and(|sid| sid != stale_sid) {
         return Ok(());
     }
     clear_if_matches(shared, stale_sid);
