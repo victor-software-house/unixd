@@ -15,10 +15,6 @@ use crate::{
     InstallError, InstallOptions, ProcessType, Service, absolute_env, check_socket_name, run,
 };
 
-const fn is_false(value: &bool) -> bool {
-    !*value
-}
-
 #[derive(Serialize)]
 struct Agent<'a> {
     #[serde(rename = "Label")]
@@ -31,10 +27,13 @@ struct Agent<'a> {
     throttle_interval: u32,
     #[serde(rename = "ProcessType", skip_serializing_if = "Option::is_none")]
     process_type: Option<&'a str>,
-    #[serde(rename = "EnablePressuredExit", skip_serializing_if = "is_false")]
-    enable_pressured_exit: bool,
-    #[serde(rename = "EnableTransactions", skip_serializing_if = "is_false")]
-    enable_transactions: bool,
+    #[serde(
+        rename = "EnablePressuredExit",
+        skip_serializing_if = "Option::is_none"
+    )]
+    enable_pressured_exit: Option<bool>,
+    #[serde(rename = "EnableTransactions", skip_serializing_if = "Option::is_none")]
+    enable_transactions: Option<bool>,
     #[serde(
         rename = "AssociatedBundleIdentifiers",
         skip_serializing_if = "<[String]>::is_empty"
@@ -160,8 +159,8 @@ fn build_agent<'a>(
         sockets,
         throttle_interval: 1,
         process_type: options.process_type.map(ProcessType::as_str),
-        enable_pressured_exit: options.pressured_exit,
-        enable_transactions: options.pressured_exit,
+        enable_pressured_exit: options.pressured_exit.then_some(true),
+        enable_transactions: options.pressured_exit.then_some(true),
         associated_bundle_identifiers: &options.associated_bundle_identifiers,
         working_dir,
         stdout_path,

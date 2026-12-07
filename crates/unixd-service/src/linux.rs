@@ -113,15 +113,12 @@ fn render_socket_unit(
     label: &str,
     fd_name: &str,
     socket: &Path,
-    explicit_service: bool,
+    explicit_service: Option<&str>,
 ) -> Result<String, InstallError> {
     check_socket_name(fd_name)?;
     let socket_str = escape_unit_path("ListenStream", socket)?;
-    let service_line = if explicit_service {
-        format!("Service={label}.service\n")
-    } else {
-        String::new()
-    };
+    let service_line =
+        explicit_service.map_or_else(String::new, |svc| format!("Service={svc}.service\n"));
     Ok(formatdoc! {"
         [Unit]
         Description={label} ({fd_name}) socket
@@ -156,7 +153,7 @@ pub(crate) fn render_unit_set(
     }
 
     let primary_name = format!("{label}.socket");
-    let primary_body = render_socket_unit(&label, &options.socket_name, socket, false)?;
+    let primary_body = render_socket_unit(&label, &options.socket_name, socket, None)?;
     let mut socket_units = vec![(primary_name, primary_body)];
 
     for (fd_name, extra_path) in &options.extra_sockets {
@@ -168,7 +165,7 @@ pub(crate) fn render_unit_set(
         let unit_stem = format!("{label}-{fd_name}");
         check_label(&unit_stem)?;
         let unit_file = format!("{unit_stem}.socket");
-        let unit_body = render_socket_unit(&label, fd_name, extra_path, true)?;
+        let unit_body = render_socket_unit(&label, fd_name, extra_path, Some(&label))?;
         socket_units.push((unit_file, unit_body));
     }
 
@@ -214,8 +211,7 @@ pub(crate) fn render_units(
     let primary = socket_units
         .drain(..)
         .next()
-        .map(|(_, body)| body)
-        .unwrap_or_default();
+        .map_or_else(String::new, |(_, body)| body);
     Ok((primary, service_unit))
 }
 

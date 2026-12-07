@@ -133,17 +133,17 @@ impl Service {
     }
 }
 
-/// macOS `launchd` `ProcessType` QoS class.
+/// macOS `launchd` `ProcessType` quality-of-service class.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ProcessType {
-    /// Interactive QoS (`Interactive` — default so macOS does not throttle
-    /// user-facing local daemons).
+    /// Interactive quality of service (`Interactive` — default so macOS does
+    /// not throttle user-facing local daemons).
     #[default]
     Interactive,
-    /// Standard QoS (`Standard`).
+    /// Standard quality of service (`Standard`).
     Standard,
-    /// Background low-priority QoS (`Background`).
+    /// Background low-priority quality of service (`Background`).
     Background,
 }
 
@@ -171,7 +171,7 @@ pub struct InstallOptions {
     /// Explicit environment variables injected into the service unit
     /// (`EnvironmentVariables` on macOS, `Environment=` on Linux).
     pub env: BTreeMap<String, String>,
-    /// macOS `launchd` `ProcessType` QoS key (defaults to
+    /// macOS `launchd` `ProcessType` quality-of-service key (defaults to
     /// `Some(ProcessType::Interactive)`).
     pub process_type: Option<ProcessType>,
     /// Whether to emit `EnablePressuredExit = true` and
@@ -234,7 +234,7 @@ impl InstallOptions {
         self
     }
 
-    /// Overrides the macOS `launchd` `ProcessType` QoS class.
+    /// Overrides the macOS `launchd` `ProcessType` quality-of-service class.
     #[must_use]
     pub const fn with_process_type(mut self, process_type: ProcessType) -> Self {
         self.process_type = Some(process_type);
@@ -249,11 +249,10 @@ impl InstallOptions {
         self
     }
 
-    /// Enables or disables `EnablePressuredExit` and `EnableTransactions` on
-    /// macOS.
+    /// Disables `EnablePressuredExit` and `EnableTransactions` on macOS.
     #[must_use]
-    pub const fn with_pressured_exit(mut self, enabled: bool) -> Self {
-        self.pressured_exit = enabled;
+    pub const fn without_pressured_exit(mut self) -> Self {
+        self.pressured_exit = false;
         self
     }
 

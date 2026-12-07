@@ -173,7 +173,7 @@ fn launchd_plist_renders_named_sockets_qos_and_transactions() {
     // sockets.
     let custom = InstallOptions::new()
         .with_process_type(ProcessType::Background)
-        .with_pressured_exit(false)
+        .without_pressured_exit()
         .with_associated_bundle_id("com.example.tether")
         .with_socket_name("rpc")
         .with_extra_socket("mcp", "/tmp/tether-mcp.sock");
