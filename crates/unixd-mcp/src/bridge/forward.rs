@@ -62,7 +62,6 @@ fn reinitialize_if_still_stale<W: Write + Send + 'static>(
     if current.as_deref().is_some_and(|sid| sid != stale_sid) {
         return Ok(());
     }
-    clear_if_matches(shared, stale_sid);
     let init = shared
         .init_payload
         .read()
@@ -72,6 +71,7 @@ fn reinitialize_if_still_stale<W: Write + Send + 'static>(
         let _ = send_to_daemon(shared, &init_bytes, SendMode::SilentReinit)?;
         return Ok(());
     }
+    clear_if_matches(shared, stale_sid);
     Err(BridgeError::DaemonStatus {
         status: 404,
         detail: "unknown MCP session".to_owned(),
@@ -166,6 +166,12 @@ fn send_to_daemon<W: Write + Send + 'static>(
         if guard.as_deref() != Some(sid) {
             *guard = Some(sid.to_owned());
         }
+    } else if mode == SendMode::SilentReinit && (200..300).contains(&head.status) {
+        let mut guard = shared
+            .session_id
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        *guard = None;
     }
 
     if head.status == 404
