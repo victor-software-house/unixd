@@ -2,9 +2,11 @@ use unixd_secrets::{
     CredentialsDir, DEFAULT_MAX_SECRET_BYTES, ExposeSecret as _, Keystore as _, KeystoreError,
 };
 
+use crate::common::stage_credentials_dir;
+
 #[test]
 fn credentials_dir_reads_trims_and_enforces_limits_and_safety() {
-    let dir = crate::common::stage_credentials_dir();
+    let dir = stage_credentials_dir();
 
     let store = CredentialsDir::new(dir.path());
     assert_eq!(store.label(), "credentials-directory");

@@ -7,11 +7,13 @@ use std::{fs, thread};
 
 use unixd_cache::{Error, Key, Limits, Lookup, Maintenance, Stored};
 
-use crate::common::{DAY_MS, HOUR_MS, key, minute_then_hour, open, store, store_for_a_year};
+use crate::common::{
+    DAY_MS, HOUR_MS, key, minute_then_hour, open, store, store_for_a_year, temp_root, write_bytes,
+};
 
 #[test]
 fn a_key_lock_excludes_a_second_holder() {
-    let root = crate::common::temp_root();
+    let root = temp_root();
     let (cache, _) = open(root.path(), 1, Limits::default());
     let key = key("rust");
     let held = cache.lock(&key).unwrap();
@@ -39,7 +41,7 @@ fn a_key_lock_excludes_a_second_holder() {
 
 #[test]
 fn different_keys_do_not_block_each_other() {
-    let root = crate::common::temp_root();
+    let root = temp_root();
     let (cache, _) = open(root.path(), 1, Limits::default());
     let _first = cache.lock(&key("a")).unwrap();
     let second = cache.lock(&key("b")).unwrap();
@@ -48,14 +50,14 @@ fn different_keys_do_not_block_each_other() {
 
 #[test]
 fn relative_root_is_made_absolute() {
-    let root = crate::common::temp_root();
+    let root = temp_root();
     let (cache, _) = open(root.path(), 1, Limits::default());
     assert!(cache.root().is_absolute());
 }
 
 #[test]
 fn store_over_the_cap_prunes_while_another_key_is_locked() {
-    let root = crate::common::temp_root();
+    let root = temp_root();
     let limits = Limits {
         hard_entries: 1,
         target_entries: 1,
@@ -78,7 +80,7 @@ fn store_over_the_cap_prunes_while_another_key_is_locked() {
 
 #[test]
 fn prune_skips_a_held_key() {
-    let root = crate::common::temp_root();
+    let root = temp_root();
     let limits = Limits {
         hard_entries: 1,
         target_entries: 1,
@@ -97,7 +99,7 @@ fn prune_skips_a_held_key() {
 
 #[test]
 fn a_running_prune_defers_the_next() {
-    let root = crate::common::temp_root();
+    let root = temp_root();
     let limits = Limits {
         hard_entries: 1,
         target_entries: 1,
@@ -130,7 +132,7 @@ fn a_running_prune_defers_the_next() {
 
 #[test]
 fn lock_files_exist_only_while_held() {
-    let root = crate::common::temp_root();
+    let root = temp_root();
     let (cache, _) = open(root.path(), 1, Limits::default());
     let locks = root.path().join("locks");
     for index in 0..1_000 {
@@ -147,7 +149,7 @@ fn lock_files_exist_only_while_held() {
 
 #[test]
 fn a_key_lock_stays_exclusive_while_holders_delete_its_file() {
-    let root = crate::common::temp_root();
+    let root = temp_root();
     let (cache, _) = open(root.path(), 1, Limits::default());
     let inside = Arc::new(AtomicU64::new(0));
     let workers: Vec<_> = (0..8)
@@ -172,25 +174,25 @@ fn a_key_lock_stays_exclusive_while_holders_delete_its_file() {
 
 #[test]
 fn prune_and_clear_remove_lock_files_of_dead_processes() {
-    let root = crate::common::temp_root();
+    let root = temp_root();
     let (cache, _) = open(root.path(), 1, Limits::default());
     let locks = root.path().join("locks");
     let leftover = locks.join(format!("{}.lock", key("dead").digest()));
-    crate::common::write_bytes(&leftover, b"");
+    write_bytes(&leftover, b"");
     let held = cache.lock(&key("held")).unwrap();
     assert_eq!(cache.prune().unwrap().locks_removed, 1);
     assert!(!leftover.exists());
     assert_eq!(fs::read_dir(&locks).unwrap().count(), 1);
     drop(held);
 
-    crate::common::write_bytes(&leftover, b"");
+    write_bytes(&leftover, b"");
     cache.clear().unwrap();
     assert!(!leftover.exists());
 }
 
 #[test]
 fn least_recently_used_is_evicted_first() {
-    let root = crate::common::temp_root();
+    let root = temp_root();
     let limits = Limits {
         hard_entries: 2,
         target_entries: 2,
@@ -219,7 +221,7 @@ fn least_recently_used_is_evicted_first() {
 
 #[test]
 fn a_daily_sweep_removes_unused_entries() {
-    let root = crate::common::temp_root();
+    let root = temp_root();
     let (cache, clock) = open(root.path(), 1, Limits::default());
     store_for_a_year(&cache, &key("unused"), "unused");
     clock.advance(31 * DAY_MS);
@@ -244,7 +246,7 @@ fn a_daily_sweep_removes_unused_entries() {
 
 #[test]
 fn prune_reads_only_the_header() {
-    let root = crate::common::temp_root();
+    let root = temp_root();
     let (cache, _) = open(root.path(), 1, Limits::default());
     let tricky = Key::builder(r#"a,"value":b"#)
         .part("query", "q")
@@ -255,7 +257,7 @@ fn prune_reads_only_the_header() {
     store(&cache, &corrupt, "value");
     let path = cache.entry_path(&corrupt);
     let bytes = fs::read(&path).unwrap();
-    crate::common::write_bytes(&path, &bytes[..bytes.len() - 3]);
+    write_bytes(&path, &bytes[..bytes.len() - 3]);
 
     assert_eq!(cache.prune().unwrap().expired_removed, 0);
     assert!(matches!(
@@ -271,7 +273,7 @@ fn prune_reads_only_the_header() {
 
 #[test]
 fn prune_removes_entries_over_a_lowered_size_ceiling() {
-    let root = crate::common::temp_root();
+    let root = temp_root();
     let (cache, _) = open(root.path(), 1, Limits::default());
     store(&cache, &key("large"), &"x".repeat(5000));
     drop(cache);

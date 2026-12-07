@@ -12,6 +12,8 @@ use std::time::{Duration, Instant};
 use rustix::process::{Pid, Signal, kill_process};
 use unixd_os::events::{Event, EventKind, Interest, KernelSignal, Poller, Token, WatchOptions};
 
+use crate::common::write_bytes;
+
 fn short_tempdir() -> tempfile::TempDir {
     tempfile::Builder::new()
         .prefix("uxe-")
@@ -81,7 +83,7 @@ fn poller_watches_atomic_rename_with_debounce_and_rearms_on_new_inode() {
     let target = dir.path().join("config.toml");
     let tmp1 = dir.path().join("config.toml.tmp1");
     let tmp2 = dir.path().join("config.toml.tmp2");
-    crate::common::write_bytes(&target, b"version = 1\n");
+    write_bytes(&target, b"version = 1\n");
 
     let mut poller = Poller::new().unwrap();
     let tok = Token::new(42);
@@ -95,7 +97,7 @@ fn poller_watches_atomic_rename_with_debounce_and_rearms_on_new_inode() {
 
     // Burst: write temp file and atomically rename over `config.toml` -> ONE
     // debounced `FileChanged` event after the debounce window.
-    crate::common::write_bytes(&tmp1, b"version = 2\n");
+    write_bytes(&tmp1, b"version = 2\n");
     fs::rename(&tmp1, &target).unwrap();
 
     let mut events = Vec::new();
@@ -118,7 +120,7 @@ fn poller_watches_atomic_rename_with_debounce_and_rearms_on_new_inode() {
     );
 
     // Second atomic rename verifies the watcher re-armed on the replaced inode.
-    crate::common::write_bytes(&tmp2, b"version = 3\n");
+    write_bytes(&tmp2, b"version = 3\n");
     fs::rename(&tmp2, &target).unwrap();
     let n2 = poller
         .wait(&mut events, Some(Duration::from_secs(2)))
@@ -137,7 +139,7 @@ fn poller_watches_atomic_rename_with_debounce_and_rearms_on_new_inode() {
             WatchOptions::default().with_debounce(Duration::ZERO),
         )
         .unwrap();
-    crate::common::write_bytes(&target, b"version = 4\n");
+    write_bytes(&target, b"version = 4\n");
     let n3 = poller
         .wait(&mut events, Some(Duration::from_secs(2)))
         .unwrap();

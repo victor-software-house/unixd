@@ -1,8 +1,31 @@
 # yaml-language-server: $schema=https://github.com/victor-software-house/qctl/releases/download/v0.7.0/tasks.schema.json
 schema_version: 6
 prefix: UXD
+style:
+  timezone: "+00:00"
 active: null
-queue: []
+queue:
+  - id: UXD-014
+    title: Sweep remaining prose warnings and raise prose_fail_level to suggestion
+    scope: crates, docs, .copier-answers.yml, .config/hakkiri.yaml
+    outcome: >-
+      Clear remaining hakkiri warnings and suggestions across docs and comments, then
+      raise prose_fail_level in .copier-answers.yml from error to suggestion.
+    blocked_by: []
+    acceptance:
+      - mise run lint:prose exits 0 with prose_fail_level set to suggestion.
+      - '.copier-answers.yml sets prose_fail_level: suggestion and template / Template passes.'
+
+  - id: UXD-015
+    title: Raise workspace coverage floors to 80% lines and 75% regions
+    scope: crates, .copier-answers.yml, .github/workflows/ci.yml
+    outcome: >-
+      Add unit and integration tests for uncovered workspace error paths and raise
+      rust_coverage_min_lines to 80 and rust_coverage_min_regions to 75.
+    blocked_by: []
+    acceptance:
+      - Workspace line coverage reaches at least 80% and region coverage reaches at least 75% in CI.
+      - .copier-answers.yml and .github/workflows/ci.yml set rust_coverage_min_lines=80 and rust_coverage_min_regions=75 with verify:coverage passing.
 archive:
   - id: UXD-013
     title: Shared persistent OS keystore in unixd-secrets

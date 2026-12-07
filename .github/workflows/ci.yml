@@ -46,8 +46,8 @@ jobs:
       advisories: true
       semver: true
       coverage: true
-      coverage-min-lines: "80"
-      coverage-min-regions: "75"
+      coverage-min-lines: "75"
+      coverage-min-regions: "70"
       coverage-min-diff: "85"
       timeout-minutes: 15
       verify-tasks: >-

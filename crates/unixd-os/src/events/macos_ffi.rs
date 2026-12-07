@@ -100,14 +100,14 @@ pub(super) const fn kevent_entry(
     ident: u64,
     filter: i16,
     flags: u16,
-    fflags: u32,
+    filter_flags: u32,
     udata: u64,
 ) -> Kevent64 {
     Kevent64 {
         ident,
         filter,
         flags,
-        fflags,
+        fflags: filter_flags,
         data: 0,
         udata,
         ext: [0, 0],

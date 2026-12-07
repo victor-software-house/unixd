@@ -258,12 +258,18 @@ pub(super) fn peer_uid(socket: impl AsFd) -> io::Result<u32> {
     reason = "macOS exposes Unix stream peer credentials through BSD getpeereid(2)"
 )]
 fn peer_euid_egid(socket: impl AsFd) -> io::Result<(u32, u32)> {
-    let mut euid: u32 = 0;
-    let mut egid: u32 = 0;
+    let mut user_id: u32 = 0;
+    let mut group_id: u32 = 0;
     // SAFETY: `socket` is a valid open file descriptor borrowed for the call,
-    // and `euid` and `egid` are valid writable pointers.
-    let rc = unsafe { getpeereid(socket.as_fd().as_raw_fd(), &raw mut euid, &raw mut egid) };
-    if rc == 0 { Ok((euid, egid)) } else { Err(io::Error::last_os_error()) }
+    // and `user_id` and `group_id` are valid writable pointers.
+    let rc = unsafe {
+        getpeereid(
+            socket.as_fd().as_raw_fd(),
+            &raw mut user_id,
+            &raw mut group_id,
+        )
+    };
+    if rc == 0 { Ok((user_id, group_id)) } else { Err(io::Error::last_os_error()) }
 }
 
 pub(super) fn peer_identity(socket: impl AsFd) -> io::Result<PeerIdentity> {

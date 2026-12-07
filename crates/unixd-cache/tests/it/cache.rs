@@ -11,7 +11,9 @@ use unixd_cache::{
     Cache, Error, Failure, Key, Limits, Lookup, Maintenance, Policy, Source, Stored,
 };
 
-use crate::common::{START_MS, key, open, store};
+use crate::common::{
+    self, START_MS, create_dir, create_dir_all, key, open, store, temp_root, write_bytes,
+};
 
 fn mode(path: &Path) -> u32 {
     fs::metadata(path).unwrap().permissions().mode() & 0o777
@@ -82,7 +84,7 @@ fn part_boundaries_and_namespaces_change_the_key() {
 
 #[test]
 fn fresh_then_stale_then_miss() {
-    let root = crate::common::temp_root();
+    let root = temp_root();
     let (cache, clock) = open(root.path(), 1, Limits::default());
     let key = key("rust");
     assert_eq!(cache.lookup::<String>(&key).unwrap(), Lookup::Miss);
@@ -115,7 +117,7 @@ fn fresh_then_stale_then_miss() {
 
 #[test]
 fn cache_control_source_is_kept() {
-    let root = crate::common::temp_root();
+    let root = temp_root();
     let (cache, _) = open(root.path(), 1, Limits::default());
     let key = key("rust");
     cache
@@ -134,7 +136,7 @@ fn cache_control_source_is_kept() {
 
 #[test]
 fn older_schema_is_stale_and_newer_schema_is_ignored() {
-    let root = crate::common::temp_root();
+    let root = temp_root();
     let key = key("rust");
     let (old, _) = open(root.path(), 1, Limits::default());
     store(&old, &key, "v1");
@@ -163,10 +165,10 @@ fn older_schema_is_stale_and_newer_schema_is_ignored() {
 
 #[test]
 fn unlocked_lookup_keeps_and_locked_lookup_removes_invalid_entries() {
-    let root = crate::common::temp_root();
+    let root = temp_root();
     let (cache, _) = open(root.path(), 1, Limits::default());
     let key = key("rust");
-    crate::common::write_bytes(&cache.entry_path(&key), b"{not json");
+    write_bytes(&cache.entry_path(&key), b"{not json");
     assert_eq!(cache.lookup::<String>(&key).unwrap(), Lookup::Miss);
     assert!(cache.entry_path(&key).exists());
     assert_eq!(
@@ -182,7 +184,7 @@ fn unlocked_lookup_keeps_and_locked_lookup_removes_invalid_entries() {
     );
     assert!(!cache.entry_path(&key).exists());
 
-    let other = crate::common::key("other");
+    let other = common::key("other");
     store(&cache, &other, "other");
     fs::rename(cache.entry_path(&other), cache.entry_path(&key)).unwrap();
     assert_eq!(cache.lookup::<String>(&key).unwrap(), Lookup::Miss);
@@ -220,7 +222,7 @@ fn unlocked_lookup_keeps_and_locked_lookup_removes_invalid_entries() {
 #[test]
 fn concurrent_opens_of_a_new_root_all_succeed() {
     for _ in 0..50 {
-        let root = crate::common::temp_root();
+        let root = temp_root();
         let path = root.path().join("cache");
         let opens: Vec<_> = (0..8)
             .map(|_| {
@@ -236,7 +238,7 @@ fn concurrent_opens_of_a_new_root_all_succeed() {
 
 #[test]
 fn a_target_above_its_hard_cap_prunes_to_the_cap() {
-    let root = crate::common::temp_root();
+    let root = temp_root();
     let limits = Limits {
         hard_entries: 1,
         ..Limits::default()
@@ -249,7 +251,7 @@ fn a_target_above_its_hard_cap_prunes_to_the_cap() {
 
 #[test]
 fn prune_removes_leftover_temporary_files() {
-    let root = crate::common::temp_root();
+    let root = temp_root();
     let (cache, _) = open(root.path(), 1, Limits::default());
     let key = key("rust");
     store(&cache, &key, "result");
@@ -257,7 +259,7 @@ fn prune_removes_leftover_temporary_files() {
         .path()
         .join("entries")
         .join(format!(".{}.abc123.tmp", key.digest()));
-    crate::common::write_bytes(&leftover, br#"{"partial"#);
+    write_bytes(&leftover, br#"{"partial"#);
 
     assert!(matches!(
         cache.lookup::<String>(&key).unwrap(),
@@ -274,7 +276,7 @@ fn prune_removes_leftover_temporary_files() {
 
 #[test]
 fn prune_removes_expired_before_oldest() {
-    let root = crate::common::temp_root();
+    let root = temp_root();
     let limits = Limits {
         hard_entries: 10,
         target_entries: 8,
@@ -320,7 +322,7 @@ fn prune_removes_expired_before_oldest() {
 
 #[test]
 fn write_under_the_cap_needs_no_prune() {
-    let root = crate::common::temp_root();
+    let root = temp_root();
     let (cache, _) = open(root.path(), 1, Limits::default());
     assert_eq!(
         store(&cache, &key("rust"), "value"),
@@ -332,7 +334,7 @@ fn write_under_the_cap_needs_no_prune() {
 
 #[test]
 fn oversized_entry_is_not_stored() {
-    let root = crate::common::temp_root();
+    let root = temp_root();
     let limits = Limits {
         max_entry_bytes: 256,
         ..Limits::default()
@@ -346,7 +348,7 @@ fn oversized_entry_is_not_stored() {
 
 #[test]
 fn clear_removes_every_entry() {
-    let root = crate::common::temp_root();
+    let root = temp_root();
     let (cache, _) = open(root.path(), 1, Limits::default());
     store(&cache, &key("a"), "a");
     store(&cache, &key("b"), "b");
@@ -357,7 +359,7 @@ fn clear_removes_every_entry() {
 
 #[test]
 fn files_and_directories_are_private() {
-    let root = crate::common::temp_root();
+    let root = temp_root();
     let cache_root = root.path().join("nested").join("cache");
     let (cache, _) = open(&cache_root, 1, Limits::default());
     let key = key("rust");
@@ -378,9 +380,9 @@ fn files_and_directories_are_private() {
 
 #[test]
 fn symlinked_root_is_refused() {
-    let root = crate::common::temp_root();
+    let root = temp_root();
     let real = root.path().join("real");
-    crate::common::create_dir(&real);
+    create_dir(&real);
     let link = root.path().join("link");
     symlink(&real, &link).unwrap();
     assert_eq!(
@@ -391,11 +393,11 @@ fn symlinked_root_is_refused() {
 
 #[test]
 fn symlinked_entries_directory_is_refused() {
-    let root = crate::common::temp_root();
+    let root = temp_root();
     let cache_root = root.path().join("cache");
     let elsewhere = root.path().join("elsewhere");
-    crate::common::create_dir_all(&cache_root);
-    crate::common::create_dir(&elsewhere);
+    create_dir_all(&cache_root);
+    create_dir(&elsewhere);
     symlink(&elsewhere, cache_root.join("entries")).unwrap();
     assert_eq!(
         Cache::open(&cache_root, 1, Limits::default()).unwrap_err(),
@@ -467,7 +469,7 @@ fn default_root_ignores_an_empty_or_relative_base() {
 
 #[test]
 fn namespace_with_json_escapes_round_trips() {
-    let root = crate::common::temp_root();
+    let root = temp_root();
     let (cache, _) = open(root.path(), 1, Limits::default());
     let ns = include_str!("fixtures/escaped_namespace.txt").trim_end_matches('\n');
     let escaped = Key::builder(ns).part("k", "v").unwrap().build();

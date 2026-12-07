@@ -12,6 +12,8 @@ use unixd::{
     Protocol, ReadyNotify, RpcClient, RpcHandler, RpcServer, Shutdown, StartupError,
 };
 
+use crate::common::create_symlinked_dir;
+
 const CHILD_SOCKET_ENV: &str = "UNIXD_TEST_MANAGED_DIR";
 
 fn short_tempdir() -> tempfile::TempDir {
@@ -107,7 +109,7 @@ fn managed_socket_creates_private_dir_atomic_mode_and_prevents_second_instance()
 #[test]
 fn managed_startup_refuses_symlinked_runtime_dir() {
     let dir = short_tempdir();
-    let link = crate::common::create_symlinked_dir(dir.path());
+    let link = create_symlinked_dir(dir.path());
 
     let result = ListenerSource::Managed {
         dir: link,
