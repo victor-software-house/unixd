@@ -31,10 +31,10 @@ Compile, format, lint, and test checks run in PR CI on Linux and macOS runners.
 - [x] 4.2 Update [`docs/design/daemon-and-cache.md`][contract] to reflect the new crates, named activation, `Poller`, `PeerPolicy`, and `unixd-mcp`.
   Verify: `mise run specs`, `specs:budget`, `lint:prose`, and `verify` pass in CI.
 
-[tasks]: ../../../tasks.yaml
-[identity-rs]: ../../../crates/unixd-os/src/identity.rs
-[hardening-rs]: ../../../crates/unixd-os/src/hardening.rs
-[unixd-crate]: ../../../crates/unixd/src/lib.rs
-[unixd-service]: ../../../crates/unixd-service/src/lib.rs
-[startup-rs]: ../../../crates/unixd/src/startup.rs
-[contract]: ../../../docs/design/daemon-and-cache.md
+[tasks]: ../../../../tasks.yaml
+[identity-rs]: ../../../../crates/unixd-os/src/identity.rs
+[hardening-rs]: ../../../../crates/unixd-os/src/hardening.rs
+[unixd-crate]: ../../../../crates/unixd/src/lib.rs
+[unixd-service]: ../../../../crates/unixd-service/src/lib.rs
+[startup-rs]: ../../../../crates/unixd/src/startup.rs
+[contract]: ../../../../docs/design/daemon-and-cache.md

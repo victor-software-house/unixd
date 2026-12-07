@@ -119,12 +119,12 @@ Agent (stdio MCP) ─► thin stdio bridge (`tool mcp --stdio`) ─────�
 - **One TCP port per tool daemon:** causes port collisions, expands loopback attack surface, and forces manual port allocation.
 - **Full tool server per stdio session:** duplicates indexes, caches, and resident memory across every agent session.
 
-[tasks]: ../../../tasks.yaml
-[contract]: ../../../docs/design/daemon-and-cache.md
-[poller-rs]: ../../../crates/unixd-os/src/events/poller.rs
-[macos-rs]: ../../../crates/unixd-service/src/macos.rs
-[linux-rs]: ../../../crates/unixd-service/src/linux.rs
-[identity-rs]: ../../../crates/unixd-os/src/identity.rs
-[hardening-rs]: ../../../crates/unixd-os/src/hardening.rs
-[memory-rs]: ../../../crates/unixd-os/src/memory.rs
-[unixd-secrets]: ../../../crates/unixd-secrets/src/lib.rs
+[tasks]: ../../../../tasks.yaml
+[contract]: ../../../../docs/design/daemon-and-cache.md
+[poller-rs]: ../../../../crates/unixd-os/src/events/poller.rs
+[macos-rs]: ../../../../crates/unixd-service/src/macos.rs
+[linux-rs]: ../../../../crates/unixd-service/src/linux.rs
+[identity-rs]: ../../../../crates/unixd-os/src/identity.rs
+[hardening-rs]: ../../../../crates/unixd-os/src/hardening.rs
+[memory-rs]: ../../../../crates/unixd-os/src/memory.rs
+[unixd-secrets]: ../../../../crates/unixd-secrets/src/lib.rs
