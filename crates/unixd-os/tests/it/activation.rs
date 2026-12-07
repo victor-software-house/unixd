@@ -12,11 +12,11 @@ fn activity_transaction_balances_active_count_on_drop() {
     let base = ActivityTransaction::active_count();
     {
         let first = ActivityTransaction::begin();
-        assert!(ActivityTransaction::active_count() >= base + 1);
+        assert!(ActivityTransaction::active_count() > base);
         let second = ActivityTransaction::begin();
         assert!(ActivityTransaction::active_count() >= base + 2);
         drop(first);
-        assert!(ActivityTransaction::active_count() >= base + 1);
+        assert!(ActivityTransaction::active_count() > base);
         drop(second);
     }
     assert_eq!(ActivityTransaction::active_count(), base);
@@ -151,26 +151,43 @@ fn linux_named_activation_adopts_multiple_fds_clears_env_and_preserves_stdin() {
     .env("LISTEN_FDS", "2")
     .env("LISTEN_FDNAMES", "rpc:mcp");
 
-    // SAFETY: `pre_exec` runs only async-signal-safe `fcntl(F_DUPFD)` / `dup2`
-    // / `fcntl(F_SETFD)` syscalls to place the two listeners on fds 3 and 4.
+    let place_fds = move || -> io::Result<()> {
+        // SAFETY: async-signal-safe `fcntl(F_DUPFD)` duplicates the open rpc
+        // listener fd.
+        let safe_rpc = unsafe { fcntl(rpc_raw, F_DUPFD, 10) };
+        if safe_rpc < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: async-signal-safe `fcntl(F_DUPFD)` duplicates the open mcp
+        // listener fd.
+        let safe_mcp = unsafe { fcntl(mcp_raw, F_DUPFD, 11) };
+        if safe_mcp < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: async-signal-safe `dup2` places the rpc listener on fd 3.
+        if unsafe { dup2(safe_rpc, 3) } < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: async-signal-safe `dup2` places the mcp listener on fd 4.
+        if unsafe { dup2(safe_mcp, 4) } < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: async-signal-safe `fcntl(F_SETFD)` clears `FD_CLOEXEC` on fd
+        // 3.
+        if unsafe { fcntl(3, F_SETFD, 0) } < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: async-signal-safe `fcntl(F_SETFD)` clears `FD_CLOEXEC` on fd
+        // 4.
+        if unsafe { fcntl(4, F_SETFD, 0) } < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    };
+    // SAFETY: `place_fds` calls only async-signal-safe POSIX fcntl/dup2
+    // syscalls.
     unsafe {
-        cmd.pre_exec(move || {
-            let safe_rpc = fcntl(rpc_raw, F_DUPFD, 10);
-            if safe_rpc < 0 {
-                return Err(io::Error::last_os_error());
-            }
-            let safe_mcp = fcntl(mcp_raw, F_DUPFD, 11);
-            if safe_mcp < 0 {
-                return Err(io::Error::last_os_error());
-            }
-            if dup2(safe_rpc, 3) < 0 || dup2(safe_mcp, 4) < 0 {
-                return Err(io::Error::last_os_error());
-            }
-            if fcntl(3, F_SETFD, 0) < 0 || fcntl(4, F_SETFD, 0) < 0 {
-                return Err(io::Error::last_os_error());
-            }
-            Ok(())
-        });
+        cmd.pre_exec(place_fds);
     }
 
     let status = cmd.status().unwrap();
