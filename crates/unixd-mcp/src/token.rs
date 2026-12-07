@@ -6,8 +6,6 @@ pub mod export;
 pub(crate) mod file;
 #[cfg(target_os = "macos")]
 mod macos;
-#[cfg(target_os = "macos")]
-mod macos_cf;
 
 use std::hint::black_box;
 use std::path::PathBuf;

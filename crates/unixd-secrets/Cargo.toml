@@ -28,6 +28,7 @@ serde = ["dep:serde", "unixd-os/serde"]
 
 [dependencies]
 document-features.workspace = true
+rustix = { workspace = true, features = ["fs"] }
 secrecy.workspace = true
 serde = { workspace = true, features = ["derive"], optional = true }
 unixd-os.workspace = true
@@ -35,3 +36,4 @@ unixd-os.workspace = true
 [dev-dependencies]
 rustix = { workspace = true, features = ["process"] }
 serde_json.workspace = true
+tempfile.workspace = true

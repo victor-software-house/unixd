@@ -16,6 +16,10 @@ pub(super) type CFDictionaryRef = *const c_void;
 const K_CF_STRING_ENCODING_UTF8: u32 = 0x0800_0100;
 const K_CF_NUMBER_SINT64_TYPE: isize = 4;
 
+#[expect(
+    unsafe_code,
+    reason = "declares macOS CoreFoundation framework C FFI symbols"
+)]
 #[link(name = "CoreFoundation", kind = "framework")]
 unsafe extern "C" {
     pub(super) static kCFBooleanTrue: CFBooleanRef;

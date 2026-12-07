@@ -29,12 +29,16 @@
 #![doc = document_features::document_features!()]
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
+pub mod keystore;
+
 use std::collections::HashMap;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 use std::{fmt, io, thread};
 
-use secrecy::ExposeSecret as _;
+pub use keystore::{CredentialsDir, DEFAULT_MAX_SECRET_BYTES, Keystore, KeystoreError};
+#[doc(no_inline)]
+pub use secrecy::ExposeSecret;
 #[doc(no_inline)]
 pub use secrecy::SecretBox;
 #[doc(no_inline)]
