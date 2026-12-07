@@ -47,7 +47,8 @@ pub use router::{
     validate_host_header, validate_origin_header,
 };
 pub use server::{
-    MCP_SESSION_HEADER, McpHandler, McpReply, McpRequestContext, McpServerConfig, McpUdsServer,
+    DEFAULT_MAX_SESSIONS, DEFAULT_SESSION_TTL, MCP_SESSION_HEADER, McpHandler, McpReply,
+    McpRequestContext, McpServerConfig, McpUdsServer,
 };
 pub use token::{
     BearerToken, DEFAULT_KEYCHAIN_ACCOUNT, DEFAULT_KEYCHAIN_SERVICE, DEFAULT_TOKEN_FILENAME,

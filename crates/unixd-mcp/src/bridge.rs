@@ -2,6 +2,8 @@
 //! frames on `stdin`/`stdout` into Streamable HTTP/1.1 + SSE requests over a
 //! shared tool daemon's private `0600` Unix socket.
 
+mod forward;
+
 use std::io::{self, BufRead, Write};
 use std::mem::DropGuard;
 use std::path::PathBuf;
@@ -10,17 +12,11 @@ use std::sync::{Arc, Condvar, Mutex, PoisonError, RwLock};
 use std::time::{Duration, Instant};
 use std::{error, fmt, thread};
 
+use forward::{close_session_best_effort, forward_one};
 use memchr::memchr;
-use unixd_os::identity::{peer_uid, trusted_listener};
-use unixd_os::socket::connect_with_timeout;
 
-use crate::http::io_util::non_zero_timeout;
-use crate::http::{
-    HttpError, read_http_response_body_timed, read_http_response_head_timed, read_sse_stream,
-    write_http_request_timed,
-};
+use crate::http::HttpError;
 use crate::limits::HttpLimits;
-use crate::server::MCP_SESSION_HEADER;
 
 /// Default maximum in-flight JSON-RPC requests bridged concurrently per stdio
 /// session.
@@ -85,6 +81,13 @@ pub enum BridgeError {
     LineTooLarge,
     /// Connected socket peer UID was not trusted.
     UntrustedDaemon,
+    /// Tool daemon rejected the request with a non-2xx HTTP status.
+    DaemonStatus {
+        /// HTTP status code returned by the tool daemon.
+        status: u16,
+        /// Short plain-text reason returned by the daemon.
+        detail: String,
+    },
     /// HTTP or SSE framing error communicating with the daemon.
     Http(HttpError),
     /// Underlying OS I/O error reading `stdin`, writing `stdout`, or connecting
@@ -97,6 +100,9 @@ impl fmt::Display for BridgeError {
         match self {
             Self::LineTooLarge => f.write_str("stdio MCP line exceeds configured byte limit"),
             Self::UntrustedDaemon => f.write_str("tool daemon socket peer is not trusted"),
+            Self::DaemonStatus { status, detail } => {
+                write!(f, "tool daemon returned HTTP {status}: {detail}")
+            }
             Self::Http(error) => write!(f, "MCP HTTP transport failed: {error}"),
             Self::Io(error) => write!(f, "stdio bridge I/O failed: {error}"),
         }
@@ -108,7 +114,12 @@ impl error::Error for BridgeError {
         match self {
             Self::Http(error) => Some(error),
             Self::Io(error) => Some(error),
-            Self::LineTooLarge | Self::UntrustedDaemon => None,
+            Self::LineTooLarge
+            | Self::UntrustedDaemon
+            | Self::DaemonStatus {
+                status: _,
+                detail: _,
+            } => None,
         }
     }
 }
@@ -129,8 +140,9 @@ impl From<HttpError> for BridgeError {
 /// `stdout`.
 ///
 /// On `stdin` EOF, waits for pending in-flight responses to flush to `stdout`
-/// up to [`HttpLimits::drain_timeout`] and returns `Ok(())` without stopping
-/// the shared daemon.
+/// up to [`HttpLimits::drain_timeout`], sends a best-effort `DELETE` to free
+/// the client's MCP session, and returns `Ok(())` without stopping the shared
+/// daemon.
 ///
 /// # Errors
 ///
@@ -147,13 +159,13 @@ pub fn stdio_bridge(config: &BridgeConfig) -> Result<(), BridgeError> {
 ///
 /// Multiple concurrent callers can bridge independent stdio sessions to the
 /// same shared tool daemon PID. On `reader` EOF, pending in-flight daemon
-/// responses flush to `writer` bounded by [`HttpLimits::drain_timeout`] before
-/// returning `Ok(())`.
+/// responses flush to `writer` bounded by [`HttpLimits::drain_timeout`], and a
+/// best-effort `DELETE` frees the session before returning `Ok(())`.
 ///
 /// # Errors
 ///
 /// Returns [`BridgeError`] on oversized input line, untrusted daemon peer,
-/// HTTP framing error, or I/O failure.
+/// non-2xx daemon reply, HTTP framing error, or I/O failure.
 pub fn run_stdio_bridge<R, W>(
     config: &BridgeConfig,
     mut reader: R,
@@ -167,6 +179,7 @@ where
         config: config.clone(),
         writer: Mutex::new(writer),
         session_id: RwLock::new(None),
+        init_payload: RwLock::new(None),
         in_flight: AtomicUsize::new(0),
         state_mu: Mutex::new(()),
         state_cv: Condvar::new(),
@@ -197,6 +210,7 @@ where
         if !has_session || config.max_in_flight <= 1 {
             if let Err(error) = forward_one(&shared, trimmed) {
                 shared.wait_drained(config.limits.drain_timeout);
+                close_session_best_effort(&shared);
                 return Err(error);
             }
             continue;
@@ -224,12 +238,14 @@ where
             shared.release_slot();
             if let Err(error) = forward_one(&shared, trimmed) {
                 shared.wait_drained(config.limits.drain_timeout);
+                close_session_best_effort(&shared);
                 return Err(error);
             }
         }
     }
 
     shared.wait_drained(config.limits.drain_timeout);
+    close_session_best_effort(&shared);
     if let Some(error) = shared
         .first_error
         .lock()
@@ -241,10 +257,11 @@ where
     Ok(())
 }
 
-struct BridgeShared<W: Write + Send + 'static> {
-    config: BridgeConfig,
+pub(super) struct BridgeShared<W: Write + Send + 'static> {
+    pub(super) config: BridgeConfig,
     writer: Mutex<W>,
-    session_id: RwLock<Option<String>>,
+    pub(super) session_id: RwLock<Option<String>>,
+    pub(super) init_payload: RwLock<Option<Vec<u8>>>,
     in_flight: AtomicUsize,
     state_mu: Mutex<()>,
     state_cv: Condvar,
@@ -292,7 +309,7 @@ impl<W: Write + Send + 'static> BridgeShared<W> {
         }
     }
 
-    fn write_json_line(&self, line: &[u8]) -> Result<(), BridgeError> {
+    pub(super) fn write_json_line(&self, line: &[u8]) -> Result<(), BridgeError> {
         let trimmed = trim_ascii_whitespace(line);
         if trimmed.is_empty() {
             return Ok(());
@@ -306,84 +323,6 @@ impl<W: Write + Send + 'static> BridgeShared<W> {
     }
 }
 
-fn forward_one<W: Write + Send + 'static>(
-    shared: &BridgeShared<W>,
-    payload: &[u8],
-) -> Result<(), BridgeError> {
-    let connect_timeout = non_zero_timeout(shared.config.connect_timeout);
-    let mut stream = connect_with_timeout(&shared.config.socket_path, connect_timeout)?;
-    let uid = peer_uid(&stream)?;
-    if !trusted_listener(uid) {
-        return Err(BridgeError::UntrustedDaemon);
-    }
-
-    let mut headers = vec![
-        ("Host".to_owned(), "localhost".to_owned()),
-        ("Content-Type".to_owned(), "application/json".to_owned()),
-        (
-            "Accept".to_owned(),
-            "application/json, text/event-stream".to_owned(),
-        ),
-    ];
-    if let Some(sid) = shared
-        .session_id
-        .read()
-        .unwrap_or_else(PoisonError::into_inner)
-        .as_deref()
-    {
-        headers.push((MCP_SESSION_HEADER.to_owned(), sid.to_owned()));
-    }
-
-    write_http_request_timed(
-        &mut stream,
-        "POST",
-        "/",
-        &headers,
-        payload,
-        shared.config.limits.write_timeout,
-    )?;
-
-    let (head, leftover) = read_http_response_head_timed(&mut stream, &shared.config.limits)?;
-    if let Some(sid) = head.header(MCP_SESSION_HEADER) {
-        let mut guard = shared
-            .session_id
-            .write()
-            .unwrap_or_else(PoisonError::into_inner);
-        if guard.is_none() {
-            *guard = Some(sid.to_owned());
-        }
-    }
-
-    if head.status == 202 || head.status == 204 {
-        return Ok(());
-    }
-    if head.is_event_stream() {
-        let _ = stream.set_read_timeout(non_zero_timeout(shared.config.limits.body_timeout));
-        let mut write_err: Option<BridgeError> = None;
-        read_sse_stream(
-            &leftover,
-            &mut stream,
-            shared.config.limits.max_body_bytes,
-            |event| {
-                if let Err(error) = shared.write_json_line(event.data.as_bytes()) {
-                    write_err = Some(error);
-                    return Err(HttpError::Closed);
-                }
-                Ok(())
-            },
-        )
-        .or_else(|http_err| {
-            write_err
-                .take()
-                .map_or_else(|| Err(BridgeError::Http(http_err)), Err)
-        })?;
-        return Ok(());
-    }
-
-    let body = read_http_response_body_timed(&mut stream, &head, leftover, &shared.config.limits)?;
-    shared.write_json_line(&body)
-}
-
 fn read_bounded_line<R: BufRead>(
     reader: &mut R,
     out: &mut Vec<u8>,
@@ -395,10 +334,8 @@ fn read_bounded_line<R: BufRead>(
         if available.is_empty() {
             return Ok(total);
         }
-        let (consume, done) = match memchr(b'\n', available) {
-            Some(pos) => (pos + 1, true),
-            None => (available.len(), false),
-        };
+        let (consume, done) =
+            memchr(b'\n', available).map_or((available.len(), false), |pos| (pos + 1, true));
         if max_bytes > 0 && total.saturating_add(consume) > max_bytes {
             return Err(BridgeError::LineTooLarge);
         }

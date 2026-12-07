@@ -18,8 +18,8 @@ use io_util::{
 use serde_json::Value;
 pub use sse::{SseEvent, SseParser, read_sse_stream, write_sse_event};
 use wire::{
-    encode_request, encode_response, encode_sse_headers, parse_request_head, parse_response_head,
-    write_all_plain,
+    ParsedRequestHead, encode_request, encode_response, encode_sse_headers, parse_request_head,
+    parse_response_head, write_all_plain,
 };
 
 use crate::limits::HttpLimits;
@@ -57,12 +57,20 @@ pub enum HttpError {
 
 impl HttpError {
     pub(crate) fn from_io(error: io::Error) -> Self {
-        match error.kind() {
-            io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock => Self::Timeout,
+        if matches!(
+            error.kind(),
+            io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
+        ) {
+            Self::Timeout
+        } else if matches!(
+            error.kind(),
             io::ErrorKind::UnexpectedEof
-            | io::ErrorKind::ConnectionReset
-            | io::ErrorKind::BrokenPipe => Self::Closed,
-            _ => Self::Io(error),
+                | io::ErrorKind::ConnectionReset
+                | io::ErrorKind::BrokenPipe
+        ) {
+            Self::Closed
+        } else {
+            Self::Io(error)
         }
     }
 
@@ -252,28 +260,7 @@ impl HttpResponse {
     }
 }
 
-/// Maps common HTTP status codes used by Streamable HTTP MCP to standard reason
-/// phrases.
-#[must_use]
-pub const fn status_reason(status: u16) -> &'static str {
-    match status {
-        200 => "OK",
-        202 => "Accepted",
-        204 => "No Content",
-        400 => "Bad Request",
-        401 => "Unauthorized",
-        403 => "Forbidden",
-        404 => "Not Found",
-        405 => "Method Not Allowed",
-        408 => "Request Timeout",
-        413 => "Payload Too Large",
-        431 => "Request Header Fields Too Large",
-        502 => "Bad Gateway",
-        503 => "Service Unavailable",
-        504 => "Gateway Timeout",
-        _ => "Status",
-    }
-}
+pub use wire::status_reason;
 
 /// Reads one bounded HTTP/1.1 request from any [`Read`] stream.
 ///
@@ -288,7 +275,11 @@ pub fn read_http_request<R: Read>(
     let (head_bytes, leftover) = read_head_with(limits.max_header_bytes, |buf| {
         read_some_retry(&mut reader, buf)
     })?;
-    let (method, target, headers) = parse_request_head(&head_bytes, limits.max_header_count)?;
+    let ParsedRequestHead {
+        method,
+        target,
+        headers,
+    } = parse_request_head(&head_bytes, limits.max_header_count)?;
     let framing = determine_request_framing(&headers)?;
     let body = read_body_with(leftover, framing, limits.max_body_bytes, |buf| {
         read_some_retry(&mut reader, buf)
@@ -313,7 +304,11 @@ pub(crate) fn read_http_request_timed<S: DeadlineStream>(
         refresh_read_deadline(stream, header_deadline)?;
         read_some_retry(stream, buf)
     })?;
-    let (method, target, headers) = parse_request_head(&head_bytes, limits.max_header_count)?;
+    let ParsedRequestHead {
+        method,
+        target,
+        headers,
+    } = parse_request_head(&head_bytes, limits.max_header_count)?;
     let framing = determine_request_framing(&headers)?;
     let body_deadline = non_zero_timeout(limits.body_timeout).map(|span| Instant::now() + span);
     let body = read_body_with(leftover, framing, limits.max_body_bytes, |buf| {

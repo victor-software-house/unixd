@@ -2,10 +2,10 @@
 //! sharing of one daemon PID, SSE translation, slow in-flight drain on stdin
 //! EOF, and oversized line rejection.
 
-use std::io::{self, Cursor, Write};
+use std::io::{self, BufReader, Cursor, Read, Write};
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::sync::{Arc, Mutex, PoisonError, mpsc};
+use std::time::{Duration, Instant};
 use std::{process, thread};
 
 use serde_json::{Value, json};
@@ -38,6 +38,28 @@ impl Write for SharedBuffer {
 
     fn flush(&mut self) -> io::Result<()> {
         Ok(())
+    }
+}
+
+struct ChannelReader {
+    rx: mpsc::Receiver<Vec<u8>>,
+    buf: Vec<u8>,
+    pos: usize,
+}
+
+impl Read for ChannelReader {
+    fn read(&mut self, dst: &mut [u8]) -> io::Result<usize> {
+        while self.pos >= self.buf.len() {
+            let Ok(next) = self.rx.recv() else {
+                return Ok(0);
+            };
+            self.buf = next;
+            self.pos = 0;
+        }
+        let n = dst.len().min(self.buf.len() - self.pos);
+        dst[..n].copy_from_slice(&self.buf[self.pos..self.pos + n]);
+        self.pos += n;
+        Ok(n)
     }
 }
 
@@ -140,6 +162,16 @@ fn three_concurrent_stdio_bridges_share_one_daemon_and_drain_on_eof() {
         13,
         "all 3*4 + 1 calls handled by one daemon instance"
     );
+    assert_eq!(
+        server
+            .handler
+            .closed_sessions
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .len(),
+        3,
+        "all 3 bridge sessions sent DELETE on EOF"
+    );
 }
 
 #[test]
@@ -155,5 +187,124 @@ fn stdio_bridge_rejects_oversized_input_line() {
     assert!(
         matches!(err, BridgeError::LineTooLarge),
         "expected LineTooLarge, got {err:?}"
+    );
+}
+
+#[test]
+fn stdio_bridge_rejects_non_2xx_daemon_reply_without_corrupting_stdout() {
+    let dir = short_private_dir();
+    let sock = dir.path().join("err-mcp.sock");
+    let _server = RunningUdsServer::spawn(sock.clone(), McpServerConfig::new());
+
+    let out = SharedBuffer::default();
+    let err = run_stdio_bridge(
+        &BridgeConfig::new(sock),
+        Cursor::new(b"not-valid-json\n"),
+        out.clone(),
+    )
+    .expect_err("HTTP 400 daemon reply must return BridgeError::DaemonStatus");
+    assert!(
+        matches!(
+            err,
+            BridgeError::DaemonStatus {
+                status: 400,
+                detail: _
+            }
+        ),
+        "expected DaemonStatus 400, got {err:?}"
+    );
+    assert!(
+        out.into_string().is_empty(),
+        "plain-text HTTP error body must never be written to JSON-RPC stdout"
+    );
+}
+
+#[test]
+fn stdio_bridge_recovers_after_stale_session_eviction() {
+    let dir = short_private_dir();
+    let sock = dir.path().join("evict-mcp.sock");
+    let server = RunningUdsServer::spawn(sock.clone(), McpServerConfig::new().with_max_sessions(1));
+
+    // Pipe line 1 (`initialize`), then trigger a second independent
+    // `initialize` so `max_sessions(1)` evicts session 1, then send line 2
+    // (`ping`) on bridge 1 and verify transparent re-initialization.
+    let (tx, rx) = mpsc::channel::<Vec<u8>>();
+    let reader = BufReader::new(ChannelReader {
+        rx,
+        buf: Vec::new(),
+        pos: 0,
+    });
+    let out = SharedBuffer::default();
+    let out_worker = out.clone();
+    let sock_worker = sock.clone();
+    let worker = thread::spawn(move || {
+        run_stdio_bridge(
+            &BridgeConfig::new(sock_worker).with_max_in_flight(1),
+            reader,
+            out_worker,
+        )
+    });
+
+    let init_line = format!(
+        "{}\n",
+        serde_json::to_string(&json!({"jsonrpc": "2.0", "id": 1, "method": "initialize"}))
+            .expect("encode init")
+    );
+    tx.send(init_line.into_bytes()).expect("send init");
+
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while out.into_string().lines().count() < 1 && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(
+        out.into_string().lines().count(),
+        1,
+        "bridge 1 received initialize reply"
+    );
+
+    let evictor_in = format!(
+        "{}\n",
+        serde_json::to_string(&json!({"jsonrpc": "2.0", "id": 10, "method": "initialize"}))
+            .expect("encode evictor init")
+    );
+    run_stdio_bridge(
+        &BridgeConfig::new(&sock),
+        Cursor::new(evictor_in.into_bytes()),
+        SharedBuffer::default(),
+    )
+    .expect("evictor bridge succeeds");
+
+    let ping_line = format!(
+        "{}\n",
+        serde_json::to_string(&json!({"jsonrpc": "2.0", "id": 2, "method": "ping"}))
+            .expect("encode ping")
+    );
+    tx.send(ping_line.into_bytes()).expect("send ping");
+    drop(tx);
+
+    worker
+        .join()
+        .expect("join bridge 1")
+        .expect("bridge 1 recovered from stale session 404");
+    let lines: Vec<Value> = out
+        .into_string()
+        .lines()
+        .map(|l| serde_json::from_str(l).expect("valid JSON line"))
+        .collect();
+    assert_eq!(
+        lines.len(),
+        2,
+        "re-initialization does not emit duplicate initialize output"
+    );
+    assert_eq!(lines[0]["id"], 1, "first reply is initialize");
+    assert_eq!(lines[1]["id"], 2, "second reply is recovered ping");
+    assert!(
+        !server
+            .handler
+            .closed_sessions
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_empty(),
+        "evicted and EOF-closed sessions invoked on_session_closed"
     );
 }

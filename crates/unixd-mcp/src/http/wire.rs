@@ -108,10 +108,16 @@ pub(super) fn write_all_plain<W: Write>(writer: &mut W, mut buf: &[u8]) -> Resul
     Ok(())
 }
 
+pub(super) struct ParsedRequestHead {
+    pub(super) method: String,
+    pub(super) target: String,
+    pub(super) headers: Vec<(String, String)>,
+}
+
 pub(super) fn parse_request_head(
     head: &[u8],
     max_header_count: usize,
-) -> Result<(String, String, Vec<(String, String)>), HttpError> {
+) -> Result<ParsedRequestHead, HttpError> {
     let Ok(text) = str::from_utf8(head) else {
         return Err(HttpError::MalformedRequest(
             "header block is not valid UTF-8",
@@ -137,7 +143,11 @@ pub(super) fn parse_request_head(
         return Err(HttpError::MalformedRequest("unsupported HTTP version"));
     }
     let headers = parse_headers(lines, max_header_count, MessageRole::Request)?;
-    Ok((method.to_owned(), target.to_owned(), headers))
+    Ok(ParsedRequestHead {
+        method: method.to_owned(),
+        target: target.to_owned(),
+        headers,
+    })
 }
 
 pub(super) fn parse_response_head(
@@ -207,6 +217,29 @@ fn validate_header_pair(name: &str, value: &str, role: MessageRole) -> Result<()
         return Err(malformed(role, "invalid outgoing header value"));
     }
     Ok(())
+}
+
+/// Maps common HTTP status codes used by Streamable HTTP MCP to standard reason
+/// phrases.
+#[must_use]
+pub const fn status_reason(status: u16) -> &'static str {
+    match status {
+        200 => "OK",
+        202 => "Accepted",
+        204 => "No Content",
+        400 => "Bad Request",
+        401 => "Unauthorized",
+        403 => "Forbidden",
+        404 => "Not Found",
+        405 => "Method Not Allowed",
+        408 => "Request Timeout",
+        413 => "Payload Too Large",
+        431 => "Request Header Fields Too Large",
+        502 => "Bad Gateway",
+        503 => "Service Unavailable",
+        504 => "Gateway Timeout",
+        _ => "Status",
+    }
 }
 
 fn contains_crlf(value: &str) -> bool {

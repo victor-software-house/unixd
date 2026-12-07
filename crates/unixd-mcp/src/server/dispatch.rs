@@ -2,7 +2,6 @@
 //! and `Mcp-Session-Id` lifecycle handling for [`crate::McpUdsServer`].
 
 use std::os::unix::net::UnixStream;
-use std::sync::PoisonError;
 use std::time::Duration;
 
 use serde_json::Value;
@@ -72,34 +71,20 @@ fn handle_post<H: McpHandler>(
         == Some("initialize");
 
     let session_id = if let Some(existing) = incoming_session {
-        let known = shared
-            .sessions
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .contains(&existing);
-        if !known {
+        if !shared.touch_session(&existing) {
             let resp = HttpResponse::text(404, "unknown MCP session");
             let _ = write_http_response_timed(stream, &resp, shared.config.limits.write_timeout);
             return;
         }
         Some(existing)
     } else if is_initialize {
-        match generate_random_hex(SESSION_ID_BYTES) {
-            Ok(fresh) => {
-                shared
-                    .sessions
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .insert(fresh.clone());
-                Some(fresh)
-            }
-            Err(_) => {
-                let resp = HttpResponse::text(503, "unable to allocate session identifier");
-                let _ =
-                    write_http_response_timed(stream, &resp, shared.config.limits.write_timeout);
-                return;
-            }
-        }
+        let Ok(fresh) = generate_random_hex(SESSION_ID_BYTES) else {
+            let resp = HttpResponse::text(503, "unable to allocate session identifier");
+            let _ = write_http_response_timed(stream, &resp, shared.config.limits.write_timeout);
+            return;
+        };
+        shared.insert_session(fresh.clone());
+        Some(fresh)
     } else {
         None
     };
@@ -127,12 +112,7 @@ fn handle_get<H: McpHandler>(
         let _ = write_http_response_timed(stream, &resp, shared.config.limits.write_timeout);
         return;
     };
-    let known = shared
-        .sessions
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .contains(session_id);
-    if !known {
+    if !shared.touch_session(session_id) {
         let resp = HttpResponse::text(404, "unknown MCP session");
         let _ = write_http_response_timed(stream, &resp, shared.config.limits.write_timeout);
         return;
@@ -160,12 +140,7 @@ fn handle_delete<H: McpHandler>(
         let _ = write_http_response_timed(stream, &resp, shared.config.limits.write_timeout);
         return;
     };
-    let removed = shared
-        .sessions
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .remove(session_id);
-    if !removed {
+    if !shared.remove_session(session_id) {
         let resp = HttpResponse::text(404, "unknown MCP session");
         let _ = write_http_response_timed(stream, &resp, shared.config.limits.write_timeout);
         return;
@@ -190,10 +165,8 @@ fn write_mcp_reply(
             let _ = write_http_response_timed(stream, &resp, write_timeout);
         }
         McpReply::Json(value) => {
-            let mut resp = match HttpResponse::json(200, &value) {
-                Ok(ok) => ok,
-                Err(_) => HttpResponse::text(500, "failed to serialize JSON-RPC reply"),
-            };
+            let mut resp = HttpResponse::json(200, &value)
+                .unwrap_or_else(|_| HttpResponse::text(500, "failed to serialize JSON-RPC reply"));
             if let Some(sid) = session_id {
                 resp = resp.with_header(MCP_SESSION_HEADER, sid);
             }

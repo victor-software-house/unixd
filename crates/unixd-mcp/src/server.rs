@@ -3,7 +3,7 @@
 
 mod dispatch;
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::mem::DropGuard;
 use std::os::fd::AsFd as _;
 use std::os::unix::net::UnixListener;
@@ -26,6 +26,14 @@ use crate::limits::HttpLimits;
 /// HTTP header carrying the MCP session identifier across Streamable HTTP
 /// requests.
 pub const MCP_SESSION_HEADER: &str = "Mcp-Session-Id";
+
+/// Default maximum concurrent MCP sessions tracked in memory per daemon (`0`
+/// disables the cap).
+pub const DEFAULT_MAX_SESSIONS: usize = 1024;
+
+/// Default idle TTL for tracked MCP sessions (`Duration::ZERO` disables
+/// expiry).
+pub const DEFAULT_SESSION_TTL: Duration = Duration::from_secs(3600);
 
 const LISTENER_TOKEN: Token = Token::new(1);
 const SHUTDOWN_TOKEN: Token = Token::new(2);
@@ -82,6 +90,12 @@ pub struct McpServerConfig {
     /// Whether macOS `EVFILT_MEMORYSTATUS` pressure notifications trigger
     /// [`unixd_os::memory::reclaim`]. Defaults to `true`.
     pub reclaim_on_pressure: bool,
+    /// Maximum tracked MCP sessions before evicting the stalest entry
+    /// (defaults to `1024`; `0` disables the cap).
+    pub max_sessions: usize,
+    /// Maximum idle duration before a tracked session expires (defaults to
+    /// `3600 s`; `Duration::ZERO` disables expiry).
+    pub session_ttl: Duration,
 }
 
 impl Default for McpServerConfig {
@@ -91,14 +105,17 @@ impl Default for McpServerConfig {
 }
 
 impl McpServerConfig {
-    /// Defaults: [`PeerPolicy::SameUid`], [`HttpLimits::default`], and memory
-    /// pressure reclamation enabled.
+    /// Defaults: [`PeerPolicy::SameUid`], [`HttpLimits::default`], memory
+    /// pressure reclamation enabled, `1024` max sessions, and `1 h` session
+    /// TTL.
     #[must_use]
     pub fn new() -> Self {
         Self {
             peer_policy: PeerPolicy::SameUid,
             limits: HttpLimits::default(),
             reclaim_on_pressure: true,
+            max_sessions: DEFAULT_MAX_SESSIONS,
+            session_ttl: DEFAULT_SESSION_TTL,
         }
     }
 
@@ -122,6 +139,20 @@ impl McpServerConfig {
         self.reclaim_on_pressure = false;
         self
     }
+
+    /// Overrides the maximum tracked MCP sessions (`0` disables the cap).
+    #[must_use]
+    pub const fn with_max_sessions(mut self, max: usize) -> Self {
+        self.max_sessions = max;
+        self
+    }
+
+    /// Overrides the idle session TTL (`Duration::ZERO` disables expiry).
+    #[must_use]
+    pub const fn with_session_ttl(mut self, ttl: Duration) -> Self {
+        self.session_ttl = ttl;
+        self
+    }
 }
 
 /// Zero-Tokio Streamable HTTP/1.1 + SSE MCP server over a private `0600` Unix
@@ -142,13 +173,79 @@ impl<H: McpHandler> fmt::Debug for McpUdsServer<H> {
 pub(super) struct ServerShared<H: McpHandler> {
     pub(super) handler: Arc<H>,
     pub(super) config: McpServerConfig,
-    pub(super) sessions: Mutex<HashSet<String>>,
+    sessions: Mutex<HashMap<String, Instant>>,
     in_flight: AtomicUsize,
     drain_mu: Mutex<()>,
     drain_cv: Condvar,
 }
 
 impl<H: McpHandler> ServerShared<H> {
+    pub(super) fn touch_session(&self, sid: &str) -> bool {
+        let now = Instant::now();
+        let ttl = self.config.session_ttl;
+        let expired = {
+            let mut map = self.sessions.lock().unwrap_or_else(PoisonError::into_inner);
+            let Some(last_seen) = map.get_mut(sid) else {
+                return false;
+            };
+            if !ttl.is_zero() && now.saturating_duration_since(*last_seen) >= ttl {
+                map.remove(sid);
+                true
+            } else {
+                *last_seen = now;
+                false
+            }
+        };
+        if expired {
+            self.handler.on_session_closed(sid);
+            return false;
+        }
+        true
+    }
+
+    pub(super) fn insert_session(&self, sid: String) {
+        let now = Instant::now();
+        let ttl = self.config.session_ttl;
+        let cap = self.config.max_sessions;
+        let mut evicted: Vec<String> = Vec::new();
+        {
+            let mut map = self.sessions.lock().unwrap_or_else(PoisonError::into_inner);
+            if !ttl.is_zero() {
+                map.retain(|key, last_seen| {
+                    if now.saturating_duration_since(*last_seen) >= ttl {
+                        evicted.push(key.clone());
+                        false
+                    } else {
+                        true
+                    }
+                });
+            }
+            while cap > 0 && map.len() >= cap {
+                let oldest = map
+                    .iter()
+                    .min_by_key(|(_, ts)| *ts)
+                    .map(|(key, _)| key.clone());
+                let Some(oldest_key) = oldest else {
+                    break;
+                };
+                map.remove(&oldest_key);
+                evicted.push(oldest_key);
+            }
+            map.insert(sid, now);
+        }
+        for closed in evicted {
+            self.handler.on_session_closed(&closed);
+        }
+    }
+
+    pub(super) fn remove_session(&self, sid: &str) -> bool {
+        self.sessions
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(sid)
+            .is_some()
+    }
+
     fn enter_request(&self) -> bool {
         let cap = self.config.limits.max_concurrent_connections;
         loop {
@@ -233,7 +330,7 @@ impl<H: McpHandler> McpUdsServer<H> {
         let shared = Arc::new(ServerShared {
             handler: Arc::clone(&self.handler),
             config: self.config.clone(),
-            sessions: Mutex::new(HashSet::new()),
+            sessions: Mutex::new(HashMap::new()),
             in_flight: AtomicUsize::new(0),
             drain_mu: Mutex::new(()),
             drain_cv: Condvar::new(),

@@ -77,11 +77,7 @@ pub(crate) fn compute_idle_wait(
         return None;
     }
     let elapsed = last_activity.elapsed();
-    if elapsed >= idle {
-        Some(Duration::ZERO)
-    } else {
-        Some(idle - elapsed)
-    }
+    Some(idle.saturating_sub(elapsed))
 }
 
 /// Converts a zero duration into `None` (disabled timeout) and positive

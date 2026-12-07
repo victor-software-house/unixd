@@ -4,7 +4,7 @@
 use std::fmt::Write as _;
 use std::fs::{self, File};
 use std::io::{self, Read as _, Write as _};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process;
 
 use rustix::fs::{Mode, OFlags, open};
@@ -28,42 +28,67 @@ pub(crate) fn generate_random_hex(byte_count: usize) -> io::Result<String> {
     Ok(hex)
 }
 
+fn read_valid_token(path: &Path) -> Result<Option<String>, TokenError> {
+    let Some((bytes, _meta)) = read_private_file(path, MAX_TOKEN_FILE_BYTES)? else {
+        return Ok(None);
+    };
+    match String::from_utf8(bytes) {
+        Ok(mut text) => {
+            let trimmed = text.trim().to_owned();
+            text.zeroize();
+            Ok(is_valid_token_text(&trimmed).then_some(trimmed))
+        }
+        Err(error) => {
+            let mut invalid = error.into_bytes();
+            invalid.zeroize();
+            Ok(None)
+        }
+    }
+}
+
 pub(super) fn load_or_create_private_file(path: &Path) -> Result<String, TokenError> {
     let Some(parent) = path.parent() else {
         return Err(TokenError::UnsafePath);
     };
     ensure_private_dir(parent)?;
-    if let Some((bytes, _meta)) = read_private_file(path, MAX_TOKEN_FILE_BYTES)? {
-        match String::from_utf8(bytes) {
-            Ok(mut text) => {
-                let trimmed = text.trim().to_owned();
-                text.zeroize();
-                if is_valid_token_text(&trimmed) {
-                    return Ok(trimmed);
-                }
+    if let Some(existing) = read_valid_token(path)? {
+        return Ok(existing);
+    }
+
+    let mut fresh = generate_random_hex(TOKEN_RANDOM_BYTES)?;
+    let mut payload = format!("{fresh}\n");
+    let tmp_path = write_temp_private_file(parent, payload.as_bytes());
+    payload.zeroize();
+    let tmp_path = tmp_path?;
+
+    // Publish with `hard_link` so concurrent creators never overwrite a peer's
+    // already-published token; losers re-read the winning token from disk.
+    let link_res = fs::hard_link(&tmp_path, path);
+    let _ = fs::remove_file(&tmp_path);
+    match link_res {
+        Ok(()) => {
+            sync_dir(parent)?;
+            Ok(fresh)
+        }
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+            if let Some(winner) = read_valid_token(path)? {
+                fresh.zeroize();
+                return Ok(winner);
             }
-            Err(error) => {
-                let mut invalid = error.into_bytes();
-                invalid.zeroize();
-            }
+            let mut replacement = format!("{fresh}\n");
+            let res = write_private_file_atomic(path, replacement.as_bytes());
+            replacement.zeroize();
+            res?;
+            Ok(fresh)
+        }
+        Err(error) => {
+            fresh.zeroize();
+            Err(TokenError::Io(error))
         }
     }
-    let fresh = generate_random_hex(TOKEN_RANDOM_BYTES)?;
-    let mut payload = format!("{fresh}\n");
-    let res = write_private_file_atomic(path, payload.as_bytes());
-    payload.zeroize();
-    res?;
-    Ok(fresh)
 }
 
-/// Atomically writes `bytes` to a `0600` regular file at `path` via an
-/// `O_CREAT | O_EXCL | O_NOFOLLOW` sibling temp file + `sync_all` + `rename` +
-/// `sync_dir`.
-pub(crate) fn write_private_file_atomic(path: &Path, bytes: &[u8]) -> Result<(), TokenError> {
-    let Some(parent) = path.parent() else {
-        return Err(TokenError::UnsafePath);
-    };
-    ensure_private_dir(parent)?;
+fn write_temp_private_file(parent: &Path, bytes: &[u8]) -> Result<PathBuf, TokenError> {
     let suffix = generate_random_hex(8)?;
     let tmp_name = format!(".unixd-mcp-{}-{suffix}.tmp", process::id());
     let tmp_path = parent.join(tmp_name);
@@ -76,6 +101,18 @@ pub(crate) fn write_private_file_atomic(path: &Path, bytes: &[u8]) -> Result<(),
         let _ = fs::remove_file(&tmp_path);
         return Err(TokenError::Io(error));
     }
+    Ok(tmp_path)
+}
+
+/// Atomically writes `bytes` to a `0600` regular file at `path` via an
+/// `O_CREAT | O_EXCL | O_NOFOLLOW` sibling temp file + `sync_all` + `rename` +
+/// `sync_dir`.
+pub(crate) fn write_private_file_atomic(path: &Path, bytes: &[u8]) -> Result<(), TokenError> {
+    let Some(parent) = path.parent() else {
+        return Err(TokenError::UnsafePath);
+    };
+    ensure_private_dir(parent)?;
+    let tmp_path = write_temp_private_file(parent, bytes)?;
     if let Err(error) = fs::rename(&tmp_path, path) {
         let _ = fs::remove_file(&tmp_path);
         return Err(TokenError::Io(error));

@@ -65,6 +65,36 @@ fn token_store_persists_0600_file_reloads_and_redacts_display() {
 }
 
 #[test]
+fn concurrent_token_store_provision_converges_on_single_token() {
+    let dir = short_private_dir();
+    let storage = TokenStorage::auto(dir.path());
+    let mut handles = Vec::new();
+    for _ in 0..8 {
+        let storage_copy = storage.clone();
+        handles.push(thread::spawn(move || {
+            let store = TokenStore::provision_or_load(&storage_copy)
+                .expect("concurrent provision_or_load succeeds");
+            store
+                .export_for_authorized_peer()
+                .expect("export token")
+                .expose()
+                .to_owned()
+        }));
+    }
+    let tokens: Vec<String> = handles
+        .into_iter()
+        .map(|handle| handle.join().expect("join provisioner thread"))
+        .collect();
+    let first = tokens.first().expect("at least one token");
+    for token in &tokens {
+        assert_eq!(
+            token, first,
+            "every concurrent creator must converge on the same published token"
+        );
+    }
+}
+
+#[test]
 fn bearer_token_validation_and_constant_time_eq() {
     assert!(
         BearerToken::try_new(String::new()).is_err(),

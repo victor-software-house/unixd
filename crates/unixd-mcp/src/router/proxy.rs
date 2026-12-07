@@ -127,8 +127,11 @@ fn proxy_to_backend(
         return;
     }
 
-    let Ok((head, leftover)) = read_http_response_head_timed(&mut backend, &shared.policy.limits)
-    else {
+    let response_limits = shared
+        .policy
+        .limits
+        .with_header_timeout(shared.policy.limits.body_timeout);
+    let Ok((head, leftover)) = read_http_response_head_timed(&mut backend, &response_limits) else {
         let resp = HttpResponse::text(502, "invalid response from tool daemon");
         let _ = write_http_response_timed(client, &resp, write_timeout);
         return;
