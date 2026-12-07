@@ -7,7 +7,7 @@ mod forward;
 use std::io::{self, BufRead, Write};
 use std::mem::DropGuard;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError, RwLock};
 use std::time::{Duration, Instant};
 use std::{error, fmt, thread};
@@ -181,6 +181,7 @@ where
         session_id: RwLock::new(None),
         init_payload: RwLock::new(None),
         reinit_mu: Mutex::new(()),
+        closing: AtomicBool::new(false),
         in_flight: AtomicUsize::new(0),
         state_mu: Mutex::new(()),
         state_cv: Condvar::new(),
@@ -264,6 +265,7 @@ pub(super) struct BridgeShared<W: Write + Send + 'static> {
     pub(super) session_id: RwLock<Option<String>>,
     pub(super) init_payload: RwLock<Option<Vec<u8>>>,
     pub(super) reinit_mu: Mutex<()>,
+    pub(super) closing: AtomicBool,
     in_flight: AtomicUsize,
     state_mu: Mutex<()>,
     state_cv: Condvar,

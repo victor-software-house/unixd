@@ -4,6 +4,7 @@
 use std::io::Write;
 use std::os::unix::net::UnixStream;
 use std::sync::PoisonError;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use serde_json::Value;
@@ -54,6 +55,12 @@ fn reinitialize_if_still_stale<W: Write + Send + 'static>(
         .reinit_mu
         .lock()
         .unwrap_or_else(PoisonError::into_inner);
+    if shared.closing.load(Ordering::Acquire) {
+        return Err(BridgeError::DaemonStatus {
+            status: 404,
+            detail: "bridge closing".to_owned(),
+        });
+    }
     let current = shared
         .session_id
         .read()
@@ -69,6 +76,13 @@ fn reinitialize_if_still_stale<W: Write + Send + 'static>(
         .clone();
     if let Some(init_bytes) = init {
         let _ = send_to_daemon(shared, &init_bytes, SendMode::SilentReinit)?;
+        if shared.closing.load(Ordering::Acquire) {
+            close_session_best_effort(shared);
+            return Err(BridgeError::DaemonStatus {
+                status: 404,
+                detail: "bridge closing".to_owned(),
+            });
+        }
         return Ok(());
     }
     clear_if_matches(shared, stale_sid);
@@ -79,6 +93,7 @@ fn reinitialize_if_still_stale<W: Write + Send + 'static>(
 }
 
 pub(super) fn close_session_best_effort<W: Write + Send + 'static>(shared: &BridgeShared<W>) {
+    shared.closing.store(true, Ordering::Release);
     let sid = shared
         .session_id
         .write()
