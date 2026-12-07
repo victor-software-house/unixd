@@ -23,6 +23,8 @@ workspace = true
 
 [features]
 default = []
+## Honor `UNIXD_ALLOW_DEBUG=1` in release builds to bypass `PT_DENY_ATTACH`.
+allow-debug = []
 ## Serde duration deserialization (`duration::deserialize`).
 serde = ["dep:serde"]
 ## Structured `tracing` events on socket, lock, and spawn boundaries.

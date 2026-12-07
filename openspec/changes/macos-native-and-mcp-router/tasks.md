@@ -5,9 +5,9 @@ Compile, format, lint, and test checks run in PR CI on Linux and macOS runners.
 
 ## 1. Native peer identity and hardening (`unixd-os`)
 
-- [ ] 1.1 Add `PeerIdentity`, `PeerPolicy`, macOS `LOCAL_PEERTOKEN` / `LOCAL_PEERPID` / `proc_pidpath` / Security.framework Developer ID `SecCode` checks (rejecting unsigned and ad-hoc `kSecCodeSignatureAdhoc` peers), and Linux `SO_PEERCRED` / `SO_PEERPIDFD` / `/proc/<pid>/exe` checks in [`identity.rs`][identity-rs].
+- [x] 1.1 Add `PeerIdentity`, `PeerPolicy`, macOS `LOCAL_PEERTOKEN` / `LOCAL_PEERPID` / `proc_pidpath` / Security.framework Developer ID `SecCode` checks (rejecting unsigned and ad-hoc `kSecCodeSignatureAdhoc` peers), and Linux `SO_PEERCRED` / `SO_PEERPIDFD` / `/proc/<pid>/exe` checks in [`identity.rs`][identity-rs].
   Verify: integration tests pass on both Linux and macOS CI, accepting matching peers and rejecting mismatched or ad-hoc peers.
-- [ ] 1.2 Add opt-in `hardening::deny_debugger_attach()` (`PT_DENY_ATTACH` on macOS, `UNIXD_ALLOW_DEBUG=1` bypass) in [`hardening.rs`][hardening-rs].
+- [x] 1.2 Add opt-in `hardening::deny_debugger_attach()` (`PT_DENY_ATTACH` on macOS, `UNIXD_ALLOW_DEBUG=1` bypass) in [`hardening.rs`][hardening-rs].
   Verify: unit test verifies the bypass env var and macOS CI verifies the syscall path.
 
 ## 2. Native kernel event loop (`unixd-os` and `unixd`)

@@ -12,10 +12,10 @@ use serde_json::value::RawValue;
 use tokio::net::{UnixListener, UnixStream};
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::{Notify, Semaphore};
-use tokio::time;
+use tokio::{task, time};
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
-use unixd_os::identity::{own_uid, peer_uid};
+use unixd_os::identity::{PeerPolicy, authorize_peer};
 use unixd_os::memory;
 use unixd_os::shutdown::Shutdown;
 use unixd_protocol::{
@@ -51,7 +51,7 @@ pub struct AsyncRpcServer<H: AsyncRpcHandler> {
     handler: Arc<H>,
     protocols: ProtocolRange,
     limits: Limits,
-    expected_uid: u32,
+    peer_policy: PeerPolicy,
 }
 
 impl<H: AsyncRpcHandler> fmt::Debug for AsyncRpcServer<H> {
@@ -71,15 +71,23 @@ impl<H: AsyncRpcHandler + 'static> AsyncRpcServer<H> {
             handler: Arc::new(handler),
             protocols: protocols.into(),
             limits,
-            expected_uid: own_uid(),
+            peer_policy: PeerPolicy::SameUid,
         }
+    }
+
+    /// Configures the [`PeerPolicy`] evaluated against every accepted peer
+    /// before reading any frame.
+    #[must_use]
+    pub fn with_peer_policy(mut self, policy: PeerPolicy) -> Self {
+        self.peer_policy = policy;
+        self
     }
 
     /// Overrides the expected peer UID (for testing peer rejection).
     #[doc(hidden)]
     #[must_use]
-    pub const fn with_expected_uid(mut self, uid: u32) -> Self {
-        self.expected_uid = uid;
+    pub fn with_expected_uid(mut self, uid: u32) -> Self {
+        self.peer_policy = PeerPolicy::Uid(uid);
         self
     }
 
@@ -123,6 +131,7 @@ impl<H: AsyncRpcHandler + 'static> AsyncRpcServer<H> {
         let cut = CancellationToken::new();
         let open = Arc::new(AtomicUsize::new(0));
         let closed = Arc::new(Notify::new());
+        let peer_policy = Arc::new(self.peer_policy);
 
         let result: io::Result<()> = loop {
             if shutdown.is_requested() {
@@ -154,12 +163,12 @@ impl<H: AsyncRpcHandler + 'static> AsyncRpcServer<H> {
                         let closed = Arc::clone(&closed);
                         let protocols = self.protocols;
                         let limits = self.limits;
-                        let expected_uid = self.expected_uid;
+                        let peer_policy = Arc::clone(&peer_policy);
                         let reclaim = lifecycle.reclaim_on_idle;
                         tracker.spawn(async move {
                             let _permit = permit;
                             tokio::select! {
-                                () = serve_one(stream, &*handler, protocols, limits, expected_uid) => {}
+                                () = serve_one(stream, &*handler, protocols, limits, &peer_policy) => {}
                                 () = cut.cancelled() => {}
                             }
                             if open.fetch_sub(1, Ordering::SeqCst) == 1 && reclaim {
@@ -198,9 +207,30 @@ async fn serve_one<H: AsyncRpcHandler>(
     handler: &H,
     protocols: ProtocolRange,
     limits: Limits,
-    expected_uid: u32,
+    peer_policy: &PeerPolicy,
 ) {
-    if peer_uid(&stream).ok() != Some(expected_uid) {
+    let (stream, authorized) = if peer_policy.requires_code_signing() {
+        let Ok(std_stream) = stream.into_std() else {
+            return;
+        };
+        let policy = peer_policy.clone();
+        let Ok((std_stream, ok)) = task::spawn_blocking(move || {
+            let ok = authorize_peer(&std_stream, &policy).is_ok();
+            (std_stream, ok)
+        })
+        .await
+        else {
+            return;
+        };
+        let Ok(stream) = UnixStream::from_std(std_stream) else {
+            return;
+        };
+        (stream, ok)
+    } else {
+        let ok = authorize_peer(&stream, peer_policy).is_ok();
+        (stream, ok)
+    };
+    if !authorized {
         #[cfg(feature = "tracing")]
         tracing::debug!("unixd.async_rpc.peer_rejected");
         return;
