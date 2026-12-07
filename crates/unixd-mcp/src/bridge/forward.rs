@@ -75,7 +75,7 @@ fn reinitialize_if_still_stale<W: Write + Send + 'static>(
         .unwrap_or_else(PoisonError::into_inner)
         .clone();
     if let Some(init_bytes) = init {
-        let _ = send_to_daemon(shared, &init_bytes, SendMode::SilentReinit)?;
+        let result = send_to_daemon(shared, &init_bytes, SendMode::SilentReinit);
         if shared.closing.load(Ordering::Acquire) {
             close_session_best_effort(shared);
             return Err(BridgeError::DaemonStatus {
@@ -83,6 +83,7 @@ fn reinitialize_if_still_stale<W: Write + Send + 'static>(
                 detail: "bridge closing".to_owned(),
             });
         }
+        let _ = result?;
         return Ok(());
     }
     clear_if_matches(shared, stale_sid);
