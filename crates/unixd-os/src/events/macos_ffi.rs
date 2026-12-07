@@ -201,16 +201,23 @@ pub(super) fn wait_kevents(
     Ok(usize::try_from(rc).unwrap_or(0))
 }
 
+/// Empty handler installed on macOS while `EVFILT_SIGNAL` watches `SIGINT` or
+/// `SIGTERM`. Unlike `SIG_IGN`, a caught handler is reset to `SIG_DFL` by the
+/// kernel across `execve`, so spawned children never inherit ignored signals,
+/// while `EVFILT_SIGNAL` still delivers every signal to `kqueue`.
+extern "C" fn noop_signal_handler(_sig: c_int) {}
+
 #[expect(
     unsafe_code,
-    reason = "EVFILT_SIGNAL requires setting SIG_IGN via POSIX signal() so default termination does not precede kqueue delivery"
+    clippy::as_conversions,
+    reason = "EVFILT_SIGNAL installs a no-op POSIX signal handler so default termination does not precede kqueue delivery and execve resets children to SIG_DFL"
 )]
 fn install_one_ignore(signum: c_int, slot: &mut SignalSlot) -> io::Result<()> {
     if slot.count == 0 {
-        let sig_ign = ptr::without_provenance::<c_void>(1);
-        // SAFETY: Setting `SIG_IGN` on `SIGINT`/`SIGTERM` is valid and
-        // async-signal-safe.
-        let prev = unsafe { signal(signum, sig_ign) };
+        let handler = (noop_signal_handler as *const ()).cast::<c_void>();
+        // SAFETY: `noop_signal_handler` is `extern "C"`, async-signal-safe, and
+        // reset on `execve`.
+        let prev = unsafe { signal(signum, handler) };
         if prev.addr() == usize::MAX {
             return Err(io::Error::last_os_error());
         }

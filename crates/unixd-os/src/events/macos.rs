@@ -313,7 +313,7 @@ impl Backend {
         (Some(fd), Some(key))
     }
 
-    pub(super) fn unwatch_file(&mut self, id: WatchId) -> io::Result<()> {
+    pub(super) fn unwatch_file(&mut self, id: WatchId) {
         if let Some(watch) = self.watches.remove(&id) {
             self.sources.remove(&watch.dir_key);
             if let Some(fkey) = watch.file_key {
@@ -322,7 +322,6 @@ impl Backend {
             // Dropping `watch._dir_fd` and `watch.file_fd` closes both
             // descriptors and automatically removes their knotes from `kqueue`.
         }
-        Ok(())
     }
 
     pub(super) fn watch_process(&mut self, pid: u32, token: Token) -> io::Result<()> {

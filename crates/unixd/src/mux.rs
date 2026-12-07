@@ -206,7 +206,7 @@ impl<H: SessionHandler, C: FrameCodec> Mux<H, C> {
         poller.register(self.wake_rx.as_fd(), TOKEN_WAKE, Interest::READ)?;
         poller.watch_signals(&[KernelSignal::Int, KernelSignal::Term])?;
         if self.lifecycle.reclaim_on_pressure {
-            let _ = poller.watch_memory_pressure(TOKEN_PRESSURE)?;
+            let _ = poller.watch_memory_pressure(TOKEN_PRESSURE);
         }
 
         let mut conns: HashMap<Token, Conn<C>> = HashMap::new();
@@ -232,7 +232,10 @@ impl<H: SessionHandler, C: FrameCodec> Mux<H, C> {
             sync_write_interests(&mut poller, &mut conns);
 
             let timeout = self.next_timeout(&conns, idle_since);
-            if poller.wait(&mut events, timeout).is_err() {
+            if let Err(err) = poller.wait(&mut events, timeout) {
+                if err.kind() != ErrorKind::Interrupted {
+                    break;
+                }
                 continue;
             }
 

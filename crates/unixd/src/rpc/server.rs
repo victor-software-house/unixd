@@ -133,7 +133,7 @@ impl<H: RpcHandler + 'static> RpcServer<H> {
         poller.register(listener.as_fd(), TOKEN_LISTENER, Interest::READ)?;
         poller.watch_signals(&[KernelSignal::Int, KernelSignal::Term])?;
         if lifecycle.reclaim_on_pressure {
-            let _ = poller.watch_memory_pressure(TOKEN_PRESSURE)?;
+            let _ = poller.watch_memory_pressure(TOKEN_PRESSURE);
         }
 
         let workers = self.limits.rpc_workers.max(1);
@@ -157,6 +157,7 @@ impl<H: RpcHandler + 'static> RpcServer<H> {
             }));
         }
 
+        let mut listener_armed = true;
         let mut loop_ctx = AcceptLoop {
             listener: &listener,
             wake_rx: &mut wake_rx,
@@ -166,8 +167,9 @@ impl<H: RpcHandler + 'static> RpcServer<H> {
             capacity,
             lifecycle,
             shutdown,
+            listener_armed: &mut listener_armed,
         };
-        let listener_armed = loop_ctx.run()?;
+        let run_result = loop_ctx.run();
 
         if listener_armed {
             let _ = poller.deregister(listener.as_fd());
@@ -179,7 +181,7 @@ impl<H: RpcHandler + 'static> RpcServer<H> {
                 let _ = handle.join();
             }
         }
-        Ok(())
+        run_result.map_err(StartupError::from)
     }
 
     /// Serves one blocking RPC connection directly (single request, single
@@ -204,11 +206,11 @@ struct AcceptLoop<'a> {
     capacity: usize,
     lifecycle: Lifecycle,
     shutdown: &'a Shutdown,
+    listener_armed: &'a mut bool,
 }
 
 impl AcceptLoop<'_> {
-    fn run(&mut self) -> io::Result<bool> {
-        let mut listener_armed = true;
+    fn run(&mut self) -> io::Result<()> {
         let mut events: Vec<Event> = Vec::with_capacity(16);
         let mut idle_since = Some(Instant::now());
         loop {
@@ -234,9 +236,12 @@ impl AcceptLoop<'_> {
                 idle_since = None;
             }
             let accept_open = current_active < self.capacity;
-            sync_listener_interest(self.poller, self.listener, &mut listener_armed, accept_open)?;
+            sync_listener_interest(self.poller, self.listener, self.listener_armed, accept_open)?;
             let timeout = poll_timeout(idle_since, self.lifecycle.idle_timeout, self.shutdown);
-            if self.poller.wait(&mut events, timeout).is_err() {
+            if let Err(err) = self.poller.wait(&mut events, timeout) {
+                if err.kind() != ErrorKind::Interrupted {
+                    return Err(err);
+                }
                 continue;
             }
             let mut listener_ready = false;
@@ -268,7 +273,7 @@ impl AcceptLoop<'_> {
                 );
             }
         }
-        Ok(listener_armed)
+        Ok(())
     }
 }
 

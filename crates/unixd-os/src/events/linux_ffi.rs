@@ -1,9 +1,9 @@
-//! Raw Linux `signalfd(2)`, `pthread_sigmask(3)`, and async-signal-safe
-//! `eventfd` fallback helpers for [`super::linux`].
+//! Raw Linux `signalfd(2)`, `pthread_sigmask(3)`, and lock-free per-poller
+//! `eventfd` signal broadcast helpers for [`super::linux`].
 
 use std::ffi::{c_int, c_void};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
-use std::sync::atomic::{AtomicI32, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, Ordering};
 use std::sync::{Mutex, OnceLock, PoisonError};
 use std::{io, ptr};
 
@@ -20,13 +20,59 @@ const SFD_CLOEXEC: c_int = 0o2_000_000;
 pub(super) const BIT_INT: u8 = 0b01;
 pub(super) const BIT_TERM: u8 = 0b10;
 
-/// Process-global async-signal-safe fallback wakeup for multi-threaded
-/// processes where another thread did not block `SIGINT`/`SIGTERM` before
-/// `watch_signals` ran. Single-threaded daemons receive signals straight from
-/// `signalfd(2)` without running this handler.
-static FALLBACK_SIGNAL_BITS: AtomicU8 = AtomicU8::new(0);
-static FALLBACK_EFD_RAW: AtomicI32 = AtomicI32::new(-1);
-static FALLBACK_EFD: OnceLock<OwnedFd> = OnceLock::new();
+/// Maximum concurrent `Poller` instances watching signals in one process.
+const MAX_SIGNAL_WATCHERS: usize = 64;
+
+/// Lock-free per-poller signal broadcast slot.
+///
+/// Once created, a slot's `eventfd` lives for the process lifetime inside
+/// `OnceLock<OwnedFd>` so async-signal-safe `write(2)` calls never race with
+/// `close(2)`. When a `Poller` drops, its slot is returned to the pool with
+/// `mask == 0` so future pollers reuse the same descriptor.
+struct WatcherSlot {
+    claimed: AtomicBool,
+    mask: AtomicU8,
+    pending: AtomicU8,
+    efd_raw: AtomicI32,
+    efd_owned: OnceLock<OwnedFd>,
+}
+
+impl WatcherSlot {
+    const fn new() -> Self {
+        Self {
+            claimed: AtomicBool::new(false),
+            mask: AtomicU8::new(0),
+            pending: AtomicU8::new(0),
+            efd_raw: AtomicI32::new(-1),
+            efd_owned: OnceLock::new(),
+        }
+    }
+
+    fn eventfd(&self) -> io::Result<&OwnedFd> {
+        if let Some(fd) = self.efd_owned.get() {
+            return Ok(fd);
+        }
+        let created =
+            eventfd(0, EventfdFlags::NONBLOCK | EventfdFlags::CLOEXEC).map_err(io::Error::from)?;
+        let _ = self.efd_owned.set(created);
+        let fd = self
+            .efd_owned
+            .get()
+            .ok_or_else(|| io::Error::other("watcher eventfd initialization failed"))?;
+        self.efd_raw.store(fd.as_raw_fd(), Ordering::Release);
+        Ok(fd)
+    }
+
+    fn drain_efd(&self) {
+        if let Some(efd) = self.efd_owned.get() {
+            let mut buf = [0_u8; 8];
+            while read(efd, &mut buf).is_ok() {}
+        }
+    }
+}
+
+static WATCHERS: [WatcherSlot; MAX_SIGNAL_WATCHERS] =
+    [const { WatcherSlot::new() }; MAX_SIGNAL_WATCHERS];
 
 #[derive(Default)]
 struct SignalSlot {
@@ -43,15 +89,9 @@ struct GlobalSignalState {
 static GLOBAL_SIGNALS: OnceLock<Mutex<GlobalSignalState>> = OnceLock::new();
 
 #[repr(C)]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 pub(super) struct SigSet {
     words: [u64; 16],
-}
-
-impl Default for SigSet {
-    fn default() -> Self {
-        Self { words: [0; 16] }
-    }
 }
 
 #[expect(
@@ -67,51 +107,83 @@ unsafe extern "C" {
     fn write(fd: c_int, buf: *const c_void, count: usize) -> isize;
 }
 
+/// Async-signal-safe fan-out: sets `bit` and pokes the `eventfd` of every
+/// active `Poller` watching that signal bit.
 #[expect(
     unsafe_code,
-    reason = "POSIX async-signal-safe signal handler writes one 8-byte counter to eventfd"
+    reason = "async-signal-safe eventfd wakeup writes one 8-byte counter via write(2)"
 )]
+pub(super) fn broadcast_signal_bit(bit: u8) {
+    let one: u64 = 1;
+    let ptr: *const c_void = ptr::from_ref(&one).cast();
+    for slot in &WATCHERS {
+        if (slot.mask.load(Ordering::Acquire) & bit) != 0 {
+            slot.pending.fetch_or(bit, Ordering::Release);
+            let fd = slot.efd_raw.load(Ordering::Acquire);
+            if fd >= 0 {
+                // SAFETY: `write(2)` is async-signal-safe and `slot.efd_owned`
+                // lives for the process lifetime once initialized.
+                let _ = unsafe { write(fd, ptr, size_of::<u64>()) };
+            }
+        }
+    }
+}
+
 extern "C" fn fallback_signal_handler(sig: c_int) {
     let bit = match sig {
         SIGINT_NUM => BIT_INT,
         SIGTERM_NUM => BIT_TERM,
         _ => return,
     };
-    FALLBACK_SIGNAL_BITS.fetch_or(bit, Ordering::Release);
-    let fd = FALLBACK_EFD_RAW.load(Ordering::Acquire);
-    if fd >= 0 {
-        let one: u64 = 1;
-        let ptr: *const c_void = ptr::from_ref(&one).cast();
-        // SAFETY: `write(2)` is async-signal-safe and `FALLBACK_EFD` lives for
-        // the process lifetime once initialized in `FALLBACK_EFD`.
-        let _ = unsafe { write(fd, ptr, size_of::<u64>()) };
+    broadcast_signal_bit(bit);
+}
+
+pub(super) fn claim_watcher_slot() -> io::Result<(usize, &'static OwnedFd)> {
+    for (idx, slot) in WATCHERS.iter().enumerate() {
+        if slot
+            .claimed
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+        {
+            slot.mask.store(0, Ordering::Release);
+            slot.pending.store(0, Ordering::Release);
+            match slot.eventfd() {
+                Ok(efd) => {
+                    slot.drain_efd();
+                    return Ok((idx, efd));
+                }
+                Err(err) => {
+                    slot.claimed.store(false, Ordering::Release);
+                    return Err(err);
+                }
+            }
+        }
+    }
+    Err(io::Error::other("too many concurrent signal watchers"))
+}
+
+pub(super) fn set_watcher_mask(slot_idx: usize, mask: u8) {
+    if let Some(slot) = WATCHERS.get(slot_idx) {
+        slot.mask.store(mask, Ordering::Release);
     }
 }
 
-pub(super) fn fallback_eventfd() -> io::Result<&'static OwnedFd> {
-    if let Some(fd) = FALLBACK_EFD.get() {
-        return Ok(fd);
-    }
-    let created =
-        eventfd(0, EventfdFlags::NONBLOCK | EventfdFlags::CLOEXEC).map_err(io::Error::from)?;
-    let _ = FALLBACK_EFD.set(created);
-    let fd = FALLBACK_EFD
-        .get()
-        .ok_or_else(|| io::Error::other("fallback eventfd initialization failed"))?;
-    FALLBACK_EFD_RAW.store(fd.as_raw_fd(), Ordering::Release);
-    Ok(fd)
+pub(super) fn take_watcher_bits(slot_idx: usize, watched_mask: u8) -> u8 {
+    let Some(slot) = WATCHERS.get(slot_idx) else {
+        return 0;
+    };
+    slot.drain_efd();
+    slot.pending.swap(0, Ordering::AcqRel) & watched_mask
 }
 
-pub(super) fn existing_fallback_eventfd() -> Option<&'static OwnedFd> {
-    FALLBACK_EFD.get()
-}
-
-pub(super) fn take_fallback_bits(watched_mask: u8) -> u8 {
-    if let Some(efd) = FALLBACK_EFD.get() {
-        let mut buf = [0_u8; 8];
-        while read(efd, &mut buf).is_ok() {}
-    }
-    FALLBACK_SIGNAL_BITS.swap(0, Ordering::AcqRel) & watched_mask
+pub(super) fn release_watcher_slot(slot_idx: usize) -> Option<&'static OwnedFd> {
+    let slot = WATCHERS.get(slot_idx)?;
+    slot.mask.store(0, Ordering::Release);
+    slot.pending.store(0, Ordering::Release);
+    slot.drain_efd();
+    let efd = slot.efd_owned.get();
+    slot.claimed.store(false, Ordering::Release);
+    efd
 }
 
 #[expect(
@@ -201,7 +273,7 @@ pub(super) fn update_signalfd(raw_fd: RawFd, mask: &SigSet) -> io::Result<()> {
 )]
 fn install_one_handler(signum: c_int, slot: &mut SignalSlot) -> io::Result<()> {
     if slot.count == 0 {
-        let handler_ptr = fallback_signal_handler as *const () as *const c_void;
+        let handler_ptr = (fallback_signal_handler as *const ()).cast::<c_void>();
         // SAFETY: `fallback_signal_handler` is `extern "C"` and strictly
         // async-signal-safe.
         let prev = unsafe { signal(signum, handler_ptr) };

@@ -19,10 +19,10 @@ use rustix::io::{Errno, read};
 use rustix::process::{Pid, PidfdFlags, pidfd_open};
 
 use super::linux_ffi::{
-    BIT_INT, BIT_TERM, SIGINT_NUM, SIGTERM_NUM, SigSet, block_thread_signals, build_sigset,
-    create_signalfd, existing_fallback_eventfd, fallback_eventfd, install_global_fallback_handlers,
-    restore_thread_signals, take_fallback_bits, uninstall_global_fallback_handlers,
-    update_signalfd,
+    BIT_INT, BIT_TERM, SIGINT_NUM, SIGTERM_NUM, SigSet, block_thread_signals, broadcast_signal_bit,
+    build_sigset, claim_watcher_slot, create_signalfd, install_global_fallback_handlers,
+    release_watcher_slot, restore_thread_signals, set_watcher_mask, take_watcher_bits,
+    uninstall_global_fallback_handlers, update_signalfd,
 };
 use super::{Interest, KernelSignal, RawEvent, Readiness, Token, WatchId};
 
@@ -38,7 +38,7 @@ struct FdRecord {
 enum Source {
     Fd(Token),
     SignalFd,
-    FallbackSignal,
+    SignalBroadcast,
     Inotify,
     PidFd { token: Token, pid: u32 },
 }
@@ -57,7 +57,7 @@ pub(super) struct Backend {
     sources: HashMap<u64, Source>,
     epoll_events: Vec<epoll::Event>,
     signalfd: Option<(OwnedFd, u64)>,
-    fallback_registered: bool,
+    watcher_slot: Option<(usize, u64)>,
     watched_signals: u8,
     saved_sigmask: Option<SigSet>,
     inotify: Option<InotifyState>,
@@ -74,7 +74,7 @@ impl Backend {
             sources: HashMap::new(),
             epoll_events: Vec::with_capacity(64),
             signalfd: None,
-            fallback_registered: false,
+            watcher_slot: None,
             watched_signals: 0,
             saved_sigmask: None,
             inotify: None,
@@ -175,7 +175,8 @@ impl Backend {
         }
 
         self.ensure_signalfd(&mask)?;
-        self.ensure_fallback_efd()?;
+        let slot_idx = self.ensure_watcher_slot()?;
+        set_watcher_mask(slot_idx, new_mask_bits);
         install_global_fallback_handlers(added)?;
         self.watched_signals = new_mask_bits;
         Ok(())
@@ -200,22 +201,24 @@ impl Backend {
         Ok(())
     }
 
-    fn ensure_fallback_efd(&mut self) -> io::Result<()> {
-        if self.fallback_registered {
-            return Ok(());
+    fn ensure_watcher_slot(&mut self) -> io::Result<usize> {
+        if let Some((slot_idx, _)) = self.watcher_slot {
+            return Ok(slot_idx);
         }
-        let efd = fallback_eventfd()?;
+        let (slot_idx, efd) = claim_watcher_slot()?;
         let key = self.alloc_key();
-        epoll::add(
+        if let Err(err) = epoll::add(
             &self.epoll,
             efd,
             epoll::EventData::new_u64(key),
             epoll::EventFlags::IN,
-        )
-        .map_err(io::Error::from)?;
-        self.sources.insert(key, Source::FallbackSignal);
-        self.fallback_registered = true;
-        Ok(())
+        ) {
+            let _ = release_watcher_slot(slot_idx);
+            return Err(io::Error::from(err));
+        }
+        self.sources.insert(key, Source::SignalBroadcast);
+        self.watcher_slot = Some((slot_idx, key));
+        Ok(slot_idx)
     }
 
     pub(super) fn watch_file(&mut self, id: WatchId, path: &Path) -> io::Result<()> {
@@ -269,24 +272,21 @@ impl Backend {
         Ok(())
     }
 
-    pub(super) fn unwatch_file(&mut self, id: WatchId) -> io::Result<()> {
+    pub(super) fn unwatch_file(&mut self, id: WatchId) {
         let Some(state) = self.inotify.as_mut() else {
-            return Ok(());
+            return;
         };
         let Some(wd) = state.watch_to_wd.remove(&id) else {
-            return Ok(());
+            return;
         };
-        let empty = if let Some(entries) = state.dir_watches.get_mut(&wd) {
+        let empty = state.dir_watches.get_mut(&wd).is_some_and(|entries| {
             entries.retain(|(wid, _)| *wid != id);
             entries.is_empty()
-        } else {
-            false
-        };
+        });
         if empty {
             state.dir_watches.remove(&wd);
             let _ = remove_watch(&state.fd, wd);
         }
-        Ok(())
     }
 
     pub(super) fn watch_process(&mut self, pid: u32, token: Token) -> io::Result<()> {
@@ -326,7 +326,8 @@ impl Backend {
 
     #[expect(
         clippy::unused_self,
-        reason = "matches cross-platform Backend signature; Linux has no EVFILT_MEMORYSTATUS"
+        clippy::unnecessary_wraps,
+        reason = "matches macOS Backend signature; Linux has no EVFILT_MEMORYSTATUS"
     )]
     pub(super) const fn watch_memory_pressure(&mut self, _token: Token) -> io::Result<bool> {
         Ok(false)
@@ -351,7 +352,7 @@ impl Backend {
 
         let mut exited_pids: Vec<u32> = Vec::new();
         let mut drain_sfd = false;
-        let mut drain_fallback = false;
+        let mut drain_broadcast = false;
         let mut drain_inotify = false;
 
         for ev in &self.epoll_events {
@@ -371,7 +372,7 @@ impl Backend {
                     });
                 }
                 Some(Source::SignalFd) => drain_sfd = true,
-                Some(Source::FallbackSignal) => drain_fallback = true,
+                Some(Source::SignalBroadcast) => drain_broadcast = true,
                 Some(Source::Inotify) => drain_inotify = true,
                 Some(Source::PidFd { token, pid }) => {
                     out.push(RawEvent::ProcessExited {
@@ -388,10 +389,11 @@ impl Backend {
             let _ = self.unwatch_process(pid);
         }
         if drain_sfd {
-            self.drain_signalfd(out);
+            self.drain_signalfd();
+            drain_broadcast = true;
         }
-        if drain_fallback {
-            self.drain_fallback_signals(out);
+        if drain_broadcast {
+            self.drain_broadcast_signals(out);
         }
         if drain_inotify {
             self.drain_inotify(out);
@@ -399,7 +401,7 @@ impl Backend {
         Ok(())
     }
 
-    fn drain_signalfd(&self, out: &mut Vec<RawEvent>) {
+    fn drain_signalfd(&self) {
         let Some((sfd, _)) = &self.signalfd else {
             return;
         };
@@ -409,9 +411,9 @@ impl Backend {
                 Ok(n) if n >= 4 => {
                     let signo = u32::from_ne_bytes([buf[0], buf[1], buf[2], buf[3]]);
                     if signo == u32::try_from(SIGINT_NUM).unwrap_or(2) {
-                        out.push(RawEvent::Signal(KernelSignal::Int));
+                        broadcast_signal_bit(BIT_INT);
                     } else if signo == u32::try_from(SIGTERM_NUM).unwrap_or(15) {
-                        out.push(RawEvent::Signal(KernelSignal::Term));
+                        broadcast_signal_bit(BIT_TERM);
                     }
                 }
                 Ok(_) | Err(_) => break,
@@ -419,8 +421,11 @@ impl Backend {
         }
     }
 
-    fn drain_fallback_signals(&self, out: &mut Vec<RawEvent>) {
-        let bits = take_fallback_bits(self.watched_signals);
+    fn drain_broadcast_signals(&self, out: &mut Vec<RawEvent>) {
+        let Some((slot_idx, _)) = self.watcher_slot else {
+            return;
+        };
+        let bits = take_watcher_bits(slot_idx, self.watched_signals);
         if (bits & BIT_INT) != 0 {
             out.push(RawEvent::Signal(KernelSignal::Int));
         }
@@ -435,22 +440,16 @@ impl Backend {
         };
         let mut buf = [MaybeUninit::<u8>::uninit(); 4096];
         let mut reader = InotifyReader::new(&state.fd, &mut buf);
-        loop {
-            match reader.next() {
-                Ok(event) => {
-                    let Some(entries) = state.dir_watches.get(&event.wd()) else {
-                        continue;
-                    };
-                    let event_name = event.file_name().map(CStr::to_bytes);
-                    for (watch_id, target_name) in entries {
-                        let matched =
-                            event_name.is_none_or(|name| name == target_name.as_encoded_bytes());
-                        if matched {
-                            out.push(RawEvent::FileTouched(*watch_id));
-                        }
-                    }
+        while let Ok(event) = reader.next() {
+            let Some(entries) = state.dir_watches.get(&event.wd()) else {
+                continue;
+            };
+            let event_name = event.file_name().map(CStr::to_bytes);
+            for (watch_id, target_name) in entries {
+                let matched = event_name.is_none_or(|name| name == target_name.as_encoded_bytes());
+                if matched {
+                    out.push(RawEvent::FileTouched(*watch_id));
                 }
-                Err(_) => break,
             }
         }
     }
@@ -458,10 +457,11 @@ impl Backend {
 
 impl Drop for Backend {
     fn drop(&mut self) {
-        if self.fallback_registered
-            && let Some(efd) = existing_fallback_eventfd()
-        {
-            let _ = epoll::delete(&self.epoll, efd);
+        if let Some((slot_idx, key)) = self.watcher_slot.take() {
+            self.sources.remove(&key);
+            if let Some(efd) = release_watcher_slot(slot_idx) {
+                let _ = epoll::delete(&self.epoll, efd);
+            }
         }
         if let Some((sfd, key)) = self.signalfd.take() {
             self.sources.remove(&key);

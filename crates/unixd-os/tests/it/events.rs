@@ -126,7 +126,7 @@ fn poller_watches_atomic_rename_with_debounce_and_rearms_on_new_inode() {
     assert_eq!(n2, 1, "expected second FileChanged after re-arm");
     assert_eq!(events[0].kind, EventKind::FileChanged);
 
-    poller.unwatch_file(watch_id).unwrap();
+    poller.unwatch_file(watch_id);
 
     // Zero debounce delivers changes immediately without sleeping.
     let instant_tok = Token::new(43);
@@ -147,12 +147,13 @@ fn poller_watches_atomic_rename_with_debounce_and_rearms_on_new_inode() {
             .iter()
             .any(|ev| { ev.token == instant_tok && ev.kind == EventKind::FileChanged })
     );
-    poller.unwatch_file(id2).unwrap();
+    poller.unwatch_file(id2);
 }
 
 #[test]
 fn poller_watches_child_process_exit_and_kernel_signals() {
     let mut poller = Poller::new().unwrap();
+    let mut second_poller = Poller::new().unwrap();
     let mut child = Command::new("/bin/sh")
         .args(["-c", "sleep 0.08"])
         .spawn()
@@ -174,10 +175,11 @@ fn poller_watches_child_process_exit_and_kernel_signals() {
         "expected ProcessExited for pid {child_pid}, got {events:?}"
     );
 
-    // Kernel-native SIGTERM delivery.
+    // Kernel-native SIGTERM delivery reaches every active Poller watching it.
     poller
         .watch_signals(&[KernelSignal::Int, KernelSignal::Term])
         .unwrap();
+    second_poller.watch_signals(&[KernelSignal::Term]).unwrap();
     let self_pid = Pid::from_raw(i32::try_from(process::id()).unwrap()).unwrap();
     kill_process(self_pid, Signal::TERM).unwrap();
     let n_sig = poller
@@ -188,7 +190,19 @@ fn poller_watches_child_process_exit_and_kernel_signals() {
         events
             .iter()
             .any(|ev| ev.kind == EventKind::Signal(KernelSignal::Term)),
-        "expected SIGTERM event, got {events:?}"
+        "expected SIGTERM event on first poller, got {events:?}"
+    );
+
+    let mut second_events = Vec::new();
+    let n_sig2 = second_poller
+        .wait(&mut second_events, Some(Duration::from_secs(2)))
+        .unwrap();
+    assert!(n_sig2 >= 1);
+    assert!(
+        second_events
+            .iter()
+            .any(|ev| ev.kind == EventKind::Signal(KernelSignal::Term)),
+        "expected SIGTERM event on second poller, got {second_events:?}"
     );
 }
 

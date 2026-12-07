@@ -91,6 +91,10 @@ impl ops::BitOrAssign for Interest {
 
 /// Readiness flags reported for a file descriptor by [`Poller::wait`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "socket readiness reports four independent kernel flags"
+)]
 pub struct Readiness {
     /// Descriptor is readable without blocking.
     pub readable: bool,
@@ -198,6 +202,10 @@ pub(super) enum RawEvent {
         token: Token,
         pid: u32,
     },
+    #[cfg_attr(
+        not(target_os = "macos"),
+        expect(dead_code, reason = "constructed by macOS EVFILT_MEMORYSTATUS backend")
+    )]
     MemoryPressure {
         token: Token,
         level: MemoryPressureLevel,
@@ -335,13 +343,9 @@ impl Poller {
     }
 
     /// Stops watching a file previously registered via [`Self::watch_file`].
-    ///
-    /// # Errors
-    ///
-    /// Returns an OS I/O error if removing the kernel watch fails.
-    pub fn unwatch_file(&mut self, id: WatchId) -> io::Result<()> {
+    pub fn unwatch_file(&mut self, id: WatchId) {
         self.debounces.remove(&id);
-        self.backend.unwatch_file(id)
+        self.backend.unwatch_file(id);
     }
 
     /// Watches `pid` for process termination (`EVFILT_PROC` `NOTE_EXIT` on
