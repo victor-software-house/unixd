@@ -1,6 +1,6 @@
 # unixd
 
-Seven cohesive Rust library crates for per-user background daemons and bounded on-disk caching, with no async runtime required by default.
+Eight cohesive Rust library crates for per-user background daemons, single-daemon Streamable HTTP MCP routing, and bounded on-disk caching, with no async runtime required by default.
 Library only; this repository ships no binary command.
 
 Read [`docs/design/daemon-and-cache.md`](docs/design/daemon-and-cache.md) before writing code.
@@ -12,11 +12,12 @@ This repo's queue is [`tasks.yaml`](tasks.yaml) (`UXD-###`), run with [qctl](htt
 
 ```text
 Cargo.toml               # virtual workspace root, centralized deps and strict lints
-crates/unixd-os/         # safe OS primitives: RuntimeDir, SocketKey, sockets, locks, SpawnSpec, hardening, Clock, Shutdown, Duration
+crates/unixd-os/         # safe OS primitives: RuntimeDir, SocketKey, Poller, PeerPolicy, named activation, ActivityTransaction, locks, SpawnSpec, hardening, Clock, Shutdown, Duration
 crates/unixd-protocol/   # ProtocolRange, envelopes, pluggable FrameCodec, 64 KiB FrameStream, FrameBuffer, Limits
 crates/unixd-cache/      # bounded on-disk stale-if-error cache over unixd-os (no async runtime)
-crates/unixd-service/    # launchd and systemd --user unit install (with env) and verified stdin activation
+crates/unixd-service/    # launchd and systemd --user named activation, SMAppService bundled agents, and dual-slot upgrade_handoff
 crates/unixd-secrets/    # epoch-fenced zeroized SecretStore with Clock injection and core-dump hardening
+crates/unixd-mcp/        # zero-Tokio Streamable HTTP MCP over UDS, shared loopback router, Data Protection Keychain tokens, and stdio bridge
 crates/unixd-tokio/      # sole Tokio crate: Semaphore-bounded AsyncRpcServer, AsyncRpcClient, AsyncSingleFlight
 crates/unixd/            # bare facade + sync Mux, HubHandle, RpcServer, RpcClient, Connector, ReconnectingLink, SingleFlight
 docs/design/
@@ -25,13 +26,13 @@ docs/design/
 ## Rules
 
 1. **Zero async runtime outside `unixd-tokio`.**
-   `unixd-os`, `unixd-protocol`, `unixd-cache`, `unixd-service`, `unixd-secrets`, and default `unixd` must never depend on Tokio, and no crate in the workspace may depend on `signal-hook`.
+   `unixd-os`, `unixd-protocol`, `unixd-cache`, `unixd-service`, `unixd-secrets`, `unixd-mcp`, and default `unixd` must never depend on Tokio, and no crate in the workspace may depend on `signal-hook`.
    `cargo-deny` `wrappers` and `mise run check:runtime-free` enforce these boundaries.
-2. **`unsafe` is denied** at the workspace level; isolated OS FFI wrappers carry item-level `#[expect(unsafe_code, reason = "...")]` and `// SAFETY:` comments inside `unixd-os`.
+2. **`unsafe` is denied** at the workspace level; isolated OS FFI wrappers carry item-level `#[expect(unsafe_code, reason = "...")]` and `// SAFETY:` comments inside `unixd-os`, `unixd-service`, and `unixd-mcp`.
    Every lint group is denied, including `print_stdout` and `print_stderr`.
    Do not relax a lint to land a change.
 3. **Unified startup, no mixed modes.**
-   `ListenerSource::Activated` adopts and verifies a `0600` stdin socket in a `0700` user-owned directory from [launchd][launchd] or [`systemd --user`][systemd].
+   `ListenerSource::ActivatedNamed` adopts and verifies named `0600` sockets in a `0700` user-owned directory from [launchd][launchd] (`launch_activate_socket`) or [`systemd --user`][systemd] (`LISTEN_FDNAMES`) without reading stdin.
    `ListenerSource::Managed` binds an atomic `0600` socket with host listen backlog under a verified `(dev, ino)` `daemon.lock`.
    Never combine both on one listener.
 4. **No credential, path, or peer identity in a log line, an error, or a cache key.**

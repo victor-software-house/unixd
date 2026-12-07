@@ -565,6 +565,7 @@ dependencies = [
  "tempfile",
  "tracing",
  "unixd-cache",
+ "unixd-mcp",
  "unixd-os",
  "unixd-protocol",
  "unixd-secrets",
@@ -581,6 +582,22 @@ dependencies = [
  "sha2",
  "tempfile",
  "unixd-os",
+]
+
+[[package]]
+name = "unixd-mcp"
+version = "0.0.7"
+dependencies = [
+ "cc",
+ "document-features",
+ "memchr",
+ "rustix",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tracing",
+ "unixd-os",
+ "unixd-secrets",
 ]
 
 [[package]]

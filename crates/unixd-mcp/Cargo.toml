@@ -1,0 +1,48 @@
+[package]
+name = "unixd-mcp"
+version.workspace = true
+description = "Zero-Tokio local Streamable HTTP MCP over Unix sockets, shared loopback router with strict Host/Origin/bearer defenses, and stateless stdio-to-UDS bridge"
+keywords = ["mcp", "unix-socket", "http", "sse", "daemon"]
+categories = ["network-programming", "os::unix-apis"]
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+autotests = false
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cap-lints", "warn"]
+
+# cargo-machete does not scan target-scoped build-dependencies in build.rs;
+# Cargo's workspace `unused_dependencies` lint still enforces usage on macOS.
+[package.metadata.cargo-machete]
+ignored = ["cc"]
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"
+
+[lints]
+workspace = true
+
+[features]
+default = []
+## Structured `tracing` events on HTTP, router, token, and bridge boundaries.
+tracing = ["dep:tracing", "unixd-os/tracing"]
+
+[dependencies]
+document-features.workspace = true
+memchr.workspace = true
+rustix = { workspace = true, features = ["fs"] }
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+tracing = { workspace = true, optional = true }
+unixd-os.workspace = true
+unixd-secrets.workspace = true
+
+[target.'cfg(target_os = "macos")'.build-dependencies]
+cc.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
