@@ -1,5 +1,13 @@
 # Changelog
 
+## unixd [0.1.0-rc.1](https://github.com/victor-software-house/unixd/compare/v0.0.7...v0.1.0-rc.1) - 2026-12-07
+
+- Add native kernel `Poller` (`kqueue`/`kevent64` on macOS, `epoll`/`signalfd`/`inotify`/`pidfd_open` on Linux) with persistent socket readiness, native signal delivery, debounced atomic-rename file watching, child process exit notifications, and macOS `EVFILT_MEMORYSTATUS` memory pressure reclaim callbacks. Switch `Mux` and `RpcServer` onto `Poller`, add `Lifecycle::reclaim_on_pressure`, and remove `signal-hook` ([`18324fb`](https://github.com/victor-software-house/unixd/commit/18324fb6ee1ae9c9775f92d2582e30b28f486a5a)).
+- Add zero-Tokio `unixd-mcp` crate with Streamable HTTP/1.1 + SSE MCP over private `0600` Unix sockets (`McpUdsServer`) and a stateless multi-session `stdio_bridge`. Add `McpRouter` with strict `Host`, `Origin`, and constant-time 256-bit bearer-token checks backed by `unixd-secrets`, Data Protection Keychain on signed macOS builds, and `0600` runtime files on Linux. Wire `unixd-mcp` into `unixd` under the optional `mcp` feature ([`5873641`](https://github.com/victor-software-house/unixd/commit/5873641167f75187fb05a4b66f46ecc077934a71)).
+- Replace legacy stdin socket activation with named `launch_activate_socket` (macOS) and `LISTEN_FDS` / `LISTEN_FDNAMES` (Linux) adoption, add macOS `ProcessType` / `EnablePressuredExit` / `EnableTransactions` (`ActivityTransaction`) and an Objective-C `SMAppService` shim, and add dual-slot `upgrade_handoff` with atomic symlink `rename(2)` and stale-binary detection ([`b19d3da`](https://github.com/victor-software-house/unixd/commit/b19d3da25f951d3384aaf6be27fc1f00a113371e)).
+- Add typed kernel `PeerIdentity`, policy-driven `PeerPolicy` / `authorize_peer` (with atomic macOS `LOCAL_PEERTOKEN` + Developer ID `SecCode` validation, fast UID-only checks, and `spawn_blocking` offload in `unixd-tokio`), `with_peer_policy` on `RpcServer`/`Mux`/`AsyncRpcServer`, and opt-in `deny_debugger_attach()` with debug-only `UNIXD_ALLOW_DEBUG=1` bypass ([`8408f86`](https://github.com/victor-software-house/unixd/commit/8408f86a15959977899906a307ca0924c7cb3753)).
+- Add zero-Tokio persistent OS `keystore` backends to `unixd-secrets` (macOS Data Protection Keychain with local and iCloud `kSecAttrSynchronizable` sync and Developer ID verification; Linux `CREDENTIALS_DIRECTORY` and kernel `keyutils`) and deduplicate `unixd-mcp` onto `unixd-secrets` ([`b3a03f7`](https://github.com/victor-software-house/unixd/commit/b3a03f71d97230255952768c8de64d6f532a6089)).
+
 ## unixd 0.0.7
 
 ### Breaking

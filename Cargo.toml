@@ -12,7 +12,7 @@ members = [
 resolver = "3"
 
 [workspace.package]
-version = "0.0.7"
+version = "0.1.0-rc.1"
 edition = "2024"
 rust-version = "1.100.0"
 license = "MIT"
@@ -35,13 +35,13 @@ tempfile = { version = "3.27.0", default-features = false, features = ["getrando
 tokio = { version = "1.54.1", default-features = false }
 tokio-util = { version = "0.7.20", default-features = false }
 tracing = { version = "0.1.44", default-features = false, features = ["std"] }
-unixd-cache = { path = "crates/unixd-cache", version = "=0.0.7", default-features = false }
-unixd-mcp = { path = "crates/unixd-mcp", version = "=0.0.7", default-features = false }
-unixd-os = { path = "crates/unixd-os", version = "=0.0.7", default-features = false }
-unixd-protocol = { path = "crates/unixd-protocol", version = "=0.0.7", default-features = false }
-unixd-secrets = { path = "crates/unixd-secrets", version = "=0.0.7", default-features = false }
-unixd-service = { path = "crates/unixd-service", version = "=0.0.7", default-features = false }
-unixd-tokio = { path = "crates/unixd-tokio", version = "=0.0.7", default-features = false }
+unixd-cache = { path = "crates/unixd-cache", version = "=0.1.0-rc.1", default-features = false }
+unixd-mcp = { path = "crates/unixd-mcp", version = "=0.1.0-rc.1", default-features = false }
+unixd-os = { path = "crates/unixd-os", version = "=0.1.0-rc.1", default-features = false }
+unixd-protocol = { path = "crates/unixd-protocol", version = "=0.1.0-rc.1", default-features = false }
+unixd-secrets = { path = "crates/unixd-secrets", version = "=0.1.0-rc.1", default-features = false }
+unixd-service = { path = "crates/unixd-service", version = "=0.1.0-rc.1", default-features = false }
+unixd-tokio = { path = "crates/unixd-tokio", version = "=0.1.0-rc.1", default-features = false }
 
 [workspace.lints.rust]
 # deny instead of forbid, because forbid refuses the item-level
