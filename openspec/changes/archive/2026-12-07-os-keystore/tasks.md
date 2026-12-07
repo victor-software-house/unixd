@@ -19,9 +19,9 @@ Compile, format, lint, and test checks run in PR CI on Linux and macOS runners.
 - [x] 2.2 Update [`docs/design/daemon-and-cache.md`][contract], `AGENTS.md`, and add a patch changeset for `unixd`.
   Verify: `mise run specs`, `mise run check:runtime-free`, `mise run check:features`, and PR `verify / Verify` pass on Linux and macOS CI.
 
-[tasks]: ../../../tasks.yaml
-[unixd-secrets]: ../../../crates/unixd-secrets/src/lib.rs
-[unixd-crate]: ../../../crates/unixd/src/lib.rs
-[unixd-mcp-macos]: ../../../crates/unixd-mcp/src/token/macos.rs
-[unixd-mcp-token]: ../../../crates/unixd-mcp/src/token.rs
-[contract]: ../../../docs/design/daemon-and-cache.md
+[tasks]: ../../../../tasks.yaml
+[unixd-secrets]: ../../../../crates/unixd-secrets/src/lib.rs
+[unixd-crate]: ../../../../crates/unixd/src/lib.rs
+[unixd-mcp-macos]: ../../../../crates/unixd-mcp/src/token/macos.rs
+[unixd-mcp-token]: ../../../../crates/unixd-mcp/src/token.rs
+[contract]: ../../../../docs/design/daemon-and-cache.md

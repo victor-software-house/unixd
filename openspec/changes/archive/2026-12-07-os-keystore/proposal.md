@@ -32,7 +32,7 @@ This change belongs to [UXD-013][tasks].
 2. Dependencies: zero new crate dependencies and zero Tokio outside `unixd-tokio`; `check:runtime-free` and `deny.toml` remain unchanged.
 3. Compatibility: additive public API on `unixd-secrets` and `unixd`; preserves existing `SecretStore` and `unixd-mcp` `TokenStore` behavior.
 
-[unixd-mcp-token]: ../../../crates/unixd-mcp/src/token.rs
-[unixd-secrets]: ../../../crates/unixd-secrets/src/lib.rs
-[tasks]: ../../../tasks.yaml
-[contract]: ../../../docs/design/daemon-and-cache.md
+[unixd-mcp-token]: ../../../../crates/unixd-mcp/src/token.rs
+[unixd-secrets]: ../../../../crates/unixd-secrets/src/lib.rs
+[tasks]: ../../../../tasks.yaml
+[contract]: ../../../../docs/design/daemon-and-cache.md
