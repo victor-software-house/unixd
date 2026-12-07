@@ -52,7 +52,7 @@ Every query SHALL set `kSecUseDataProtectionKeychain = kCFBooleanTrue` and SHALL
 
 ### Requirement: Linux kernel keyutils backend
 
-`unixd-secrets::keystore::linux` SHALL provide `KeyutilsKeystore` using direct Linux `add_key`, `request_key`, and `keyctl` syscalls (`x86_64` and `aarch64`) against `KeyringTarget::User` or `KeyringTarget::Session` with configurable read cap and zero external crates.
+`unixd-secrets::keystore::linux` SHALL provide `KeyutilsKeystore` using direct Linux `add_key` and `keyctl` (`KEYCTL_SEARCH`, `KEYCTL_READ`, `KEYCTL_UNLINK`) syscalls (`x86_64` and `aarch64`) against `KeyringTarget::User` or `KeyringTarget::Session` with configurable read cap, bounded retry on concurrent payload growth, and zero external crates.
 
 #### Scenario: KeyutilsKeystore maps missing keys to None and restricted syscalls to Unavailable
 

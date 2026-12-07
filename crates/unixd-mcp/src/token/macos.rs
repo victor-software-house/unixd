@@ -15,6 +15,10 @@ use super::TokenError;
 
 const TOKEN_KEYCHAIN_LABEL: &str = "unixd-mcp: bearer token";
 
+#[expect(
+    unsafe_code,
+    reason = "declares Objective-C LocalAuthentication shim C entry point"
+)]
 unsafe extern "C" {
     fn unixd_mcp_confirm_user_presence(
         reason: *const c_char,

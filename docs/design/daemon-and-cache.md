@@ -61,7 +61,7 @@ Two listener acquisition modes exist, never mixed on one listener:
 - Monotonic `Epoch` fencing rejects stale write-backs after keyed or full clears (`put_if_current`), with bounded `key_clear_epochs` compaction.
 - Persistent OS `keystore` backends return `SecretBox<String>` with zero Tokio and zero external FFI crates:
   - macOS (`keystore::macos::MacosKeychain`): pure-Rust `Security.framework` Data Protection Keychain (`KeychainSync::Local` device-only or `KeychainSync::ICloud` `kSecAttrSynchronizable`), optional `access_group`, fail-closed Developer ID verification (`is_developer_id_signed()`), and zero Legacy Login Keychain or ad-hoc fallback; shared by `unixd-mcp` and downstream tools.
-  - Linux (`keystore::linux`): `CredentialsDir` (`$CREDENTIALS_DIRECTORY` with `O_NOFOLLOW` symlink rejection and bounded reads) and `KeyutilsKeystore` (direct Linux `add_key` / `request_key` / `keyctl` syscalls on `x86_64` and `aarch64`).
+  - Linux (`keystore::linux`): `CredentialsDir` (`$CREDENTIALS_DIRECTORY` with `O_NOFOLLOW | O_NONBLOCK` symlink/FIFO rejection and bounded reads) and `KeyutilsKeystore` (direct Linux `add_key` / `keyctl` syscalls on `x86_64` and `aarch64`, using `KEYCTL_SEARCH` with no destination linking).
 
 ## 6. Single-daemon Streamable HTTP MCP (`unixd-mcp`)
 

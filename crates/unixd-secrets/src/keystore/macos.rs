@@ -31,6 +31,10 @@ type SecCodeRef = *const c_void;
 type SecStaticCodeRef = *const c_void;
 type SecRequirementRef = *const c_void;
 
+#[expect(
+    unsafe_code,
+    reason = "declares macOS Security framework C FFI symbols for Data Protection Keychain and SecCode"
+)]
 #[link(name = "Security", kind = "framework")]
 unsafe extern "C" {
     static kSecClass: CFStringRef;

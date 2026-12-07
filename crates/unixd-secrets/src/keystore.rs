@@ -6,9 +6,10 @@
 //!   `KeychainSync::ICloud`) with Developer ID signature verification and no
 //!   Legacy Login Keychain or ad-hoc fallback.
 //! - On Linux ([`linux`]), [`CredentialsDir`] reads `systemd`
-//!   `$CREDENTIALS_DIRECTORY` entries with symlink rejection and bounded reads,
-//!   and [`linux::KeyutilsKeystore`] talks to the kernel keyring via direct
-//!   `add_key`, `request_key`, and `keyctl` syscalls.
+//!   `$CREDENTIALS_DIRECTORY` entries with symlink/FIFO rejection and bounded
+//!   reads, and [`linux::KeyutilsKeystore`] talks to the kernel keyring via
+//!   direct `add_key` and `keyctl` (`KEYCTL_SEARCH`, `KEYCTL_READ`,
+//!   `KEYCTL_UNLINK`) syscalls.
 
 mod credentials_dir;
 #[cfg(target_os = "linux")]

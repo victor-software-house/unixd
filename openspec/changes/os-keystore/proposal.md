@@ -16,7 +16,7 @@ This change belongs to [UXD-013][tasks].
 
 1. Add a zero-Tokio `keystore` module to [`unixd-secrets`][unixd-secrets] defining the `Keystore` trait, secret-free `KeystoreError`, and zeroized `SecretBox<String>` reads.
 2. Implement `keystore::macos::MacosKeychain` using direct `Security.framework` and `CoreFoundation` C FFI supporting `KeychainSync::Local` (`kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`) and `KeychainSync::ICloud` (`kSecAttrSynchronizable = kCFBooleanTrue`, `kSecAttrAccessibleAfterFirstUnlock`), optional `access_group` and `label`, and `is_developer_id_signed()` fail-closed verification with no Legacy Login Keychain or ad-hoc fallback.
-3. Implement `keystore::linux::CredentialsDir` (`$CREDENTIALS_DIRECTORY/<name>` with path safety and configurable read cap) and `keystore::linux::KeyutilsKeystore` (pure Linux `add_key` / `request_key` / `keyctl` syscalls for `x86_64` and `aarch64`, zero external crates).
+3. Implement `keystore::linux::CredentialsDir` (`$CREDENTIALS_DIRECTORY/<name>` with `O_NOFOLLOW | O_NONBLOCK` path safety and configurable read cap) and `keystore::linux::KeyutilsKeystore` (pure Linux `add_key` / `keyctl` syscalls for `x86_64` and `aarch64`, zero external crates).
 4. Migrate [`unixd-mcp`][unixd-mcp-token] to call `unixd_secrets::keystore::macos` directly, deleting `crates/unixd-mcp/src/token/macos_cf.rs` and the duplicated `SecItem*` and `SecCodeCopySelf` bindings from `crates/unixd-mcp/src/token/macos.rs`.
 5. Re-export `keystore` through `unixd::secrets` and update [`docs/design/daemon-and-cache.md`][contract] and `AGENTS.md`.
 

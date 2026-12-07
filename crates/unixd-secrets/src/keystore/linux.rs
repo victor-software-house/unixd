@@ -16,14 +16,10 @@ use super::{DEFAULT_MAX_SECRET_BYTES, Keystore, KeystoreError, validate_service_
 #[cfg(target_arch = "x86_64")]
 const SYS_ADD_KEY: c_long = 248;
 #[cfg(target_arch = "x86_64")]
-const SYS_REQUEST_KEY: c_long = 249;
-#[cfg(target_arch = "x86_64")]
 const SYS_KEYCTL: c_long = 250;
 
 #[cfg(target_arch = "aarch64")]
 const SYS_ADD_KEY: c_long = 217;
-#[cfg(target_arch = "aarch64")]
-const SYS_REQUEST_KEY: c_long = 218;
 #[cfg(target_arch = "aarch64")]
 const SYS_KEYCTL: c_long = 219;
 
@@ -35,10 +31,15 @@ const KEY_SPEC_USER_KEYRING: i32 = -4;
 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 const KEYCTL_UNLINK: c_int = 9;
 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+const KEYCTL_SEARCH: c_int = 10;
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 const KEYCTL_READ: c_int = 11;
 
 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 const ZERO_ARG: c_long = 0;
+
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+const MAX_READ_RETRIES: usize = 4;
 
 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 const EPERM: i32 = 1;
@@ -54,6 +55,10 @@ const EKEYEXPIRED: i32 = 127;
 const EKEYREVOKED: i32 = 128;
 
 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+#[expect(
+    unsafe_code,
+    reason = "declares C syscall(2) entry point for Linux keyutils syscalls"
+)]
 unsafe extern "C" {
     fn syscall(num: c_long, ...) -> c_long;
 }
@@ -79,8 +84,9 @@ impl KeyringTarget {
     }
 }
 
-/// Pure-Rust Linux kernel keyring backend using direct `add_key`,
-/// `request_key`, and `keyctl` syscalls with zero external crates.
+/// Pure-Rust Linux kernel keyring backend using direct `add_key` and `keyctl`
+/// (`KEYCTL_SEARCH`, `KEYCTL_READ`, `KEYCTL_UNLINK`) syscalls with zero
+/// external crates.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct KeyutilsKeystore {
     target: KeyringTarget,
@@ -179,27 +185,28 @@ fn map_keyutils_errno(err: io::Error) -> KeystoreError {
 }
 
 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
-const fn is_missing_key(err: &io::Error) -> bool {
+fn is_missing_key(err: &io::Error) -> bool {
     matches!(err.raw_os_error(), Some(ENOKEY | EKEYEXPIRED | EKEYREVOKED))
 }
 
 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 #[expect(
     unsafe_code,
-    reason = "invokes Linux request_key(2) syscall on NUL-terminated type and description"
+    reason = "invokes Linux keyctl(KEYCTL_SEARCH) syscall scoped to one target keyring with no linking"
 )]
 fn lookup_serial(desc: &CString, target: KeyringTarget) -> Result<Option<i32>, KeystoreError> {
     let key_type = c"user";
-    let dest = c_long::from(target.raw_id());
-    // SAFETY: `key_type` and `desc` are valid NUL-terminated C strings; NULL
-    // callout info requests no upcall.
+    let keyring_id = c_long::from(target.raw_id());
+    // SAFETY: `key_type` and `desc` are valid NUL-terminated C strings; a
+    // destination keyring of `0` searches only `keyring_id` without linking.
     let rc = unsafe {
         syscall(
-            SYS_REQUEST_KEY,
+            SYS_KEYCTL,
+            c_long::from(KEYCTL_SEARCH),
+            keyring_id,
             key_type.as_ptr(),
             desc.as_ptr(),
-            ptr::null::<c_char>(),
-            dest,
+            ZERO_ARG,
         )
     };
     if rc < 0 {
@@ -250,14 +257,18 @@ fn get_key(
         }
         return Err(map_keyutils_errno(err));
     }
-    let Ok(payload_len) = usize::try_from(len_rc) else {
+    let Ok(mut payload_len) = usize::try_from(len_rc) else {
         return Err(KeystoreError::Os(-1));
     };
-    if max_bytes > 0 && payload_len > max_bytes {
-        return Err(KeystoreError::TooLarge { limit: max_bytes });
-    }
-    let mut buf = vec![0_u8; payload_len];
-    if payload_len > 0 {
+
+    for _ in 0..MAX_READ_RETRIES {
+        if max_bytes > 0 && payload_len > max_bytes {
+            return Err(KeystoreError::TooLarge { limit: max_bytes });
+        }
+        if payload_len == 0 {
+            return Ok(Some(SecretBox::new(Box::new(String::new()))));
+        }
+        let mut buf = vec![0_u8; payload_len];
         // SAFETY: `buf` has `payload_len` writable bytes for `KEYCTL_READ`.
         let read_rc = unsafe {
             syscall(
@@ -281,20 +292,26 @@ fn get_key(
             buf.zeroize();
             return Err(KeystoreError::Os(-1));
         };
-        if max_bytes > 0 && actual > max_bytes {
+        if actual > payload_len {
             buf.zeroize();
-            return Err(KeystoreError::TooLarge { limit: max_bytes });
+            payload_len = actual;
+            continue;
         }
-        buf.truncate(actual.min(payload_len));
+        buf.truncate(actual);
+        return match String::from_utf8(buf) {
+            Ok(text) => Ok(Some(SecretBox::new(Box::new(text)))),
+            Err(err) => {
+                let mut raw = err.into_bytes();
+                raw.zeroize();
+                Err(KeystoreError::InvalidUtf8)
+            }
+        };
     }
-    match String::from_utf8(buf) {
-        Ok(text) => Ok(Some(SecretBox::new(Box::new(text)))),
-        Err(err) => {
-            let mut raw = err.into_bytes();
-            raw.zeroize();
-            Err(KeystoreError::InvalidUtf8)
-        }
-    }
+
+    Err(KeystoreError::Io(io::Error::new(
+        io::ErrorKind::Interrupted,
+        "kernel key payload grew concurrently across read retries",
+    )))
 }
 
 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
@@ -311,7 +328,7 @@ fn set_key(
     let desc = key_description(service, account)?;
     let key_type = c"user";
     let payload = secret.as_bytes();
-    let dest = c_long::from(target.raw_id());
+    let keyring_id = c_long::from(target.raw_id());
     let payload_ptr = if payload.is_empty() {
         ptr::null::<c_void>()
     } else {
@@ -326,7 +343,7 @@ fn set_key(
             desc.as_ptr(),
             payload_ptr,
             payload.len(),
-            dest,
+            keyring_id,
         )
     };
     if rc < 0 {

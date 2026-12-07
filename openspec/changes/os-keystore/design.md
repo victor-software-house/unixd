@@ -6,7 +6,7 @@ This design covers [UXD-013][tasks] and extends the [workspace contract][contrac
 
 Persistent OS credential storage lives in [`unixd-secrets`][unixd-secrets] under `unixd_secrets::keystore`, re-exported through `unixd::secrets::keystore`.
 
-1. `unixd-secrets` stays zero-Tokio and adds zero new crate dependencies: macOS uses `Security.framework` and `CoreFoundation` C FFI, Linux `CredentialsDir` uses `std::fs` and `rustix`, and Linux `KeyutilsKeystore` uses direct Linux `syscall` invocations (`add_key`, `request_key`, `keyctl`) on `x86_64` and `aarch64`.
+1. `unixd-secrets` stays zero-Tokio and adds zero new crate dependencies: macOS uses `Security.framework` and `CoreFoundation` C FFI, Linux `CredentialsDir` uses `std::fs` and `rustix`, and Linux `KeyutilsKeystore` uses direct Linux `syscall` invocations (`add_key`, `keyctl`) on `x86_64` and `aarch64`.
 2. Every secret read returns `SecretBox<String>` so callers never receive an unzeroized heap string by accident, and `KeystoreError` never embeds secret values or file contents in `Display` or `Debug`.
 3. Async D-Bus Secret Service clients (such as `oo7`) remain out of `unixd-secrets` so `unixd` never pulls an async D-Bus stack or extra licenses into its zero-Tokio core; Tokio consumers layer an async D-Bus backend in front of `unixd-secrets` when desired.
 
@@ -44,7 +44,7 @@ Persistent OS credential storage lives in [`unixd-secrets`][unixd-secrets] under
    - Caps reads at `DEFAULT_MAX_SECRET_BYTES` (`64 KiB`) before allocation; trims one trailing ASCII newline (`\r\n` or `\n`) and returns `SecretBox<String>`.
    - **Override and disable:** `CredentialsDir::with_max_bytes(limit)` overrides the byte cap (`0` disables the cap); read-only by nature (`set` and `delete` return `KeystoreError::Unavailable`).
 2. **`KeyutilsKeystore` (Linux kernel keyring):**
-   - Uses direct Linux kernel syscalls (`add_key`, `request_key`, `keyctl` with `KEYCTL_READ` and `KEYCTL_UNLINK`) on `x86_64` and `aarch64` against `KeyringTarget::User` (`KEY_SPEC_USER_KEYRING`, default) or `KeyringTarget::Session` (`KEY_SPEC_SESSION_KEYRING`).
+   - Uses direct Linux kernel syscalls (`add_key`, `keyctl` with `KEYCTL_SEARCH`, `KEYCTL_READ`, and `KEYCTL_UNLINK`) on `x86_64` and `aarch64` against `KeyringTarget::User` (`KEY_SPEC_USER_KEYRING`, default) or `KeyringTarget::Session` (`KEY_SPEC_SESSION_KEYRING`), searching strictly the configured keyring with destination `0` so lookups never link keys as a side effect.
    - Encodes key descriptions as `<service>:<account>` (validating non-empty, NUL-free inputs), caps reads at `max_bytes` (default `64 KiB`), and maps `ENOKEY`/`EKEYEXPIRED`/`EKEYREVOKED` to `Ok(None)` on `get` and `Ok(false)` on `delete`, and `ENOSYS`/`EACCES`/`EPERM` to `KeystoreError::Unavailable`.
    - **Override and disable:** `KeyutilsKeystore::with_target(target)` selects user vs session keyring, and `KeyutilsKeystore::with_max_bytes(limit)` overrides or disables (`0`) the read cap.
 

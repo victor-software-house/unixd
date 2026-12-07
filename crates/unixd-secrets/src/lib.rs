@@ -37,7 +37,6 @@ use std::time::Duration;
 use std::{fmt, io, thread};
 
 pub use keystore::{CredentialsDir, DEFAULT_MAX_SECRET_BYTES, Keystore, KeystoreError};
-use secrecy::ExposeSecret as _;
 #[doc(no_inline)]
 pub use secrecy::ExposeSecret;
 #[doc(no_inline)]
