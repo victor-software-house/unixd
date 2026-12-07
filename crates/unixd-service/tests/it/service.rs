@@ -107,8 +107,14 @@ fn systemd_units_render_named_sockets_env_working_dir_and_restart_limits() {
             Environment="PATH=/usr/local/bin:/usr/bin"
         "#}
     );
+}
 
-    // Multi-socket unit set emits distinct FileDescriptorName= units.
+#[cfg(target_os = "linux")]
+#[test]
+fn systemd_units_render_multi_socket_unit_set() {
+    use indoc::indoc;
+
+    let service = Service::new("tether", Protocol::new(1));
     let multi_opts = InstallOptions::new()
         .with_socket_name("rpc")
         .with_extra_socket("mcp", "/run/user/1000/tether/tether-mcp.sock");
@@ -178,6 +184,14 @@ fn systemd_units_render_named_sockets_env_working_dir_and_restart_limits() {
             StandardError=journal
         "#}
     );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn systemd_units_reject_invalid_values() {
+    use indoc::indoc;
+
+    let service = Service::new("tether", Protocol::new(1));
 
     // Duplicate extra socket name is rejected.
     let dup = InstallOptions::new()
@@ -310,6 +324,12 @@ fn launchd_plist_renders_named_sockets_qos_and_transactions() {
         dict.get("StandardErrorPath").unwrap().as_string(),
         Some("/tmp/err.log")
     );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn launchd_plist_renders_custom_qos_multi_sockets_and_sm_status() {
+    let service = Service::new("tether", Protocol::new(1));
 
     // Custom QoS, disabled pressured exit, bundle ID, and multiple named
     // sockets.

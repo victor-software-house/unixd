@@ -25,6 +25,10 @@ pub enum ServiceStatus {
     Unavailable,
 }
 
+#[expect(
+    unsafe_code,
+    reason = "declares Objective-C SMAppService shim C entry points"
+)]
 unsafe extern "C" {
     fn unixd_sm_register_agent(
         plist_name: *const c_char,

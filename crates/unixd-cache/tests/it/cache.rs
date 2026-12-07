@@ -182,7 +182,7 @@ fn unlocked_lookup_keeps_and_locked_lookup_removes_invalid_entries() {
     );
     assert!(!cache.entry_path(&key).exists());
 
-    let other = key("other");
+    let other = crate::common::key("other");
     store(&cache, &other, "other");
     fs::rename(cache.entry_path(&other), cache.entry_path(&key)).unwrap();
     assert_eq!(cache.lookup::<String>(&key).unwrap(), Lookup::Miss);

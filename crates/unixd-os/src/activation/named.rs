@@ -138,6 +138,10 @@ mod macos {
     use super::{ActivatedSocket, ActivationError};
     use crate::socket::verify_activated_socket;
 
+    #[expect(
+        unsafe_code,
+        reason = "declares libSystem launch_activate_socket and free C FFI symbols"
+    )]
     unsafe extern "C" {
         fn launch_activate_socket(
             name: *const c_char,

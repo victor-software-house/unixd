@@ -131,10 +131,10 @@ async fn async_rpc_range_semaphore_bound_and_unified_shutdown() {
 
     // Unified unixd_os::Shutdown wakes and drains the async server promptly.
     shutdown.request();
-    let served = time::timeout(Duration::from_secs(2), task)
+    let done = time::timeout(Duration::from_secs(2), task)
         .await
         .expect("async server drains before timeout");
-    served.expect("async server exits cleanly");
+    done.expect("async server exits cleanly");
 }
 
 #[tokio::test]
@@ -220,8 +220,8 @@ async fn async_rpc_peer_policy_closes_unauthorized_client_with_zero_bytes_writte
     assert_eq!(reply, b"", "unauthorized peer must receive zero bytes");
 
     shutdown.request();
-    let served = time::timeout(Duration::from_secs(2), task)
+    let done = time::timeout(Duration::from_secs(2), task)
         .await
         .expect("async server drains before timeout");
-    served.expect("async server exits cleanly");
+    done.expect("async server exits cleanly");
 }

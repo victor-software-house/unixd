@@ -145,24 +145,25 @@ impl Backend {
         interest: Interest,
     ) -> io::Result<()> {
         let raw = fd.as_raw_fd();
-        let Some(record) = self.fds.get_mut(&raw) else {
+        let Some(record) = self.fds.get(&raw) else {
             return self.register(fd, token, interest);
         };
         if record.token == token && record.interest == interest {
             return Ok(());
         }
         let ident = fd_to_ident(raw)?;
+        let old_token = record.token;
         let key = record.key;
         let prev = record.interest;
         let mut changes = Vec::with_capacity(2);
 
-        if interest.contains_read() && (!prev.contains_read() || record.token != token) {
+        if interest.contains_read() && (!prev.contains_read() || old_token != token) {
             changes.push(kevent_entry(ident, EVFILT_READ, EV_ADD | EV_ENABLE, 0, key));
         } else if !interest.contains_read() && prev.contains_read() {
             changes.push(kevent_entry(ident, EVFILT_READ, EV_DELETE, 0, key));
         }
 
-        if interest.contains_write() && (!prev.contains_write() || record.token != token) {
+        if interest.contains_write() && (!prev.contains_write() || old_token != token) {
             changes.push(kevent_entry(
                 ident,
                 EVFILT_WRITE,
@@ -175,8 +176,10 @@ impl Backend {
         }
 
         self.apply_changes(&changes)?;
-        record.token = token;
-        record.interest = interest;
+        if let Some(record) = self.fds.get_mut(&raw) {
+            record.token = token;
+            record.interest = interest;
+        }
         self.sources.insert(key, Source::Fd(token));
         Ok(())
     }
