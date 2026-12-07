@@ -71,6 +71,11 @@ pub struct Lifecycle {
     /// Ask the platform allocator to return freed pages to the OS when the
     /// daemon enters an idle state. `true` by default.
     pub reclaim_on_idle: bool,
+    /// Register kernel memory-pressure notifications (macOS
+    /// `EVFILT_MEMORYSTATUS`) and reclaim freed heap pages on warn or critical
+    /// pressure. `true` by default; setting `false` skips pressure
+    /// registration.
+    pub reclaim_on_pressure: bool,
 }
 
 impl Default for Lifecycle {
@@ -79,6 +84,7 @@ impl Default for Lifecycle {
             idle_timeout: Duration::from_mins(10),
             drain_timeout: Duration::from_secs(5),
             reclaim_on_idle: true,
+            reclaim_on_pressure: true,
         }
     }
 }

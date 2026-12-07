@@ -25,7 +25,7 @@ docs/design/
 ## Rules
 
 1. **Zero async runtime outside `unixd-tokio`.**
-   `unixd-os`, `unixd-protocol`, `unixd-cache`, `unixd-service`, `unixd-secrets`, and default `unixd` must never depend on Tokio, and client-only `unixd` must never pull `signal-hook`.
+   `unixd-os`, `unixd-protocol`, `unixd-cache`, `unixd-service`, `unixd-secrets`, and default `unixd` must never depend on Tokio, and no crate in the workspace may depend on `signal-hook`.
    `cargo-deny` `wrappers` and `mise run check:runtime-free` enforce these boundaries.
 2. **`unsafe` is denied** at the workspace level; isolated OS FFI wrappers carry item-level `#[expect(unsafe_code, reason = "...")]` and `// SAFETY:` comments inside `unixd-os`.
    Every lint group is denied, including `print_stdout` and `print_stderr`.

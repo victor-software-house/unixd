@@ -166,6 +166,10 @@ fn limits_and_lifecycle_deserialize_friendly_durations_and_reject_unknown() {
     assert_eq!(lifecycle.idle_timeout, Duration::from_mins(5));
     assert_eq!(lifecycle.drain_timeout, Duration::from_secs(3));
     assert!(!lifecycle.reclaim_on_idle);
+    assert!(lifecycle.reclaim_on_pressure);
+
+    let no_pressure: Lifecycle = serde_json::from_str(r#"{"reclaim_on_pressure":false}"#).unwrap();
+    assert!(!no_pressure.reclaim_on_pressure);
 
     let bad: Result<Limits, _> = serde_json::from_str(r#"{"unknown_field":1}"#);
     let _ = bad.unwrap_err();

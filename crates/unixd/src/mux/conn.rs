@@ -43,6 +43,7 @@ pub(crate) struct Conn<C> {
     pub(crate) buffer: FrameBuffer<C>,
     pub(crate) phase: Phase,
     pub(crate) closed: bool,
+    pub(crate) want_write: bool,
 }
 
 impl<C: FrameCodec> Conn<C> {
@@ -58,6 +59,7 @@ impl<C: FrameCodec> Conn<C> {
                 accepted_at: Instant::now(),
             },
             closed: false,
+            want_write: false,
         }
     }
 }

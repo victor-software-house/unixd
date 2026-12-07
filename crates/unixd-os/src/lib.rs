@@ -25,6 +25,9 @@
 //!   [`clock::ManualClock`].
 //! - [`duration`]: zero-dependency human-friendly duration parser (`30d`,
 //!   `24h`, `10m`, `500ms`, `0s`).
+//! - [`events`]: zero-Tokio native kernel event loop (`kqueue(2)` on macOS,
+//!   `epoll(7)` on Linux) with readiness, kernel signals, atomic-rename file
+//!   watching, process exit watching, and macOS memory-pressure reclamation.
 //! - [`hardening`]: `RLIMIT_CORE = 0`, Linux `PR_SET_DUMPABLE = 0`, opt-in
 //!   macOS `PT_DENY_ATTACH`, macOS `kern.maxfilesperproc`, and session
 //!   detachment.
@@ -49,6 +52,8 @@
 
 pub mod clock;
 pub mod duration;
+#[path = "events/poller.rs"]
+pub mod events;
 pub mod hardening;
 pub mod identity;
 pub mod lock;

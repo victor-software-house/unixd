@@ -138,6 +138,7 @@ fn rpc_range_faults_timeout_and_cache_equivalence() {
                     idle_timeout: Duration::ZERO,
                     drain_timeout: Duration::from_secs(2),
                     reclaim_on_idle: false,
+                    reclaim_on_pressure: false,
                 },
                 &server_shutdown,
             )
@@ -220,6 +221,7 @@ fn rpc_peer_policy_closes_unauthorized_client_with_zero_bytes_written() {
                     idle_timeout: Duration::ZERO,
                     drain_timeout: Duration::from_secs(1),
                     reclaim_on_idle: false,
+                    reclaim_on_pressure: false,
                 },
                 &server_shutdown,
             )

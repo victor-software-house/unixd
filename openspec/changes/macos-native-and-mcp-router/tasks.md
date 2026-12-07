@@ -12,9 +12,9 @@ Compile, format, lint, and test checks run in PR CI on Linux and macOS runners.
 
 ## 2. Native kernel event loop (`unixd-os` and `unixd`)
 
-- [ ] 2.1 Add `unixd_os::events::Poller` (`kqueue(2)` on macOS, `epoll(7)` on Linux) with readiness, `EVFILT_SIGNAL`/`signalfd`, `EVFILT_VNODE` (`O_EVTONLY`)/`inotify` file watch, `EVFILT_PROC`/`pidfd` exit watch, and macOS `EVFILT_MEMORYSTATUS` pressure callbacks.
+- [x] 2.1 Add `unixd_os::events::Poller` (`kqueue(2)` on macOS, `epoll(7)` on Linux) with readiness, `EVFILT_SIGNAL`/`signalfd`, `EVFILT_VNODE` (`O_EVTONLY`)/`inotify` file watch, `EVFILT_PROC`/`pidfd` exit watch, and macOS `EVFILT_MEMORYSTATUS` pressure callbacks.
   Verify: tests prove atomic-rename file watch delivery, child exit watch, signal delivery, and pressure reclaim hook.
-- [ ] 2.2 Switch [`unixd`][unixd-crate] `Mux` and `Signal` onto `unixd_os::events::Poller` and drop `signal-hook` from `Cargo.toml` and `deny.toml`.
+- [x] 2.2 Switch [`unixd`][unixd-crate] `Mux` and `Signal` onto `unixd_os::events::Poller` and drop `signal-hook` from `Cargo.toml` and `deny.toml`.
   Verify: all existing `unixd` mux, rpc, single-flight, and shutdown tests pass in CI with zero `signal-hook` dependency.
 
 ## 3. Native activation and dual-slot upgrades (`unixd-service` and `unixd`)

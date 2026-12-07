@@ -154,6 +154,7 @@ fn mux_round_trip_reentrant_send_matching_pipelined_welcome_and_idle() {
             idle_timeout: Duration::ZERO,
             drain_timeout: Duration::from_secs(2),
             reclaim_on_idle: true,
+            reclaim_on_pressure: false,
         },
         shutdown.clone(),
     )
@@ -259,6 +260,7 @@ fn slow_client_beside_idle_client_does_not_livelock_and_coalescing_works() {
             idle_timeout: Duration::ZERO,
             drain_timeout: Duration::from_secs(2),
             reclaim_on_idle: false,
+            reclaim_on_pressure: false,
         },
         shutdown.clone(),
     )
@@ -359,6 +361,7 @@ fn mux_rejects_peer_uid_mismatch_oversize_and_protocol_mismatches() {
             idle_timeout: Duration::ZERO,
             drain_timeout: Duration::from_secs(1),
             reclaim_on_idle: false,
+            reclaim_on_pressure: false,
         },
         shutdown.clone(),
     )
@@ -394,6 +397,7 @@ fn mux_rejects_peer_uid_mismatch_oversize_and_protocol_mismatches() {
             idle_timeout: Duration::ZERO,
             drain_timeout: Duration::from_secs(1),
             reclaim_on_idle: false,
+            reclaim_on_pressure: false,
         },
         shutdown2.clone(),
     )
@@ -438,6 +442,7 @@ fn mux_drains_on_sigterm_and_exits_after_idle_timeout() {
             idle_timeout: Duration::from_millis(100),
             drain_timeout: Duration::from_secs(1),
             reclaim_on_idle: false,
+            reclaim_on_pressure: false,
         },
         Shutdown::new(),
     )
@@ -457,6 +462,7 @@ fn mux_drains_on_sigterm_and_exits_after_idle_timeout() {
             idle_timeout: Duration::ZERO,
             drain_timeout: Duration::from_secs(1),
             reclaim_on_idle: false,
+            reclaim_on_pressure: false,
         },
         Shutdown::new(),
     )
@@ -509,6 +515,7 @@ fn reconnecting_link_stops_on_callback_false_and_wakes_immediately_from_backoff(
             idle_timeout: Duration::ZERO,
             drain_timeout: Duration::from_secs(1),
             reclaim_on_idle: false,
+            reclaim_on_pressure: false,
         },
         shutdown.clone(),
     )
@@ -582,6 +589,7 @@ fn reconnecting_link_close_and_join_from_deliver_does_not_deadlock() {
             idle_timeout: Duration::ZERO,
             drain_timeout: Duration::from_secs(1),
             reclaim_on_idle: false,
+            reclaim_on_pressure: false,
         },
         shutdown.clone(),
     )
