@@ -14,6 +14,7 @@ use std::{fmt, thread};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::value::RawValue;
+use unixd_os::activity::ActivityTransaction;
 use unixd_os::events::{Event, EventKind, Interest, KernelSignal, Poller, Token};
 use unixd_os::identity::{PeerPolicy, authorize_peer};
 use unixd_os::memory;
@@ -417,6 +418,7 @@ fn serve_one<H: RpcHandler>(
     limits: Limits,
     peer_policy: &PeerPolicy,
 ) {
+    let _activity = ActivityTransaction::begin();
     if authorize_peer(&stream, peer_policy).is_err() {
         #[cfg(feature = "tracing")]
         tracing::debug!("unixd.rpc.peer_rejected");

@@ -108,6 +108,12 @@ pub use unixd_cache as cache;
 #[doc(no_inline)]
 pub use unixd_os as os;
 #[doc(no_inline)]
+pub use unixd_os::activation::{
+    ActivatedSocket, ActivationError, activate_named_socket, activate_named_sockets,
+};
+#[doc(no_inline)]
+pub use unixd_os::activity::ActivityTransaction;
+#[doc(no_inline)]
 pub use unixd_os::events::{
     Event, EventKind, Interest, KernelSignal, MemoryPressureLevel, Poller, Readiness, Token,
     WatchId, WatchOptions,
@@ -116,7 +122,8 @@ pub use unixd_os::events::{
 pub use unixd_os::hardening::{deny_debugger_attach, harden_process, raise_nofile_limit};
 #[doc(no_inline)]
 pub use unixd_os::identity::{
-    PeerAuthError, PeerIdentity, PeerPolicy, authorize_peer, peer_identity,
+    BinaryStatus, PeerAuthError, PeerIdentity, PeerPolicy, authorize_peer, check_process_binary,
+    peer_identity,
 };
 #[doc(no_inline)]
 pub use unixd_os::lock::{InstanceLock, LockError, StartLock};

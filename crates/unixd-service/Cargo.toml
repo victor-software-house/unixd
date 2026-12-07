@@ -1,7 +1,7 @@
 [package]
 name = "unixd-service"
 version.workspace = true
-description = "Service-manager unit installation (launchd and systemd --user) with explicit environment variables and verified stdin socket activation"
+description = "Service-manager unit installation (launchd and systemd --user), named socket activation, SMAppService bundled agents, and dual-slot upgrade handoff"
 keywords = ["launchd", "systemd", "socket-activation", "daemon", "service"]
 categories = ["os::unix-apis", "config"]
 edition.workspace = true
@@ -13,6 +13,11 @@ autotests = false
 [package.metadata.docs.rs]
 all-features = true
 rustdoc-args = ["--cap-lints", "warn"]
+
+# cargo-machete does not scan target-scoped build-dependencies in build.rs;
+# Cargo's workspace `unused_dependencies` lint still enforces usage on macOS.
+[package.metadata.cargo-machete]
+ignored = ["cc"]
 
 [[test]]
 name = "it"
@@ -35,3 +40,9 @@ indoc.workspace = true
 [target.'cfg(target_os = "macos")'.dependencies]
 plist.workspace = true
 serde = { workspace = true, features = ["derive"] }
+
+[target.'cfg(target_os = "macos")'.build-dependencies]
+cc.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

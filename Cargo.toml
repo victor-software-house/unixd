@@ -20,6 +20,7 @@ repository = "https://github.com/victor-software-house/unixd"
 # Every dependency declared once with default-features = false; members write
 # `workspace = true` and opt into only the features they call.
 [workspace.dependencies]
+cc = { version = "1.13.0", default-features = false }
 document-features = "0.2.12"
 indoc = { version = "2.0.8", default-features = false }
 memchr = { version = "2.8.3", default-features = false, features = ["std"] }

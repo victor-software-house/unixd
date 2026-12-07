@@ -21,6 +21,10 @@
 //!
 //! ## Modules
 //!
+//! - [`activation`]: named `launch_activate_socket` and `LISTEN_FDNAMES` socket
+//!   adoption without reading stdin.
+//! - [`activity`]: RAII [`activity::ActivityTransaction`] (`xpc_transaction_*`
+//!   on macOS) so `launchd` pressured exit never kills in-flight work.
 //! - [`clock`]: [`clock::Clock`], [`clock::SystemClock`], and deterministic
 //!   [`clock::ManualClock`].
 //! - [`duration`]: zero-dependency human-friendly duration parser (`30d`,
@@ -50,6 +54,8 @@
 #![doc = document_features::document_features!()]
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
+pub mod activation;
+pub mod activity;
 pub mod clock;
 pub mod duration;
 #[path = "events/poller.rs"]

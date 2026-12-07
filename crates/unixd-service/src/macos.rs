@@ -10,7 +10,14 @@ use serde::Serialize;
 use unixd_os::identity::own_uid;
 use unixd_os::private::{ensure_private_dir, remove_if_present};
 
-use crate::{InstallError, InstallOptions, Service, absolute_env, run};
+use crate::sm_app_service::{ServiceStatus, legacy_plist_status};
+use crate::{
+    InstallError, InstallOptions, ProcessType, Service, absolute_env, check_socket_name, run,
+};
+
+const fn is_false(value: &bool) -> bool {
+    !*value
+}
 
 #[derive(Serialize)]
 struct Agent<'a> {
@@ -19,11 +26,20 @@ struct Agent<'a> {
     #[serde(rename = "ProgramArguments")]
     program_arguments: Vec<&'a str>,
     #[serde(rename = "Sockets")]
-    sockets: Sockets<'a>,
-    #[serde(rename = "inetdCompatibility")]
-    inetd_compatibility: Inetd,
+    sockets: BTreeMap<&'a str, Listener<'a>>,
     #[serde(rename = "ThrottleInterval")]
     throttle_interval: u32,
+    #[serde(rename = "ProcessType", skip_serializing_if = "Option::is_none")]
+    process_type: Option<&'a str>,
+    #[serde(rename = "EnablePressuredExit", skip_serializing_if = "is_false")]
+    enable_pressured_exit: bool,
+    #[serde(rename = "EnableTransactions", skip_serializing_if = "is_false")]
+    enable_transactions: bool,
+    #[serde(
+        rename = "AssociatedBundleIdentifiers",
+        skip_serializing_if = "<[String]>::is_empty"
+    )]
+    associated_bundle_identifiers: &'a [String],
     #[serde(rename = "WorkingDirectory", skip_serializing_if = "Option::is_none")]
     working_dir: Option<&'a str>,
     #[serde(rename = "StandardOutPath", skip_serializing_if = "Option::is_none")]
@@ -38,23 +54,13 @@ struct Agent<'a> {
 }
 
 #[derive(Serialize)]
-struct Sockets<'a> {
-    #[serde(rename = "Listener")]
-    listener: Listener<'a>,
-}
-
-#[derive(Serialize)]
 struct Listener<'a> {
+    #[serde(rename = "SockFamily")]
+    family: &'static str,
     #[serde(rename = "SockPathName")]
     path: &'a str,
     #[serde(rename = "SockPathMode")]
     mode: u32,
-}
-
-#[derive(Serialize)]
-struct Inetd {
-    #[serde(rename = "Wait")]
-    wait: bool,
 }
 
 pub(crate) fn socket_dir(name: &str) -> Result<PathBuf, InstallError> {
@@ -121,20 +127,42 @@ fn build_agent<'a>(
                 .ok_or_else(|| InstallError::NotUnicode(word.to_owned()))
         })
         .collect::<Result<Vec<_>, _>>()?;
+    check_socket_name(&options.socket_name)?;
+    let mut sockets = BTreeMap::new();
+    sockets.insert(
+        options.socket_name.as_str(),
+        Listener {
+            family: "Unix",
+            path: path_str(socket)?,
+            mode: 0o600,
+        },
+    );
+    for (name, extra_path) in &options.extra_sockets {
+        check_socket_name(name)?;
+        if name == &options.socket_name {
+            return Err(InstallError::InvalidUnitValue("Sockets".to_owned()));
+        }
+        sockets.insert(
+            name.as_str(),
+            Listener {
+                family: "Unix",
+                path: path_str(extra_path)?,
+                mode: 0o600,
+            },
+        );
+    }
     let working_dir = options.working_dir.as_deref().map(path_str).transpose()?;
     let stdout_path = options.stdout_log.as_deref().map(path_str).transpose()?;
     let stderr_path = options.stderr_log.as_deref().map(path_str).transpose()?;
     Ok(Agent {
         label,
         program_arguments,
-        sockets: Sockets {
-            listener: Listener {
-                path: path_str(socket)?,
-                mode: 0o600,
-            },
-        },
-        inetd_compatibility: Inetd { wait: true },
+        sockets,
         throttle_interval: 1,
+        process_type: options.process_type.map(ProcessType::as_str),
+        enable_pressured_exit: options.pressured_exit,
+        enable_transactions: options.pressured_exit,
+        associated_bundle_identifiers: &options.associated_bundle_identifiers,
         working_dir,
         stdout_path,
         stderr_path,
@@ -167,17 +195,34 @@ pub(crate) fn install(
     if let Some(dir) = socket.parent() {
         ensure_private_dir(dir)?;
     }
+    for extra_path in options.extra_sockets.values() {
+        if let Some(dir) = extra_path.parent() {
+            ensure_private_dir(dir)?;
+        }
+    }
     let plist = plist_path(service)?;
     if let Some(dir) = plist.parent() {
         fs::create_dir_all(dir)?;
     }
     fs::write(&plist, xml)?;
     bootout(service)?;
-    run(Command::new("launchctl")
+    if let Err(error) = run(Command::new("launchctl")
         .arg("bootstrap")
         .arg(domain())
-        .arg(&plist))?;
-    await_socket(socket)
+        .arg(&plist))
+    {
+        if legacy_plist_status(&plist) == ServiceStatus::RequiresApproval {
+            return Err(InstallError::ApprovalRequired {
+                label: service.label(),
+            });
+        }
+        return Err(error);
+    }
+    await_socket(socket)?;
+    for extra_path in options.extra_sockets.values() {
+        await_socket(extra_path)?;
+    }
+    Ok(())
 }
 
 fn await_socket(socket: &Path) -> Result<(), InstallError> {

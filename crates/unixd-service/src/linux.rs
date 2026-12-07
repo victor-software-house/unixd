@@ -7,7 +7,7 @@ use std::process::Command;
 use indoc::formatdoc;
 use unixd_os::private::{ensure_private_dir, remove_if_present};
 
-use crate::{InstallError, InstallOptions, Service, absolute_env, run};
+use crate::{InstallError, InstallOptions, Service, absolute_env, check_socket_name, run};
 
 pub(crate) fn socket_dir(name: &str) -> Result<PathBuf, InstallError> {
     Ok(absolute_env("XDG_RUNTIME_DIR")?.join(name))
@@ -109,27 +109,26 @@ fn os_str_utf8(word: &OsStr) -> Result<&str, InstallError> {
         .ok_or_else(|| InstallError::NotUnicode(word.to_owned()))
 }
 
-pub(crate) fn render_units(
-    service: &Service,
+fn render_socket_unit(
+    label: &str,
+    fd_name: &str,
     socket: &Path,
-    program: &Path,
-    args: &[OsString],
-    options: &InstallOptions,
-) -> Result<(String, String), InstallError> {
-    let label = service.label();
-    check_label(&label)?;
-    let mut exec = quote_exec_arg(os_str_utf8(program.as_os_str())?)?;
-    for arg in args {
-        exec.push(' ');
-        exec.push_str(&quote_exec_arg(os_str_utf8(arg.as_os_str())?)?);
-    }
+    explicit_service: bool,
+) -> Result<String, InstallError> {
+    check_socket_name(fd_name)?;
     let socket_str = escape_unit_path("ListenStream", socket)?;
-    let socket_unit = formatdoc! {"
+    let service_line = if explicit_service {
+        format!("Service={label}.service\n")
+    } else {
+        String::new()
+    };
+    Ok(formatdoc! {"
         [Unit]
-        Description={label} socket
+        Description={label} ({fd_name}) socket
 
         [Socket]
-        ListenStream={socket_str}
+        {service_line}ListenStream={socket_str}
+        FileDescriptorName={fd_name}
         SocketMode=0600
         DirectoryMode=0700
         Accept=no
@@ -138,17 +137,57 @@ pub(crate) fn render_units(
 
         [Install]
         WantedBy=sockets.target
-    "};
+    "})
+}
+
+pub(crate) fn render_unit_set(
+    service: &Service,
+    socket: &Path,
+    program: &Path,
+    args: &[OsString],
+    options: &InstallOptions,
+) -> Result<(Vec<(String, String)>, String), InstallError> {
+    let label = service.label();
+    check_label(&label)?;
+    let mut exec = quote_exec_arg(os_str_utf8(program.as_os_str())?)?;
+    for arg in args {
+        exec.push(' ');
+        exec.push_str(&quote_exec_arg(os_str_utf8(arg.as_os_str())?)?);
+    }
+
+    let primary_name = format!("{label}.socket");
+    let primary_body = render_socket_unit(&label, &options.socket_name, socket, false)?;
+    let mut socket_units = vec![(primary_name, primary_body)];
+
+    for (fd_name, extra_path) in &options.extra_sockets {
+        if fd_name == &options.socket_name {
+            return Err(InstallError::InvalidUnitValue(
+                "FileDescriptorName".to_owned(),
+            ));
+        }
+        let unit_stem = format!("{label}-{fd_name}");
+        check_label(&unit_stem)?;
+        let unit_file = format!("{unit_stem}.socket");
+        let unit_body = render_socket_unit(&label, fd_name, extra_path, true)?;
+        socket_units.push((unit_file, unit_body));
+    }
+
+    let socket_unit_names: Vec<&str> = socket_units
+        .iter()
+        .map(|(file_name, _)| file_name.as_str())
+        .collect();
+    let requires_list = socket_unit_names.join(" ");
+
     let mut service_unit = formatdoc! {"
         [Unit]
         Description={label}
-        Requires={label}.socket
+        Requires={requires_list}
+        After={requires_list}
         StartLimitIntervalSec=10
         StartLimitBurst=100
 
         [Service]
         ExecStart={exec}
-        StandardInput=socket
         StandardOutput=journal
         StandardError=journal
     "};
@@ -160,7 +199,24 @@ pub(crate) fn render_units(
         let escaped = quote_env_pair(key, value)?;
         let _ = writeln!(service_unit, "Environment={escaped}");
     }
-    Ok((socket_unit, service_unit))
+    Ok((socket_units, service_unit))
+}
+
+pub(crate) fn render_units(
+    service: &Service,
+    socket: &Path,
+    program: &Path,
+    args: &[OsString],
+    options: &InstallOptions,
+) -> Result<(String, String), InstallError> {
+    let (mut socket_units, service_unit) =
+        render_unit_set(service, socket, program, args, options)?;
+    let primary = socket_units
+        .drain(..)
+        .next()
+        .map(|(_, body)| body)
+        .unwrap_or_default();
+    Ok((primary, service_unit))
 }
 
 pub(crate) fn install(
@@ -170,20 +226,29 @@ pub(crate) fn install(
     args: &[OsString],
     options: &InstallOptions,
 ) -> Result<(), InstallError> {
-    let (socket_unit, service_unit) = render_units(service, socket, program, args, options)?;
+    let (socket_units, service_unit) = render_unit_set(service, socket, program, args, options)?;
     if let Some(dir) = socket.parent() {
         ensure_private_dir(dir)?;
+    }
+    for extra_path in options.extra_sockets.values() {
+        if let Some(dir) = extra_path.parent() {
+            ensure_private_dir(dir)?;
+        }
     }
     let label = service.label();
     let units = unit_dir()?;
     fs::create_dir_all(&units)?;
-    fs::write(units.join(format!("{label}.socket")), socket_unit)?;
+    for (file_name, body) in &socket_units {
+        fs::write(units.join(file_name), body)?;
+    }
     fs::write(units.join(format!("{label}.service")), service_unit)?;
     run(systemctl().arg("daemon-reload"))?;
-    run(systemctl()
-        .arg("enable")
-        .arg("--now")
-        .arg(format!("{label}.socket")))?;
+    let mut enable = systemctl();
+    enable.arg("enable").arg("--now");
+    for (file_name, _) in &socket_units {
+        enable.arg(file_name);
+    }
+    run(&mut enable)?;
     let active = systemctl()
         .arg("is-active")
         .arg("--quiet")
@@ -199,15 +264,32 @@ pub(crate) fn install(
 pub(crate) fn uninstall(service: &Service) -> Result<(), InstallError> {
     let label = service.label();
     let units = unit_dir()?;
-    let socket_unit = units.join(format!("{label}.socket"));
-    if socket_unit.exists() {
-        run(systemctl()
-            .arg("disable")
-            .arg("--now")
-            .arg(format!("{label}.socket"))
-            .arg(format!("{label}.service")))?;
+    let primary_socket = format!("{label}.socket");
+    let extra_prefix = format!("{label}-");
+    let mut matching_sockets = Vec::new();
+    if let Ok(entries) = fs::read_dir(&units) {
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            if let Some(text) = name.to_str()
+                && (text == primary_socket
+                    || (text.starts_with(&extra_prefix) && text.ends_with(".socket")))
+            {
+                matching_sockets.push(text.to_owned());
+            }
+        }
     }
-    remove_if_present(&socket_unit)?;
+    if !matching_sockets.is_empty() {
+        let mut disable = systemctl();
+        disable.arg("disable").arg("--now");
+        for sock_unit in &matching_sockets {
+            disable.arg(sock_unit);
+        }
+        disable.arg(format!("{label}.service"));
+        run(&mut disable)?;
+    }
+    for sock_unit in &matching_sockets {
+        remove_if_present(&units.join(sock_unit))?;
+    }
     remove_if_present(&units.join(format!("{label}.service")))?;
     remove_if_present(&service.socket_path()?)?;
     run(systemctl().arg("daemon-reload"))

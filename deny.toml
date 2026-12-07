@@ -34,6 +34,7 @@ deny = [
     { crate = "tokio-util", wrappers = ["unixd-tokio"], reason = "only unixd-tokio may depend on tokio-util" },
     { crate = "secrecy", wrappers = ["unixd-secrets"], reason = "only unixd-secrets may depend on secrecy" },
     { crate = "plist", wrappers = ["unixd-service"], reason = "only unixd-service may depend on plist" },
+    { crate = "cc", wrappers = ["unixd-service"], reason = "only unixd-service compiles the macOS SMAppService Objective-C shim" },
     { crate = "indoc", wrappers = ["unixd-service"], reason = "only unixd-service may depend on indoc" },
     { crate = "sha2", wrappers = ["unixd-cache"], reason = "only unixd-cache may depend on sha2" },
     { crate = "signal-hook", reason = "unixd uses native kqueue EVFILT_SIGNAL and Linux signalfd through unixd-os::events::Poller" },

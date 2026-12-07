@@ -198,3 +198,17 @@ fn auto_start_converges_concurrent_clients_on_one_daemon() {
         message: String::new(),
     };
 }
+
+#[test]
+fn named_activation_source_reports_not_activated_outside_service_manager() {
+    let single = ListenerSource::activated_named("rpc").bind();
+    assert!(
+        matches!(single, Err(StartupError::NotActivated)),
+        "expected NotActivated for ActivatedNamed, got {single:?}"
+    );
+    let set = ListenerSource::bind_named_set(&["rpc", "mcp"]);
+    assert!(
+        matches!(set, Err(StartupError::NotActivated)),
+        "expected NotActivated for bind_named_set, got {set:?}"
+    );
+}

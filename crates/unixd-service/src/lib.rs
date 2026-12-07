@@ -1,8 +1,10 @@
 //! Service-manager unit installation for `launchd` (macOS) and
-//! `systemd --user` (Linux), plus verified stdin socket activation.
+//! `systemd --user` (Linux), named socket activation (`launch_activate_socket`
+//! and `LISTEN_FDNAMES`), bundled macOS `SMAppService` agents, and
+//! zero-downtime dual-slot upgrade handoff.
 //!
-//! `unixd-service` requires no async runtime and isolates `plist` (macOS) and
-//! `indoc` (Linux) from runtime socket code.
+//! `unixd-service` requires no async runtime and isolates `plist` /
+//! `SMAppService` (macOS) and `indoc` (Linux) from runtime socket code.
 //!
 //! ## Quick start
 //!
@@ -22,10 +24,14 @@
 #![doc = document_features::document_features!()]
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
+pub mod handoff;
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(target_os = "macos")]
+#[cfg_attr(docsrs, doc(cfg(target_os = "macos")))]
+pub mod sm_app_service;
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -36,16 +42,33 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus};
 use std::{env, error, fmt, fs, io};
 
+pub use handoff::{
+    HandoffOptions, HandoffOutcome, Slot, SlotController, active_slot, atomic_swap_symlink,
+    upgrade_handoff,
+};
 #[cfg(target_os = "linux")]
 use linux as platform;
 #[cfg(target_os = "macos")]
 use macos as platform;
+#[cfg(target_os = "macos")]
+#[cfg_attr(docsrs, doc(cfg(target_os = "macos")))]
+pub use sm_app_service::{
+    ServiceStatus, bundled_agent_status, legacy_plist_status, register_bundled_agent,
+    unregister_bundled_agent,
+};
+use unixd_os::activation::activate_named_sockets;
+pub use unixd_os::activation::{ActivatedSocket, ActivationError};
 use unixd_os::hardening::raise_nofile_limit;
 use unixd_os::private::PathError;
 use unixd_os::runtime::MAX_SOCKET_PATH;
 use unixd_os::socket::verify_activated_socket;
 #[doc(no_inline)]
 pub use unixd_protocol::Protocol;
+
+/// Default logical socket name used when [`InstallOptions::socket_name`] is not
+/// overridden (`Sockets` dictionary key on macOS, `FileDescriptorName=` on
+/// Linux).
+pub const DEFAULT_SOCKET_NAME: &str = "Listener";
 
 /// A daemon's service-manager identity: its short name and [`Protocol`].
 ///
@@ -66,11 +89,30 @@ impl Service {
         }
     }
 
+    /// Returns the service's base name.
+    #[must_use]
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// Returns the service's protocol version.
+    #[must_use]
+    pub const fn protocol(&self) -> Protocol {
+        self.protocol
+    }
+
     /// Returns `<name>-v<protocol>`, used as the `launchd` label, the
     /// `systemd` unit stem, and the socket file stem.
     #[must_use]
     pub fn label(&self) -> String {
         format!("{}-{}", self.name, self.protocol)
+    }
+
+    /// Returns a derived [`Service`] scoped to `slot` (`<name>-slot-a` or
+    /// `<name>-slot-b`) for dual-slot zero-downtime upgrades.
+    #[must_use]
+    pub fn for_slot(&self, slot: Slot) -> Self {
+        Self::new(format!("{}-{}", self.name, slot.suffix()), self.protocol)
     }
 
     /// Directory holding the service manager's listening socket:
@@ -96,8 +138,34 @@ impl Service {
     }
 }
 
+/// macOS `launchd` `ProcessType` QoS class.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ProcessType {
+    /// Interactive QoS (`Interactive` — default so macOS does not throttle
+    /// user-facing local daemons).
+    #[default]
+    Interactive,
+    /// Standard QoS (`Standard`).
+    Standard,
+    /// Background low-priority QoS (`Background`).
+    Background,
+}
+
+impl ProcessType {
+    /// Returns the `launchd.plist(5)` `ProcessType` string value.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Interactive => "Interactive",
+            Self::Standard => "Standard",
+            Self::Background => "Background",
+        }
+    }
+}
+
 /// Optional settings for [`install`].
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InstallOptions {
     /// Optional stdout log file path (`StandardOutPath` on macOS).
     pub stdout_log: Option<PathBuf>,
@@ -108,14 +176,46 @@ pub struct InstallOptions {
     /// Explicit environment variables injected into the service unit
     /// (`EnvironmentVariables` on macOS, `Environment=` on Linux).
     pub env: BTreeMap<String, String>,
+    /// macOS `launchd` `ProcessType` QoS key (defaults to
+    /// `Some(ProcessType::Interactive)`).
+    pub process_type: Option<ProcessType>,
+    /// Whether to emit `EnablePressuredExit = true` and
+    /// `EnableTransactions = true` on macOS (defaults to `true`).
+    pub pressured_exit: bool,
+    /// Optional `AssociatedBundleIdentifiers` entries for macOS Login Items
+    /// attribution.
+    pub associated_bundle_identifiers: Vec<String>,
+    /// Logical name of the primary listening socket (`Sockets` key on macOS,
+    /// `FileDescriptorName=` on Linux; defaults to [`DEFAULT_SOCKET_NAME`]).
+    pub socket_name: String,
+    /// Additional named sockets installed beside the primary socket (for
+    /// example an `mcp` socket alongside `rpc`).
+    pub extra_sockets: BTreeMap<String, PathBuf>,
+}
+
+impl Default for InstallOptions {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl InstallOptions {
-    /// Creates default install options with no log files, working directory,
-    /// or extra environment variables.
+    /// Creates default install options with macOS `ProcessType = Interactive`,
+    /// `EnablePressuredExit = true`, `EnableTransactions = true`, and primary
+    /// socket name [`DEFAULT_SOCKET_NAME`].
     #[must_use]
     pub fn new() -> Self {
-        Self::default()
+        Self {
+            stdout_log: None,
+            stderr_log: None,
+            working_dir: None,
+            env: BTreeMap::new(),
+            process_type: Some(ProcessType::Interactive),
+            pressured_exit: true,
+            associated_bundle_identifiers: Vec::new(),
+            socket_name: DEFAULT_SOCKET_NAME.to_owned(),
+            extra_sockets: BTreeMap::new(),
+        }
     }
 
     /// Sets the stdout log file path.
@@ -136,6 +236,50 @@ impl InstallOptions {
     #[must_use]
     pub fn with_working_dir(mut self, path: impl Into<PathBuf>) -> Self {
         self.working_dir = Some(path.into());
+        self
+    }
+
+    /// Overrides the macOS `launchd` `ProcessType` QoS class.
+    #[must_use]
+    pub const fn with_process_type(mut self, process_type: ProcessType) -> Self {
+        self.process_type = Some(process_type);
+        self
+    }
+
+    /// Omits `ProcessType` from the macOS plist so `launchd` uses its own
+    /// default.
+    #[must_use]
+    pub const fn without_process_type(mut self) -> Self {
+        self.process_type = None;
+        self
+    }
+
+    /// Enables or disables `EnablePressuredExit` and `EnableTransactions` on
+    /// macOS.
+    #[must_use]
+    pub const fn with_pressured_exit(mut self, enabled: bool) -> Self {
+        self.pressured_exit = enabled;
+        self
+    }
+
+    /// Appends a bundle identifier to `AssociatedBundleIdentifiers` on macOS.
+    #[must_use]
+    pub fn with_associated_bundle_id(mut self, bundle_id: impl Into<String>) -> Self {
+        self.associated_bundle_identifiers.push(bundle_id.into());
+        self
+    }
+
+    /// Overrides the logical name of the primary socket.
+    #[must_use]
+    pub fn with_socket_name(mut self, name: impl Into<String>) -> Self {
+        self.socket_name = name.into();
+        self
+    }
+
+    /// Adds an additional named socket beside the primary socket.
+    #[must_use]
+    pub fn with_extra_socket(mut self, name: impl Into<String>, path: impl Into<PathBuf>) -> Self {
+        self.extra_sockets.insert(name.into(), path.into());
         self
     }
 
@@ -160,7 +304,7 @@ impl InstallOptions {
     }
 }
 
-/// Why [`install`] or [`uninstall`] failed.
+/// Why [`install`], [`uninstall`], or [`upgrade_handoff`] failed.
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum InstallError {
@@ -168,8 +312,7 @@ pub enum InstallError {
     NoBaseDirectory(&'static str),
     /// A path or argument is not valid UTF-8.
     NotUnicode(OsString),
-    /// A unit field value contained a newline, carriage return, or NUL byte
-    /// that could inject extra directives into a service unit.
+    /// A unit field value contained a disallowed character or duplicate name.
     InvalidUnitValue(String),
     /// The socket path exceeds the platform `sun_path` limit.
     SocketPathTooLong {
@@ -182,6 +325,12 @@ pub enum InstallError {
     UnsafePath,
     /// `launchd` did not create the user-owned socket within 5 seconds.
     SocketNotReady(PathBuf),
+    /// The agent is disabled in macOS System Settings → Login Items and
+    /// requires operator approval before it can run.
+    ApprovalRequired {
+        /// Service label that requires approval.
+        label: String,
+    },
     /// `launchctl` or `systemctl` exited non-zero.
     Command {
         /// Executed program and arguments.
@@ -207,7 +356,7 @@ impl fmt::Display for InstallError {
             Self::InvalidUnitValue(field) => {
                 write!(
                     f,
-                    "unit field `{field}` contains a disallowed control character"
+                    "unit field `{field}` contains an invalid or disallowed value"
                 )
             }
             Self::SocketPathTooLong { path, limit } => {
@@ -216,6 +365,12 @@ impl fmt::Display for InstallError {
             Self::UnsafePath => f.write_str("socket directory is not private to the current user"),
             Self::SocketNotReady(path) => {
                 write!(f, "service manager did not create {}", path.display())
+            }
+            Self::ApprovalRequired { label } => {
+                write!(
+                    f,
+                    "service `{label}` is disabled in macOS Login Items and requires approval in System Settings"
+                )
             }
             Self::Command {
                 argv,
@@ -245,6 +400,7 @@ impl error::Error for InstallError {
             | Self::SocketPathTooLong { path: _, limit: _ }
             | Self::UnsafePath
             | Self::SocketNotReady(_)
+            | Self::ApprovalRequired { label: _ }
             | Self::Command {
                 argv: _,
                 status: _,
@@ -269,13 +425,14 @@ impl From<PathError> for InstallError {
     }
 }
 
-/// Installs `service` so `launchd` or `systemd --user` owns the socket and
-/// starts `program` with `args` and `options` on the first connection.
+/// Installs `service` so `launchd` or `systemd --user` owns the named socket(s)
+/// and starts `program` with `args` and `options` on the first connection.
 ///
 /// # Errors
 ///
-/// [`InstallError::SocketPathTooLong`] before writing any file, or another
-/// [`InstallError`] if unit creation or activation fails.
+/// [`InstallError::SocketPathTooLong`] before writing any file,
+/// [`InstallError::ApprovalRequired`] on macOS if disabled in Login Items, or
+/// another [`InstallError`] if unit creation or activation fails.
 pub fn install(
     service: &Service,
     program: &Path,
@@ -283,13 +440,21 @@ pub fn install(
     options: &InstallOptions,
 ) -> Result<(), InstallError> {
     let socket = service.socket_path()?;
-    if socket.as_os_str().len() > MAX_SOCKET_PATH {
+    check_socket_length(&socket)?;
+    for extra_path in options.extra_sockets.values() {
+        check_socket_length(extra_path)?;
+    }
+    platform::install(service, &socket, program, args, options)
+}
+
+fn check_socket_length(path: &Path) -> Result<(), InstallError> {
+    if path.as_os_str().len() > MAX_SOCKET_PATH {
         return Err(InstallError::SocketPathTooLong {
-            path: socket,
+            path: path.to_path_buf(),
             limit: MAX_SOCKET_PATH,
         });
     }
-    platform::install(service, &socket, program, args, options)
+    Ok(())
 }
 
 /// Stops `service` and removes its unit files, socket, and empty socket
@@ -316,10 +481,30 @@ pub fn uninstall(service: &Service) -> Result<(), InstallError> {
     Ok(())
 }
 
-/// Adopts the listening Unix socket passed on standard input by `launchd` or
-/// `systemd --user`, changes working directory to `/`, raises `RLIMIT_NOFILE`,
-/// sets the listener non-blocking, and verifies that the socket is `0600` or
-/// stricter inside a `0700` user-owned directory.
+/// Adopts named listening Unix sockets from `launchd`
+/// (`launch_activate_socket`) or `systemd --user` (`LISTEN_PID` / `LISTEN_FDS`
+/// / `LISTEN_FDNAMES`) without touching standard input, moves working directory
+/// to `/`, and raises `RLIMIT_NOFILE`.
+///
+/// # Errors
+///
+/// Returns [`ActivationError`] if the process was not socket-activated, a
+/// requested socket name is missing, or a socket fails private permission
+/// checks.
+pub fn adopt_named_listeners(names: &[&str]) -> Result<Vec<ActivatedSocket>, ActivationError> {
+    env::set_current_dir("/")?;
+    let _ = raise_nofile_limit();
+    activate_named_sockets(names)
+}
+
+/// Adopts the listening Unix socket passed on standard input by legacy
+/// `inetdCompatibility` / `StandardInput=socket` setups, changes working
+/// directory to `/`, raises `RLIMIT_NOFILE`, sets the listener non-blocking,
+/// and verifies that the socket is `0600` or stricter inside a `0700`
+/// user-owned directory.
+///
+/// Prefer [`adopt_named_listeners`] for newly installed units, which use named
+/// activation without hijacking fd `0`.
 ///
 /// # Errors
 ///
@@ -335,14 +520,12 @@ pub fn adopt_activated_listener() -> Result<UnixListener, PathError> {
     Ok(listener)
 }
 
-/// Renders the platform service definition text for inspection or testing
-/// without touching the service manager.
-///
-/// On Linux returns `(socket_unit, service_unit)`.
+/// Renders the primary Linux systemd `.socket` and `.service` unit text for
+/// inspection or testing without touching `systemctl`.
 ///
 /// # Errors
 ///
-/// [`InstallError::NotUnicode`] if an argument is not UTF-8.
+/// [`InstallError::NotUnicode`] or [`InstallError::InvalidUnitValue`].
 #[cfg(target_os = "linux")]
 #[cfg_attr(docsrs, doc(cfg(target_os = "linux")))]
 pub fn render_systemd_units(
@@ -355,12 +538,35 @@ pub fn render_systemd_units(
     linux::render_units(service, socket, program, args, options)
 }
 
+/// Renders all Linux systemd `.socket` units (primary plus `extra_sockets`) and
+/// the `.service` unit text for inspection or testing without touching
+/// `systemctl`.
+///
+/// Returns `(socket_units, service_unit)` where each socket unit entry is
+/// `(filename, unit_contents)`.
+///
+/// # Errors
+///
+/// [`InstallError::NotUnicode`] or [`InstallError::InvalidUnitValue`].
+#[cfg(target_os = "linux")]
+#[cfg_attr(docsrs, doc(cfg(target_os = "linux")))]
+pub fn render_systemd_unit_set(
+    service: &Service,
+    socket: &Path,
+    program: &Path,
+    args: &[OsString],
+    options: &InstallOptions,
+) -> Result<(Vec<(String, String)>, String), InstallError> {
+    linux::render_unit_set(service, socket, program, args, options)
+}
+
 /// Renders the macOS `LaunchAgent` XML plist for inspection or testing without
 /// invoking `launchctl`.
 ///
 /// # Errors
 ///
-/// [`InstallError::NotUnicode`] or [`InstallError::Plist`].
+/// [`InstallError::NotUnicode`], [`InstallError::InvalidUnitValue`], or
+/// [`InstallError::Plist`].
 #[cfg(target_os = "macos")]
 #[cfg_attr(docsrs, doc(cfg(target_os = "macos")))]
 pub fn render_launchd_plist(
@@ -371,6 +577,17 @@ pub fn render_launchd_plist(
     options: &InstallOptions,
 ) -> Result<String, InstallError> {
     macos::render_plist_xml(service, socket, program, args, options)
+}
+
+pub(crate) fn check_socket_name(name: &str) -> Result<(), InstallError> {
+    if name.is_empty()
+        || !name
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-' | '.'))
+    {
+        return Err(InstallError::InvalidUnitValue("SocketName".to_owned()));
+    }
+    Ok(())
 }
 
 pub(crate) fn absolute_env(variable: &'static str) -> Result<PathBuf, InstallError> {
