@@ -186,7 +186,6 @@ where
         if trimmed.is_empty() {
             continue;
         }
-        let payload = trimmed.to_vec();
 
         // Execute the first request (typically `initialize`) synchronously so
         // `Mcp-Session-Id` is captured before pipelining subsequent requests.
@@ -196,7 +195,7 @@ where
             .unwrap_or_else(PoisonError::into_inner)
             .is_some();
         if !has_session || config.max_in_flight <= 1 {
-            if let Err(error) = forward_one(&shared, &payload) {
+            if let Err(error) = forward_one(&shared, trimmed) {
                 shared.wait_drained(config.limits.drain_timeout);
                 return Err(error);
             }
@@ -205,6 +204,7 @@ where
 
         shared.acquire_slot();
         let state = Arc::clone(&shared);
+        let payload = trimmed.to_vec();
         if thread::Builder::new()
             .name("unixd-mcp-brg".to_owned())
             .spawn(move || {
@@ -222,7 +222,10 @@ where
             .is_err()
         {
             shared.release_slot();
-            forward_one(&shared, &payload)?;
+            if let Err(error) = forward_one(&shared, trimmed) {
+                shared.wait_drained(config.limits.drain_timeout);
+                return Err(error);
+            }
         }
     }
 

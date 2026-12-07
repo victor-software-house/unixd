@@ -221,10 +221,8 @@ pub(super) fn read_keychain_token(
     service: &str,
     account: &str,
 ) -> Result<Option<String>, TokenError> {
-    let cf_service =
-        cf_string(service).ok_or(TokenError::Keychain(ERR_SEC_INTERACTION_NOT_ALLOWED))?;
-    let cf_account =
-        cf_string(account).ok_or(TokenError::Keychain(ERR_SEC_INTERACTION_NOT_ALLOWED))?;
+    let cf_service = cf_string(service).ok_or(TokenError::Keychain(-1))?;
+    let cf_account = cf_string(account).ok_or(TokenError::Keychain(-1))?;
     let sym = keychain_symbols();
     let query = build_dict(&[
         (sym.class, sym.generic_password),
