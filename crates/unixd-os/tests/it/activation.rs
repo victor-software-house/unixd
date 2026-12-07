@@ -52,6 +52,65 @@ fn activate_named_sockets_handles_empty_and_non_activated_process() {
 }
 
 #[cfg(target_os = "linux")]
+#[expect(
+    unsafe_code,
+    reason = "child process sets LISTEN_PID to its own PID before calling activate_named_sockets"
+)]
+fn run_linux_named_activation_child() {
+    use std::io::ErrorKind;
+    use std::os::unix::net::UnixStream;
+
+    // SAFETY: single-threaded child test process setting LISTEN_PID before
+    // adopting descriptors via `activate_named_sockets`.
+    unsafe {
+        env::set_var("LISTEN_PID", process::id().to_string());
+    }
+    let adopted = activate_named_sockets(&["rpc", "mcp"]).unwrap();
+    assert_eq!(adopted.len(), 2);
+    assert_eq!(adopted[0].name, "rpc");
+    assert_eq!(adopted[1].name, "mcp");
+
+    // All LISTEN_* variables must be cleared so child processes never inherit
+    // them.
+    assert!(env::var_os("LISTEN_PID").is_none());
+    assert!(env::var_os("LISTEN_FDS").is_none());
+    assert!(env::var_os("LISTEN_FDNAMES").is_none());
+
+    // Both listeners must be non-blocking and accept connections.
+    assert_eq!(
+        adopted[0].listener.accept().unwrap_err().kind(),
+        ErrorKind::WouldBlock
+    );
+    assert_eq!(
+        adopted[1].listener.accept().unwrap_err().kind(),
+        ErrorKind::WouldBlock
+    );
+
+    let rpc_path = adopted[0]
+        .listener
+        .local_addr()
+        .unwrap()
+        .as_pathname()
+        .unwrap()
+        .to_path_buf();
+    let mcp_path = adopted[1]
+        .listener
+        .local_addr()
+        .unwrap()
+        .as_pathname()
+        .unwrap()
+        .to_path_buf();
+    let _c1 = UnixStream::connect(&rpc_path).unwrap();
+    let _c2 = UnixStream::connect(&mcp_path).unwrap();
+    let _ = adopted[0].listener.accept().unwrap();
+    let _ = adopted[1].listener.accept().unwrap();
+
+    // Requesting an absent name fails with SocketNotFound.
+    let missing = activate_named_sockets(&["missing"]).unwrap_err();
+    assert!(matches!(missing, ActivationError::SocketNotFound(ref n) if n == "missing"));
+}
+
+#[cfg(target_os = "linux")]
 #[test]
 #[expect(
     unsafe_code,
@@ -59,9 +118,8 @@ fn activate_named_sockets_handles_empty_and_non_activated_process() {
 )]
 fn linux_named_activation_adopts_multiple_fds_clears_env_and_preserves_stdin() {
     use std::ffi::c_int;
-    use std::io::{self, ErrorKind};
+    use std::io;
     use std::os::fd::AsRawFd as _;
-    use std::os::unix::net::UnixStream;
     use std::os::unix::process::CommandExt as _;
     use std::process::{Command, Stdio};
 
@@ -78,54 +136,7 @@ fn linux_named_activation_adopts_multiple_fds_clears_env_and_preserves_stdin() {
     }
 
     if env::var_os(CHILD_MARKER).is_some() {
-        // SAFETY: single-threaded child test process setting LISTEN_PID before
-        // adopting descriptors via `activate_named_sockets`.
-        unsafe {
-            env::set_var("LISTEN_PID", process::id().to_string());
-        }
-        let adopted = activate_named_sockets(&["rpc", "mcp"]).unwrap();
-        assert_eq!(adopted.len(), 2);
-        assert_eq!(adopted[0].name, "rpc");
-        assert_eq!(adopted[1].name, "mcp");
-
-        // All LISTEN_* variables must be cleared so child processes never
-        // inherit them.
-        assert!(env::var_os("LISTEN_PID").is_none());
-        assert!(env::var_os("LISTEN_FDS").is_none());
-        assert!(env::var_os("LISTEN_FDNAMES").is_none());
-
-        // Both listeners must be non-blocking and accept connections.
-        assert_eq!(
-            adopted[0].listener.accept().unwrap_err().kind(),
-            ErrorKind::WouldBlock
-        );
-        assert_eq!(
-            adopted[1].listener.accept().unwrap_err().kind(),
-            ErrorKind::WouldBlock
-        );
-
-        let rpc_path = adopted[0]
-            .listener
-            .local_addr()
-            .unwrap()
-            .as_pathname()
-            .unwrap()
-            .to_path_buf();
-        let mcp_path = adopted[1]
-            .listener
-            .local_addr()
-            .unwrap()
-            .as_pathname()
-            .unwrap()
-            .to_path_buf();
-        let _c1 = UnixStream::connect(&rpc_path).unwrap();
-        let _c2 = UnixStream::connect(&mcp_path).unwrap();
-        let _ = adopted[0].listener.accept().unwrap();
-        let _ = adopted[1].listener.accept().unwrap();
-
-        // Requesting an absent name fails with SocketNotFound.
-        let missing = activate_named_sockets(&["missing"]).unwrap_err();
-        assert!(matches!(missing, ActivationError::SocketNotFound(ref n) if n == "missing"));
+        run_linux_named_activation_child();
         return;
     }
 

@@ -232,12 +232,12 @@ mod macos {
 
 #[cfg(target_os = "linux")]
 mod linux {
-    use std::os::fd::{FromRawFd as _, OwnedFd};
+    use std::os::fd::{FromRawFd as _, IntoRawFd as _, OwnedFd};
     use std::os::unix::net::UnixListener;
     use std::sync::{Mutex, PoisonError};
     use std::{env, io, process};
 
-    use rustix::io::{FdFlags, fcntl_setfd};
+    use rustix::io::{Errno, FdFlags, fcntl_setfd};
 
     use super::{ActivatedSocket, ActivationError};
     use crate::socket::verify_activated_socket;
@@ -375,20 +375,26 @@ mod linux {
         let mut entries = Vec::with_capacity(count);
         let mut first_error = None;
         for raw_fd in raw_fds_list {
-            // SAFETY: `LISTEN_PID` matches this process and `systemd` passed
-            // `count` inherited descriptors starting at fd 3
-            // (`SD_LISTEN_FDS_START`).
-            let owned = unsafe { OwnedFd::from_raw_fd(raw_fd) };
-            if let Err(error) = fcntl_setfd(&owned, FdFlags::CLOEXEC)
-                && first_error.is_none()
-            {
-                first_error = Some(ActivationError::Io(io::Error::from(error)));
-            }
             let name = names_iter
                 .next()
                 .filter(|item| !item.is_empty())
                 .unwrap_or("unknown")
                 .to_owned();
+            // SAFETY: `LISTEN_PID` matches this process and `systemd` passed
+            // `count` inherited descriptors starting at fd 3
+            // (`SD_LISTEN_FDS_START`).
+            let owned = unsafe { OwnedFd::from_raw_fd(raw_fd) };
+            if let Err(error) = fcntl_setfd(&owned, FdFlags::CLOEXEC) {
+                if first_error.is_none() {
+                    first_error = Some(ActivationError::Io(io::Error::from(error)));
+                }
+                if error == Errno::BADF {
+                    // Never drop an invalid fd number so we cannot later close
+                    // an unrelated descriptor that reused that slot.
+                    let _ = owned.into_raw_fd();
+                }
+                continue;
+            }
             entries.push((name, UnixListener::from(owned)));
         }
 
