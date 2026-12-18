@@ -31,6 +31,7 @@ use crate::{
 };
 
 pub(crate) const BLOBS: &str = "blobs";
+pub(crate) const BLOBS_LOCK: &str = "blobs.lock";
 pub(crate) const ENTRIES: &str = "entries";
 pub(crate) const LOCKS: &str = "locks";
 pub(crate) const MAINTENANCE: &str = "maintenance.lock";
@@ -99,6 +100,7 @@ impl Cache {
         ensure_private_dir(&root.join(ENTRIES))?;
         ensure_private_dir(&root.join(LOCKS))?;
         drop(open_private_lock(&root.join(MAINTENANCE))?);
+        drop(open_private_lock(&root.join(BLOBS_LOCK))?);
         create_private_file_noclobber(&root, CACHEDIR_TAG, CACHEDIR_TAG_TEXT.as_bytes())?;
         let pruning = root.join(PRUNE_LOCK);
         if fs::symlink_metadata(&pruning).is_err() {

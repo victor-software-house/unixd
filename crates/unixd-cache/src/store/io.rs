@@ -10,7 +10,7 @@ use unixd_os::private::{
     touch_nofollow,
 };
 
-use crate::entry::RawEntry;
+use crate::entry::{BLOB_ENTRY_MAX_BYTES, RawBlobEntry, RawEntry};
 use crate::store::{BLOBS, ENTRIES, Inner, LOCKS, TEMPORARY_SUFFIX};
 use crate::{Cached, Error, Key, Lookup, Validated};
 
@@ -49,12 +49,22 @@ pub(crate) fn read_validated<T: DeserializeOwned>(
 ) -> Result<Lookup<Validated<T>>, Error> {
     ensure_private_dir(&inner.root.join(ENTRIES))?;
     let path = entry_path(inner, key.digest());
-    let Some((bytes, metadata)) = read_private_file(&path, inner.limits.max_entry_bytes)? else {
+    let read_limit = inner.limits.max_entry_bytes.max(BLOB_ENTRY_MAX_BYTES);
+    let Some((bytes, metadata)) = read_private_file(&path, read_limit)? else {
         return Ok(discard(&path, mode));
     };
     let Ok(entry) = serde_json::from_slice::<RawEntry<'_>>(&bytes) else {
+        // Blob sidecars and JSON entries share `entries/<digest>.json`; probing
+        // one record type with the other reader must return Miss without
+        // deleting it.
+        if serde_json::from_slice::<RawBlobEntry<'_>>(&bytes).is_ok() {
+            return Ok(Lookup::Miss);
+        }
         return Ok(discard(&path, mode));
     };
+    if metadata.len() > inner.limits.max_entry_bytes {
+        return Ok(discard(&path, mode));
+    }
     if entry.schema > inner.schema {
         return Ok(Lookup::Miss);
     }

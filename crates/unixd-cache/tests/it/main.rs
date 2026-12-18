@@ -6,6 +6,7 @@
 )]
 
 mod blobs;
+mod blobs_gc;
 mod cache;
 mod common;
 mod maintenance;

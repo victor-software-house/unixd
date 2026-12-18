@@ -12,8 +12,8 @@ use unixd_os::private::{
 
 use crate::entry::{BLOB_ENTRY_MAX_BYTES, Header, read_header};
 use crate::store::{
-    BLOBS, ENTRIES, Inner, LOCKS, MAINTENANCE, PRUNE_LOCK, TEMPORARY_SUFFIX, blob_path, entry_path,
-    lock_path, modified_ms,
+    BLOBS, BLOBS_LOCK, ENTRIES, Inner, LOCKS, MAINTENANCE, PRUNE_LOCK, TEMPORARY_SUFFIX, blob_path,
+    entry_path, lock_path, modified_ms,
 };
 use crate::{Error, Prune, Usage};
 
@@ -23,6 +23,12 @@ const BLOB_GC_GRACE_MS: u64 = 60_000;
 pub(crate) enum Wait {
     Block,
     Skip,
+}
+
+#[derive(Clone, Copy)]
+enum GcScope {
+    EvictedOnly,
+    SweepOrphans,
 }
 
 struct KeptEntry {
@@ -61,6 +67,22 @@ pub(crate) fn prune(inner: &Inner, wait: Wait) -> Result<Prune, Error> {
     let now = inner.clock.now_ms();
 
     let mut state = scan_entries(inner, &entries, before, now, &mut outcome)?;
+    // Reclaim expired, unused, and past-grace orphan blobs before measuring
+    // remaining bytes against `target_bytes` so stale blobs cannot force LRU
+    // eviction of live keys.
+    let reclaimed_bytes = gc_blobs(
+        inner,
+        wait,
+        now,
+        GcScope::SweepOrphans,
+        &state.live_counts,
+        &state.locked_live_blobs,
+        &state.evicted_blobs,
+        &mut outcome,
+    )?;
+    state.left.bytes = state.left.bytes.saturating_sub(reclaimed_bytes);
+    state.evicted_blobs.clear();
+
     if before.entries > inner.limits.hard_entries || before.bytes > inner.limits.hard_bytes {
         evict_lru(
             inner,
@@ -73,14 +95,18 @@ pub(crate) fn prune(inner: &Inner, wait: Wait) -> Result<Prune, Error> {
     }
     sync_dir(&entries).map_err(|error| Error::io(&error))?;
 
-    gc_blobs(
-        inner,
-        now,
-        &state.live_counts,
-        &state.locked_live_blobs,
-        &state.evicted_blobs,
-        &mut outcome,
-    )?;
+    if !state.evicted_blobs.is_empty() {
+        let _reclaimed = gc_blobs(
+            inner,
+            wait,
+            now,
+            GcScope::EvictedOnly,
+            &state.live_counts,
+            &state.locked_live_blobs,
+            &state.evicted_blobs,
+            &mut outcome,
+        )?;
+    }
 
     pruning
         .set_modified(system_time_from_ms(now))
@@ -235,34 +261,60 @@ fn evict_lru(
     Ok(())
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "internal helper carries immutable scan state alongside prune output"
+)]
 fn gc_blobs(
     inner: &Inner,
+    wait: Wait,
     now: u64,
+    scope: GcScope,
     live_counts: &HashMap<String, usize>,
     locked_live_blobs: &HashSet<String>,
     evicted_blobs: &HashSet<String>,
     outcome: &mut Prune,
-) -> Result<(), Error> {
+) -> Result<u64, Error> {
     let blobs = inner.root.join(BLOBS);
     if fs::symlink_metadata(&blobs).is_err() {
-        return Ok(());
+        return Ok(0);
     }
     validate_private_dir(&blobs)?;
+
+    // Serialize blob deletion against the short persist+sidecar critical
+    // section so a concurrent writer storing identical content cannot lose its
+    // newly persisted blob between `persist` and sidecar write.
+    let blobs_lock = open_private_lock(&inner.root.join(BLOBS_LOCK))?;
+    match wait {
+        Wait::Block => {
+            #[expect(
+                clippy::map_err_ignore,
+                reason = "the OS error carries no detail a caller may match, and `Error::Lock` has no field to hold it"
+            )]
+            blobs_lock.lock().map_err(|_| Error::Lock)?;
+        }
+        Wait::Skip => {
+            blobs_lock.try_lock().map_err(lock_error)?;
+        }
+    }
 
     let mut surviving: HashSet<String> = live_counts.keys().cloned().collect();
     surviving.extend(locked_live_blobs.iter().cloned());
     collect_unlocked_entry_blobs(inner, &mut surviving)?;
-    let any_held = any_lock_held(inner)?;
 
+    let sweep_past_grace = matches!(scope, GcScope::SweepOrphans);
+    let mut reclaimed_bytes = 0_u64;
     for item in fs::read_dir(&blobs).map_err(|error| Error::io(&error))? {
         let path = item.map_err(|error| Error::io(&error))?.path();
         if is_temporary(&path) {
-            let held = temporary_digest(&path)
-                .map(|digest| try_key(inner, digest))
-                .transpose()?;
-            if !matches!(held, Some(None)) {
-                remove_if_present(&path).map_err(|error| Error::io(&error))?;
-                outcome.temporary_removed += 1;
+            if sweep_past_grace {
+                let held = temporary_digest(&path)
+                    .map(|digest| try_key(inner, digest))
+                    .transpose()?;
+                if !matches!(held, Some(None)) {
+                    remove_if_present(&path).map_err(|error| Error::io(&error))?;
+                    outcome.temporary_removed += 1;
+                }
             }
             continue;
         }
@@ -275,13 +327,18 @@ fn gc_blobs(
         let Some(meta) = regular_or_remove(&path).map_err(|error| Error::io(&error))? else {
             continue;
         };
-        let evicted_without_writers = evicted_blobs.contains(name) && !any_held;
-        let past_grace = now.saturating_sub(modified_ms(&meta)) >= BLOB_GC_GRACE_MS;
-        if evicted_without_writers || past_grace {
+        let fresh_write = modified_ms(&meta) > now;
+        let evicted = evicted_blobs.contains(name) && !fresh_write;
+        let past_grace =
+            sweep_past_grace && now.saturating_sub(modified_ms(&meta)) >= BLOB_GC_GRACE_MS;
+        if evicted || past_grace {
+            reclaimed_bytes = reclaimed_bytes.saturating_add(meta.len());
             remove_if_present(&path).map_err(|error| Error::io(&error))?;
         }
     }
-    sync_dir(&blobs).map_err(|error| Error::io(&error))
+    sync_dir(&blobs).map_err(|error| Error::io(&error))?;
+    drop(blobs_lock);
+    Ok(reclaimed_bytes)
 }
 
 fn collect_unlocked_entry_blobs(inner: &Inner, out: &mut HashSet<String>) -> Result<(), Error> {
@@ -364,20 +421,6 @@ fn lock_error(error: TryLockError) -> Error {
 
 fn try_key(inner: &Inner, digest: &str) -> Result<Option<KeyLockGuard>, Error> {
     Ok(KeyLockGuard::try_lock_exclusive(lock_path(inner, digest))?)
-}
-
-fn any_lock_held(inner: &Inner) -> Result<bool, Error> {
-    let locks = inner.root.join(LOCKS);
-    ensure_private_dir(&locks)?;
-    for item in fs::read_dir(&locks).map_err(|error| Error::io(&error))? {
-        let path = item.map_err(|error| Error::io(&error))?.path();
-        if fs::symlink_metadata(&path).is_ok_and(|meta| meta.file_type().is_file())
-            && KeyLockGuard::try_lock_exclusive(&path)?.is_none()
-        {
-            return Ok(true);
-        }
-    }
-    Ok(false)
 }
 
 fn remove_unheld_locks(inner: &Inner) -> Result<u64, Error> {

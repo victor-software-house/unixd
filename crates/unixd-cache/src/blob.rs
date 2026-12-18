@@ -10,16 +10,16 @@ use sha2::{Digest as _, Sha256};
 use tempfile::NamedTempFile;
 use unixd_os::clock::{duration_to_millis, system_time_from_ms};
 use unixd_os::private::{
-    ensure_private_dir, open_private_file, read_private_file, sync_dir, sync_file_barrier,
-    touch_nofollow, validate_private_dir,
+    ensure_private_dir, open_private_file, open_private_lock, read_private_file, sync_dir,
+    sync_file_barrier, touch_nofollow, validate_private_dir,
 };
 
 use self::codec::{Compression, Encoding, PROBE_BYTES, decide_encoding};
-use crate::entry::{BLOB_ENTRY_MAX_BYTES, BlobRef, RawBlobEntry, WrittenBlob};
+use crate::entry::{BLOB_ENTRY_MAX_BYTES, BlobRef, RawBlobEntry, RawEntry, WrittenBlob};
 use crate::key::{FORMAT, hex};
 use crate::store::{
-    BLOBS, ENTRIES, Inner, ReadMode, TEMPORARY_SUFFIX, blob_path, discard, entry_path, modified_ms,
-    write_atomic,
+    BLOBS, BLOBS_LOCK, ENTRIES, Inner, ReadMode, TEMPORARY_SUFFIX, blob_path, discard, entry_path,
+    modified_ms, write_atomic,
 };
 use crate::{Cached, Error, Key, Lookup, Policy, Validator};
 
@@ -339,6 +339,12 @@ pub(crate) fn store_blob_reader<R: Read>(
         uncompressed_bytes,
         stored_bytes,
     };
+    let blobs_lock = open_private_lock(&inner.root.join(BLOBS_LOCK))?;
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "the OS error carries no detail a caller may match, and `Error::Lock` has no field to hold it"
+    )]
+    blobs_lock.lock_shared().map_err(|_| Error::Lock)?;
     let final_path = blob_path(inner, &blob_ref.file_name());
     temp.persist(&final_path)
         .map_err(|error| Error::io(&error.error))?;
@@ -363,18 +369,28 @@ pub(crate) fn store_blob_reader<R: Read>(
     )]
     let entry_bytes = serde_json::to_vec(&entry).map_err(|_| Error::Encode)?;
     write_atomic(inner, key.digest(), &entry_bytes)?;
+    drop(blobs_lock);
     Ok(None)
 }
 
 pub(crate) fn read_blob(inner: &Inner, key: &Key, mode: ReadMode) -> Result<Lookup<Blob>, Error> {
     ensure_private_dir(&inner.root.join(ENTRIES))?;
     let path = entry_path(inner, key.digest());
-    let Some((bytes, metadata)) = read_private_file(&path, BLOB_ENTRY_MAX_BYTES)? else {
+    let read_limit = inner.limits.max_entry_bytes.max(BLOB_ENTRY_MAX_BYTES);
+    let Some((bytes, metadata)) = read_private_file(&path, read_limit)? else {
         return Ok(discard(&path, mode));
     };
     let Ok(entry) = serde_json::from_slice::<RawBlobEntry<'_>>(&bytes) else {
+        // Leave valid JSON entries untouched when locked callers probe with
+        // `lookup_blob`.
+        if serde_json::from_slice::<RawEntry<'_>>(&bytes).is_ok() {
+            return Ok(Lookup::Miss);
+        }
         return Ok(discard(&path, mode));
     };
+    if metadata.len() > BLOB_ENTRY_MAX_BYTES {
+        return Ok(discard(&path, mode));
+    }
     if entry.schema > inner.schema {
         return Ok(Lookup::Miss);
     }
