@@ -60,8 +60,7 @@ pub(super) fn gc_blobs(
 
     let mut surviving: HashSet<String> = live_counts.keys().cloned().collect();
     surviving.extend(locked_live_blobs.iter().cloned());
-    let min_mtime = matches!(scope, GcScope::EvictedOnly).then_some(now);
-    collect_entry_blobs(inner, min_mtime, &mut surviving)?;
+    collect_entry_blobs(inner, &mut surviving)?;
 
     let mut reclaimed_bytes = 0_u64;
     match scope {
@@ -119,24 +118,12 @@ pub(super) fn gc_blobs(
     Ok(reclaimed_bytes)
 }
 
-fn collect_entry_blobs(
-    inner: &Inner,
-    min_mtime_ms: Option<u64>,
-    out: &mut HashSet<String>,
-) -> Result<(), Error> {
+fn collect_entry_blobs(inner: &Inner, out: &mut HashSet<String>) -> Result<(), Error> {
     let entries = inner.root.join(ENTRIES);
     let read_limit = inner.limits.max_entry_bytes.max(BLOB_ENTRY_MAX_BYTES);
     for item in fs::read_dir(&entries).map_err(|error| Error::io(&error))? {
-        let entry = item.map_err(|error| Error::io(&error))?;
-        let path = entry.path();
+        let path = item.map_err(|error| Error::io(&error))?.path();
         if entry_digest(&path).is_none() {
-            continue;
-        }
-        if let Some(floor_ms) = min_mtime_ms
-            && entry
-                .metadata()
-                .is_ok_and(|meta| modified_ms(&meta) < floor_ms)
-        {
             continue;
         }
         if let Some(name) = read_entry_blob(&path, read_limit) {
