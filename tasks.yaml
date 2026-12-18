@@ -3,8 +3,24 @@ schema_version: 6
 prefix: UXD
 style:
   timezone: "+00:00"
-active: null
+active: UXD-016
 queue:
+  - id: UXD-016
+    title: Add blobs, adaptive lz4 codec, barrier fsync, revalidate, and SWR trigger
+    scope: crates/unixd-os, crates/unixd-cache, crates/unixd-tokio, crates/unixd, docs
+    outcome: >-
+      unixd-os exposes barrier fsync, unixd-cache supports content-addressed blobs with optional content-type-aware lz4 compression, HTTP validators, zero-rewrite revalidate, and unified GC without Tokio, and unixd-tokio supports deduplicated background SWR triggers.
+    blocked_by: []
+    acceptance:
+      - unixd-cache passes blob streaming, digest verification, zero-rewrite revalidate, and LRU blob GC tests while check:runtime-free stays green.
+      - unixd-tokio AsyncSingleFlight::trigger coalesces with concurrent run and trigger calls and passes mise run -c verify in CI.
+      - Template updated to v0.0.236 via copier update --defaults with lz4_flex restricted to unixd-cache via cargo-deny wrappers.
+      - unixd-os sync_file_barrier uses F_BARRIERFSYNC on macOS (sync_data elsewhere) for unixd-cache atomic publishes.
+      - unixd-cache stores content-addressed blobs with optional lz4 Compression::Auto (skipping <1 KiB and PNG/JPEG/WebP/ZIP/gzip/zstd for zero-copy raw_path(), 15% savings gate) plus Validator metadata, zero-rewrite KeyLock::revalidate, and unified blob GC.
+      - unixd-tokio AsyncSingleFlight::trigger shares the flight map with run and cleans up on completion or panic.
+      - Release .text size delta recorded for default vs lz4; CI passes verify, check:runtime-free, check:features, deny:advisories, semver, and coverage floors on Linux and macOS.
+    plan: openspec/changes/cache-blobs-and-swr/proposal.md
+
   - id: UXD-014
     title: Sweep remaining prose warnings and raise prose_fail_level to suggestion
     scope: crates, docs, .copier-answers.yml, .config/hakkiri.yaml
