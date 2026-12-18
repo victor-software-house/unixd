@@ -1,9 +1,9 @@
 //! Lock-safe async single-flight deduplication on Tokio.
 //!
-//! Unlike naive implementations, [`AsyncSingleFlight::run`] never evaluates
-//! caller closures or constructs futures while holding its internal mutex, and
-//! removes the flight key via [`DropGuard`] even if the spawned task panics or
-//! is aborted.
+//! Unlike naive implementations, [`AsyncSingleFlight::run`] and
+//! [`AsyncSingleFlight::trigger`] never evaluate caller closures or construct
+//! futures while holding the internal mutex, and remove the flight key via
+//! [`DropGuard`] even if the spawned task panics or is aborted.
 
 use std::collections::HashMap;
 use std::hash::Hash;
@@ -50,6 +50,7 @@ impl<E: error::Error + 'static> error::Error for AsyncFlightError<E> {
     }
 }
 
+type WatchTx<T, E> = watch::Sender<Option<Result<T, AsyncFlightError<E>>>>;
 type WatchRx<T, E> = watch::Receiver<Option<Result<T, AsyncFlightError<E>>>>;
 
 /// Deduplicates concurrent async calls with the same key on Tokio.
@@ -131,24 +132,7 @@ where
         };
 
         if let Some(tx) = leader_tx {
-            let map = Arc::clone(&self.flights);
-            let cleanup_key = key.clone();
-            let remove_guard = DropGuard::new((Arc::clone(&map), cleanup_key), |(m, k)| {
-                m.lock().unwrap_or_else(PoisonError::into_inner).remove(&k);
-            });
-            let fut = work();
-            drop(tokio::spawn(async move {
-                let guard = remove_guard;
-                let task = tokio::spawn(fut);
-                let outcome = match task.await {
-                    Ok(Ok(value)) => Ok(value),
-                    Ok(Err(error)) => Err(AsyncFlightError::Failed(Arc::new(error))),
-                    Err(_) => Err(AsyncFlightError::Panicked),
-                };
-                let (m, k) = DropGuard::dismiss(guard);
-                m.lock().unwrap_or_else(PoisonError::into_inner).remove(&k);
-                let _ = tx.send(Some(outcome));
-            }));
+            self.spawn_flight(key, tx, work);
         }
 
         loop {
@@ -159,5 +143,56 @@ where
                 return Err(AsyncFlightError::Panicked);
             }
         }
+    }
+
+    /// Starts `work` in the background if `key` has no active flight, returning
+    /// `true` when spawned and `false` when coalesced with an existing flight.
+    ///
+    /// Callers waiting through [`AsyncSingleFlight::run`] on the same key join
+    /// the triggered flight and receive its shared result.
+    pub fn trigger<W, F>(&self, key: K, work: W) -> bool
+    where
+        W: FnOnce() -> F,
+        F: Future<Output = Result<T, E>> + Send + 'static,
+    {
+        let leader_tx = {
+            let mut flights = self.flights.lock().unwrap_or_else(PoisonError::into_inner);
+            if flights.contains_key(&key) {
+                None
+            } else {
+                let (tx, rx) = watch::channel(None);
+                flights.insert(key.clone(), rx);
+                Some(tx)
+            }
+        };
+
+        leader_tx.is_some_and(|tx| {
+            self.spawn_flight(key, tx, work);
+            true
+        })
+    }
+
+    fn spawn_flight<W, F>(&self, key: K, tx: WatchTx<T, E>, work: W)
+    where
+        W: FnOnce() -> F,
+        F: Future<Output = Result<T, E>> + Send + 'static,
+    {
+        let map = Arc::clone(&self.flights);
+        let remove_guard = DropGuard::new((Arc::clone(&map), key), |(m, k)| {
+            m.lock().unwrap_or_else(PoisonError::into_inner).remove(&k);
+        });
+        let fut = work();
+        drop(tokio::spawn(async move {
+            let guard = remove_guard;
+            let task = tokio::spawn(fut);
+            let outcome = match task.await {
+                Ok(Ok(value)) => Ok(value),
+                Ok(Err(error)) => Err(AsyncFlightError::Failed(Arc::new(error))),
+                Err(_) => Err(AsyncFlightError::Panicked),
+            };
+            let (m, k) = DropGuard::dismiss(guard);
+            m.lock().unwrap_or_else(PoisonError::into_inner).remove(&k);
+            let _ = tx.send(Some(outcome));
+        }));
     }
 }

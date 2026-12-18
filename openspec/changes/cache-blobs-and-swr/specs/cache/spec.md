@@ -18,12 +18,12 @@
 
 ### Requirement: Content-type-aware adaptive compression behind `lz4` feature
 
-When compiled with the optional `lz4` feature and `Compression::Auto`, `unixd-cache` SHALL store tiny (`< 1024 B`) and already-compressed formats as `Encoding::Identity` for zero-copy `raw_path()` reads, SHALL compress compressible payloads with `Encoding::Lz4` when compression saves at least 15%, and SHALL honor explicit `Compression::None` and `Compression::Force` overrides.
+With the optional `lz4` feature and `Compression::Auto`, `unixd-cache` SHALL store tiny (`< 1024 B`) and already-compressed formats as `Encoding::Identity` for zero-copy `Blob::raw_path()` reads. It SHALL compress payloads with `Encoding::Lz4` when compression saves at least 15%, and SHALL honor explicit `Compression::None` and `Compression::Force` overrides.
 
 #### Scenario: JSON compresses while PNG stays identity for zero-copy reads
 
 - **WHEN** a caller stores a 16 KiB JSON payload and a 16 KiB PNG payload with `Compression::Auto`
-- **THEN** the JSON blob stores with `Encoding::Lz4` at reduced `stored_bytes` and round-trips identically through `CachedBlob::open()`, while the PNG blob stores with `Encoding::Identity` and returns `Some(&Path)` from `CachedBlob::raw_path()`
+- **THEN** the JSON blob stores with `Encoding::Lz4` at reduced `stored_bytes` and round-trips identically through `Blob::open()`, while the PNG blob stores with `Encoding::Identity` and returns `Some(&Path)` from `Blob::raw_path()`
 
 #### Scenario: Incompressible binary falls back to identity
 

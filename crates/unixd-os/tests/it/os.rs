@@ -8,13 +8,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use std::{env, process, thread};
 
+use rstest::rstest;
 use unixd_os::clock::{Clock, ManualClock};
 use unixd_os::hardening::{deny_debugger_attach, harden_process, raise_nofile_limit};
 use unixd_os::identity::{
     PeerAuthError, PeerPolicy, authorize_peer, own_uid, peer_identity, peer_uid,
 };
 use unixd_os::lock::{InstanceLock, KeyLockGuard, LockError, wait_for_release};
-use unixd_os::private::{PathError, ensure_private_dir};
+use unixd_os::private::{PathError, ensure_private_dir, sync_file_barrier};
 use unixd_os::process::{EnvPolicy, SpawnError, SpawnSpec, spawn_and_wait_ready};
 use unixd_os::runtime::{MAX_SOCKET_PATH, RuntimeDir, RuntimeEnv, SocketKey};
 use unixd_os::shutdown::Shutdown;
@@ -318,26 +319,38 @@ fn peer_identity_and_policy_authorization_verify_local_peers_and_reject_mismatch
     let uid_err = authorize_peer(&accepted, &PeerPolicy::Uid(u32::MAX - 1)).unwrap_err();
     assert!(matches!(uid_err, PeerAuthError::UidRejected));
     assert!(!uid_err.to_string().contains(&own_uid().to_string()));
+}
 
-    for signing_policy in [
-        PeerPolicy::RequireTeamId("TEAM000000".to_owned()),
-        PeerPolicy::RequireSigningId {
+#[rstest]
+#[case::team_id("team_id")]
+#[case::signing_id("signing_id")]
+#[case::entitlement("entitlement")]
+#[case::cdhash("cdhash")]
+fn peer_signing_policy_rejects_unsigned_local_peer(#[case] policy_kind: &str) {
+    let tmp = short_tempdir();
+    let sock = tmp.path().join("peer-sign.sock");
+    let listener = UnixListener::bind(&sock).unwrap();
+    let _client = UnixStream::connect(&sock).unwrap();
+    let (accepted, _) = listener.accept().unwrap();
+
+    let signing_policy = match policy_kind {
+        "team_id" => PeerPolicy::RequireTeamId("TEAM000000".to_owned()),
+        "signing_id" => PeerPolicy::RequireSigningId {
             team_id: "TEAM000000".to_owned(),
             signing_id: "com.example.invalid".to_owned(),
         },
-        PeerPolicy::RequireEntitlement {
+        "entitlement" => PeerPolicy::RequireEntitlement {
             team_id: "TEAM000000".to_owned(),
             entitlement: "com.apple.security.app-sandbox".to_owned(),
         },
-        PeerPolicy::RequireCdHash(vec![0_u8; 20]),
-    ] {
-        let err = authorize_peer(&accepted, &signing_policy).unwrap_err();
-        #[cfg(target_os = "macos")]
-        assert!(matches!(err, PeerAuthError::CodeSignatureRejected));
-        #[cfg(not(target_os = "macos"))]
-        assert!(matches!(err, PeerAuthError::UnsupportedPolicy));
-        assert!(!err.to_string().contains(&process::id().to_string()));
-    }
+        _ => PeerPolicy::RequireCdHash(vec![0_u8; 20]),
+    };
+    let err = authorize_peer(&accepted, &signing_policy).unwrap_err();
+    #[cfg(target_os = "macos")]
+    assert!(matches!(err, PeerAuthError::CodeSignatureRejected));
+    #[cfg(not(target_os = "macos"))]
+    assert!(matches!(err, PeerAuthError::UnsupportedPolicy));
+    assert!(!err.to_string().contains(&process::id().to_string()));
 }
 
 #[test]
@@ -377,4 +390,16 @@ fn spawn_error_display_formats_stderr() {
         timed_out_with_stderr.to_string(),
         "`demo serve` did not become ready in time: waiting for socket"
     );
+}
+
+#[test]
+fn sync_file_barrier_flushes_written_file() {
+    use std::io::Write as _;
+
+    let dir = short_tempdir();
+    let path = dir.path().join("barrier.bin");
+    let mut file = fs::File::create(&path).unwrap();
+    file.write_all(b"barrier payload").unwrap();
+    sync_file_barrier(&file).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), b"barrier payload");
 }

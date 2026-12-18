@@ -6,8 +6,8 @@
 
 Store binary payloads as immutable content-addressed files under `<root>/blobs/` (mode `0600`) referenced by a small JSON entry file at `<root>/entries/<key_digest>.json` carrying `{ blob_sha256, encoding, uncompressed_bytes, stored_bytes, validator }` alongside the standard freshness timestamps.
 
-- Identity blobs live at `blobs/<sha256>.bin`, enabling direct zero-copy `File` reads via `CachedBlob::raw_path()`.
-- LZ4-compressed blobs (when the `lz4` feature is enabled) live at `blobs/<sha256>.lz4` and decode through a streaming `CachedBlob::open()` reader or exact-capacity `CachedBlob::read_bytes()` helper.
+- Identity blobs live at `blobs/<sha256>.bin`, enabling direct zero-copy `File` reads via `Blob::raw_path()`.
+- LZ4-compressed blobs (when the `lz4` feature is enabled) live at `blobs/<sha256>.lz4` and decode through a streaming `Blob::open()` reader or exact-capacity `Blob::read_bytes()` helper.
 
 ### Alternatives Considered
 
@@ -29,7 +29,7 @@ Gate compression behind an optional `lz4` Cargo feature on [`unixd-cache`][unixd
 
 Expose `Compression::{Auto, None, Force}` (with `Auto` as the measured default when `lz4` is enabled, `None` to disable, and `Force` to override):
 
-1. **Size floor (`< 1024 B`)**: always `Encoding::Identity` — tiny entries already fit inside one filesystem block.
+1. **Size floor (`< 1024 B`)**: always `Encoding::Identity`, since tiny entries already fit inside one filesystem block.
 2. **MIME and magic-byte denylist**: skip compression (`Encoding::Identity`) immediately for already-compressed formats: PNG, JPEG, WebP, GIF, AVIF/HEIF, JXL, ZIP, gzip, zstd, xz, bzip2, 7z, RAR, LZ4, `video/*`, `audio/*`, WOFF, and WOFF2. This preserves zero-copy `raw_path()` reads with zero wasted CPU.
 3. **Adaptive savings gate (`stored_bytes <= uncompressed_bytes * 85 / 100`)**: for compressible text, JSON, TSV, or unknown binaries (such as uncompressed executables), compress with LZ4; if compression saves less than 15%, automatically store `Encoding::Identity` so reads never pay decode overhead for incompressible data.
 4. **Self-describing entries**: each entry records its own `encoding`, so changing `Compression` affects only future writes.
@@ -55,6 +55,6 @@ Expose `Compression::{Auto, None, Force}` (with `Auto` as the measured default w
 Add `AsyncSingleFlight::trigger(key, work) -> bool` in [`unixd-tokio`][unixd-tokio-sf] sharing the exact flight map used by `run`: if `key` already has an active foreground or background flight, return `false`; otherwise register the key, spawn `work` with `DropGuard` cleanup, and return `true`. Callers enforce concurrency caps (`Semaphore`) and shutdown draining (`TaskTracker`) inside `work`.
 
 [uv-cache]: https://docs.astral.sh/uv/concepts/cache/
-[unixd-os]: ../../../../crates/unixd-os/src/private.rs
-[unixd-cache]: ../../../../crates/unixd-cache/src/lib.rs
-[unixd-tokio-sf]: ../../../../crates/unixd-tokio/src/single_flight.rs
+[unixd-os]: ../../../crates/unixd-os/src/private.rs
+[unixd-cache]: ../../../crates/unixd-cache/src/lib.rs
+[unixd-tokio-sf]: ../../../crates/unixd-tokio/src/single_flight.rs

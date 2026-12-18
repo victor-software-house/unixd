@@ -5,6 +5,7 @@
     reason = "integration test helpers panic on setup failure like tests do"
 )]
 
+mod blobs;
 mod cache;
 mod common;
 mod maintenance;

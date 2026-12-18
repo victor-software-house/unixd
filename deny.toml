@@ -37,6 +37,7 @@ deny = [
     { crate = "indoc", wrappers = ["unixd-service"], reason = "only unixd-service may depend on indoc" },
     { crate = "cc", wrappers = ["unixd-service", "unixd-mcp"], reason = "only unixd-service and unixd-mcp may compile Objective-C shims" },
     { crate = "sha2", wrappers = ["unixd-cache"], reason = "only unixd-cache may depend on sha2" },
+    { crate = "lz4_flex", wrappers = ["unixd-cache"], reason = "only unixd-cache may depend on lz4_flex" },
     { crate = "signal-hook", reason = "signal-hook is banned across the workspace; use native unixd-os::Poller signals instead" },
 ]
 

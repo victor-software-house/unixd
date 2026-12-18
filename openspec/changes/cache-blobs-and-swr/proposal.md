@@ -7,7 +7,7 @@ Downstream daemon and CLI consumers face four general limitations:
 
 1. Caching binary artifacts (images, archives, executables, or raw responses) inside JSON entries bloats disk usage by 33% to 200% and forces full `serde_json` serialization. Consumers instead duplicate atomic staging, `CACHEDIR.TAG`, size budgets, and LRU pruning in ad-hoc blob stores.
 2. Storing raw JSON, text, and uncompressed binaries without adaptive compression wastes disk space, while blindly compressing PNG, JPEG, or ZIP payloads wastes CPU and breaks zero-copy file reads.
-3. Revalidating a stale entry after an HTTP `304 Not Modified` response currently rewrites the entire payload file just to extend `fresh_until_ms` and `stale_until_ms`. Production caches such as [`uv`][uv-cache] and [`nginx`][nginx-cache] update only lightweight metadata on `304`.
+3. Revalidating a stale entry after an HTTP `304 Not Modified` response currently rewrites the entire payload file to extend `fresh_until_ms` and `stale_until_ms`. Production caches such as [`uv`][uv-cache] and [`nginx`][nginx-cache] update only lightweight metadata on `304`.
 4. [`AsyncSingleFlight`][unixd-tokio-sf] coalesces foreground callers via `run`, but async gateways implementing Stale-While-Revalidate (SWR) also need a deduplicated background trigger sharing the same flight map.
 
 Addressing all four gaps inside [`unixd-os`][unixd-os], [`unixd-cache`][unixd-cache], and [`unixd-tokio`][unixd-tokio] gives every consumer one fast, bounded, content-aware storage and coalescing layer while keeping `unixd-cache` runtime-free.
@@ -37,10 +37,10 @@ This change belongs to [UXD-016][tasks].
 
 [uv-cache]: https://docs.astral.sh/uv/concepts/cache/
 [nginx-cache]: https://nginx.org/en/docs/http/ngx_http_proxy_module.html#proxy_cache_revalidate
-[unixd-os]: ../../../../crates/unixd-os/src/private.rs
-[unixd-cache]: ../../../../crates/unixd-cache/src/lib.rs
-[unixd-tokio]: ../../../../crates/unixd-tokio/src/lib.rs
-[unixd-tokio-sf]: ../../../../crates/unixd-tokio/src/single_flight.rs
-[unixd-facade]: ../../../../crates/unixd/src/lib.rs
-[tasks]: ../../../../tasks.yaml
-[contract]: ../../../../docs/design/daemon-and-cache.md
+[unixd-os]: ../../../crates/unixd-os/src/private.rs
+[unixd-cache]: ../../../crates/unixd-cache/src/lib.rs
+[unixd-tokio]: ../../../crates/unixd-tokio/src/lib.rs
+[unixd-tokio-sf]: ../../../crates/unixd-tokio/src/single_flight.rs
+[unixd-facade]: ../../../crates/unixd/src/lib.rs
+[tasks]: ../../../tasks.yaml
+[contract]: ../../../docs/design/daemon-and-cache.md

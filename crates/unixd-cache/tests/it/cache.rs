@@ -7,6 +7,7 @@ use std::process::Command;
 use std::time::Duration;
 use std::{env, fs, io, thread};
 
+use rstest::rstest;
 use unixd_cache::{
     Cache, Error, Failure, Key, Limits, Lookup, Maintenance, Policy, Source, Stored,
 };
@@ -19,29 +20,22 @@ fn mode(path: &Path) -> u32 {
     fs::metadata(path).unwrap().permissions().mode() & 0o777
 }
 
-#[test]
-fn only_transient_failures_serve_stale() {
-    for failure in [
-        Failure::Timeout,
-        Failure::Network,
-        Failure::Status(429),
-        Failure::Status(500),
-        Failure::Status(503),
-        Failure::Status(599),
-    ] {
-        assert!(failure.serves_stale(), "{failure:?}");
-    }
-    for failure in [
-        Failure::Status(401),
-        Failure::Status(403),
-        Failure::Status(404),
-        Failure::Status(400),
-        Failure::Status(200),
-        Failure::InvalidJson,
-        Failure::SchemaMismatch,
-    ] {
-        assert!(!failure.serves_stale(), "{failure:?}");
-    }
+#[rstest]
+#[case::timeout(Failure::Timeout, true)]
+#[case::network(Failure::Network, true)]
+#[case::rate_limit(Failure::Status(429), true)]
+#[case::internal_error(Failure::Status(500), true)]
+#[case::unavailable(Failure::Status(503), true)]
+#[case::gateway_end(Failure::Status(599), true)]
+#[case::unauthorized(Failure::Status(401), false)]
+#[case::forbidden(Failure::Status(403), false)]
+#[case::not_found(Failure::Status(404), false)]
+#[case::bad_request(Failure::Status(400), false)]
+#[case::ok(Failure::Status(200), false)]
+#[case::invalid_json(Failure::InvalidJson, false)]
+#[case::schema_mismatch(Failure::SchemaMismatch, false)]
+fn only_transient_failures_serve_stale(#[case] failure: Failure, #[case] expected: bool) {
+    assert_eq!(failure.serves_stale(), expected, "{failure:?}");
 }
 
 #[test]
@@ -437,41 +431,51 @@ fn default_root_is_a_per_user_cache_directory() {
 }
 
 #[test]
-fn default_root_ignores_an_empty_or_relative_base() {
-    const NAME: &str = "cache::default_root_ignores_an_empty_or_relative_base";
+fn default_root_subprocess_probe() {
     if let Some(expect) = env::var_os("UNIXD_CACHE_EXPECT") {
         let expect = (!expect.is_empty()).then(|| PathBuf::from(expect));
         assert_eq!(unixd_cache::default_root("unixd-test"), expect);
-        return;
     }
-    let mut cases = vec![("", None, ""), ("relative/home", None, "")];
-    if !cfg!(target_os = "macos") {
-        cases.push(("relative/home", Some("/xdg"), "/xdg/unixd-test"));
-        cases.push(("/home/u", Some("relative/xdg"), "/home/u/.cache/unixd-test"));
+}
+
+#[rstest]
+#[case::empty_home("", None, "")]
+#[case::relative_home("relative/home", None, "")]
+#[cfg_attr(
+    not(target_os = "macos"),
+    case::xdg_absolute("relative/home", Some("/xdg"), "/xdg/unixd-test")
+)]
+#[cfg_attr(
+    not(target_os = "macos"),
+    case::xdg_relative("/home/u", Some("relative/xdg"), "/home/u/.cache/unixd-test")
+)]
+fn default_root_ignores_an_empty_or_relative_base(
+    #[case] home: &str,
+    #[case] xdg: Option<&str>,
+    #[case] expect: &str,
+) {
+    const NAME: &str = "cache::default_root_subprocess_probe";
+    let mut child = Command::new(env::current_exe().unwrap());
+    child
+        .args(["--exact", NAME])
+        .env("UNIXD_CACHE_EXPECT", expect)
+        .env("HOME", home)
+        .env_remove("XDG_CACHE_HOME");
+    if let Some(xdg) = xdg {
+        child.env("XDG_CACHE_HOME", xdg);
     }
-    for (home, xdg, expect) in cases {
-        let mut child = Command::new(env::current_exe().unwrap());
-        child
-            .args(["--exact", NAME])
-            .env("UNIXD_CACHE_EXPECT", expect)
-            .env("HOME", home)
-            .env_remove("XDG_CACHE_HOME");
-        if let Some(xdg) = xdg {
-            child.env("XDG_CACHE_HOME", xdg);
-        }
-        let output = child.output().unwrap();
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let case = format!("HOME={home:?} XDG_CACHE_HOME={xdg:?}");
-        assert!(output.status.success(), "{case}: {stdout}");
-        assert!(stdout.contains("1 passed"), "{case}: {stdout}");
-    }
+    let output = child.output().unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let case = format!("HOME={home:?} XDG_CACHE_HOME={xdg:?}");
+    assert!(output.status.success(), "{case}: {stdout}");
+    assert!(stdout.contains("1 passed"), "{case}: {stdout}");
 }
 
 #[test]
 fn namespace_with_json_escapes_round_trips() {
     let root = temp_root();
     let (cache, _) = open(root.path(), 1, Limits::default());
-    let ns = include_str!("fixtures/escaped_namespace.txt").trim_end_matches('\n');
+    let ns: String = serde_json::from_str(include_str!("fixtures/escaped_namespace.json")).unwrap();
     let escaped = Key::builder(ns).part("k", "v").unwrap().build();
     store(&cache, &escaped, "ok");
 

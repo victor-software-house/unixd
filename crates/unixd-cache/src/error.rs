@@ -19,8 +19,14 @@ pub enum Error {
     Lock,
     /// The same key part name was given twice.
     DuplicateKeyPart(String),
-    /// A value could not be serialized.
+    /// A value could not be serialized or compressed.
     Encode,
+    /// No valid entry or referenced blob existed for revalidation.
+    NotFound,
+    /// A stored or streamed blob did not match the expected SHA-256 digest.
+    DigestMismatch,
+    /// A blob uses an encoding whose feature is not enabled in this build.
+    UnsupportedEncoding,
 }
 
 impl Error {
@@ -57,6 +63,11 @@ impl fmt::Display for Error {
             Self::Lock => f.write_str("cache lock could not be taken"),
             Self::DuplicateKeyPart(name) => write!(f, "key part `{name}` given twice"),
             Self::Encode => f.write_str("value could not be serialized"),
+            Self::NotFound => f.write_str("cache entry or blob does not exist"),
+            Self::DigestMismatch => f.write_str("blob SHA-256 digest mismatch"),
+            Self::UnsupportedEncoding => {
+                f.write_str("blob encoding is not supported in this build")
+            }
         }
     }
 }

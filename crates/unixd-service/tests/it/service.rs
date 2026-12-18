@@ -2,6 +2,8 @@ use std::env;
 use std::ffi::OsString;
 use std::path::Path;
 
+#[cfg(target_os = "linux")]
+use rstest::rstest;
 #[cfg(target_os = "macos")]
 use unixd_service::ProcessType;
 use unixd_service::{InstallError, InstallOptions, Protocol, Service};
@@ -227,29 +229,6 @@ fn systemd_units_reject_invalid_values() {
     .unwrap_err();
     assert!(matches!(err, InstallError::InvalidUnitValue(_)));
 
-    // Path traversal, specifier/template characters, hidden names, over-length
-    // labels, and trailing whitespace in WorkingDirectory are rejected.
-    let too_long = "a".repeat(250);
-    for bad_name in [
-        "../escape",
-        "demo%n",
-        "demo@",
-        "@demo",
-        ".hidden",
-        &too_long,
-    ] {
-        let bad_label = Service::new(bad_name, Protocol::new(1));
-        assert!(matches!(
-            unixd_service::render_systemd_units(
-                &bad_label,
-                Path::new("/run/user/1000/x.sock"),
-                Path::new("/usr/local/bin/tether"),
-                &[],
-                &InstallOptions::default(),
-            ),
-            Err(InstallError::InvalidUnitValue(_))
-        ));
-    }
     let bad_dir = InstallOptions::new().with_working_dir("/srv/tether ");
     assert!(matches!(
         unixd_service::render_systemd_units(
@@ -258,6 +237,43 @@ fn systemd_units_reject_invalid_values() {
             Path::new("/usr/local/bin/tether"),
             &[],
             &bad_dir,
+        ),
+        Err(InstallError::InvalidUnitValue(_))
+    ));
+}
+
+#[cfg(target_os = "linux")]
+#[rstest]
+#[case::path_traversal("../escape")]
+#[case::percent("demo%n")]
+#[case::trailing_at("demo@")]
+#[case::leading_at("@demo")]
+#[case::hidden(".hidden")]
+fn systemd_units_reject_invalid_service_name(#[case] bad_name: &str) {
+    let bad_label = Service::new(bad_name, Protocol::new(1));
+    assert!(matches!(
+        unixd_service::render_systemd_units(
+            &bad_label,
+            Path::new("/run/user/1000/x.sock"),
+            Path::new("/usr/local/bin/tether"),
+            &[],
+            &InstallOptions::default(),
+        ),
+        Err(InstallError::InvalidUnitValue(_))
+    ));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn systemd_units_reject_overlong_service_name() {
+    let bad_label = Service::new("a".repeat(250), Protocol::new(1));
+    assert!(matches!(
+        unixd_service::render_systemd_units(
+            &bad_label,
+            Path::new("/run/user/1000/x.sock"),
+            Path::new("/usr/local/bin/tether"),
+            &[],
+            &InstallOptions::default(),
         ),
         Err(InstallError::InvalidUnitValue(_))
     ));

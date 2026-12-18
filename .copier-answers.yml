@@ -1,5 +1,5 @@
 # Changes here will be overwritten by Copier; edit with `copier update --data`.
-_commit: v0.0.219
+_commit: v0.0.236
 _src_path: https://github.com/victor-software-house/templates.git
 build_os: linux
 cargo_min_publish_age: 3 days
@@ -38,6 +38,10 @@ deny_bans:
     - unixd-mcp
 -   crate: sha2
     reason: only unixd-cache may depend on sha2
+    wrappers:
+    - unixd-cache
+-   crate: lz4_flex
+    reason: only unixd-cache may depend on lz4_flex
     wrappers:
     - unixd-cache
 -   crate: signal-hook
