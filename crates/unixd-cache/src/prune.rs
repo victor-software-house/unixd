@@ -1,3 +1,5 @@
+mod blobs;
+
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, Metadata, TryLockError};
 use std::io::ErrorKind;
@@ -10,25 +12,18 @@ use unixd_os::private::{
     validate_private_dir,
 };
 
+use self::blobs::{GcScope, gc_blobs};
 use crate::entry::{BLOB_ENTRY_MAX_BYTES, Header, read_header};
 use crate::store::{
-    BLOBS, BLOBS_LOCK, ENTRIES, Inner, LOCKS, MAINTENANCE, PRUNE_LOCK, TEMPORARY_SUFFIX, blob_path,
-    entry_path, lock_path, modified_ms,
+    BLOBS, ENTRIES, Inner, LOCKS, MAINTENANCE, PRUNE_LOCK, TEMPORARY_SUFFIX, blob_path, entry_path,
+    lock_path, modified_ms,
 };
 use crate::{Error, Prune, Usage};
-
-const BLOB_GC_GRACE_MS: u64 = 60_000;
 
 #[derive(Clone, Copy)]
 pub(crate) enum Wait {
     Block,
     Skip,
-}
-
-#[derive(Clone, Copy)]
-enum GcScope {
-    EvictedOnly,
-    SweepOrphans,
 }
 
 struct KeptEntry {
@@ -261,101 +256,6 @@ fn evict_lru(
     Ok(())
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "internal helper carries immutable scan state alongside prune output"
-)]
-fn gc_blobs(
-    inner: &Inner,
-    wait: Wait,
-    now: u64,
-    scope: GcScope,
-    live_counts: &HashMap<String, usize>,
-    locked_live_blobs: &HashSet<String>,
-    evicted_blobs: &HashSet<String>,
-    outcome: &mut Prune,
-) -> Result<u64, Error> {
-    let blobs = inner.root.join(BLOBS);
-    if fs::symlink_metadata(&blobs).is_err() {
-        return Ok(0);
-    }
-    validate_private_dir(&blobs)?;
-
-    // Serialize blob deletion against the short persist+sidecar critical
-    // section so a concurrent writer storing identical content cannot lose its
-    // newly persisted blob between `persist` and sidecar write.
-    let blobs_lock = open_private_lock(&inner.root.join(BLOBS_LOCK))?;
-    match wait {
-        Wait::Block => {
-            #[expect(
-                clippy::map_err_ignore,
-                reason = "the OS error carries no detail a caller may match, and `Error::Lock` has no field to hold it"
-            )]
-            blobs_lock.lock().map_err(|_| Error::Lock)?;
-        }
-        Wait::Skip => {
-            blobs_lock.try_lock().map_err(lock_error)?;
-        }
-    }
-
-    let mut surviving: HashSet<String> = live_counts.keys().cloned().collect();
-    surviving.extend(locked_live_blobs.iter().cloned());
-    collect_unlocked_entry_blobs(inner, &mut surviving)?;
-
-    let sweep_past_grace = matches!(scope, GcScope::SweepOrphans);
-    let mut reclaimed_bytes = 0_u64;
-    for item in fs::read_dir(&blobs).map_err(|error| Error::io(&error))? {
-        let path = item.map_err(|error| Error::io(&error))?.path();
-        if is_temporary(&path) {
-            if sweep_past_grace {
-                let held = temporary_digest(&path)
-                    .map(|digest| try_key(inner, digest))
-                    .transpose()?;
-                if !matches!(held, Some(None)) {
-                    remove_if_present(&path).map_err(|error| Error::io(&error))?;
-                    outcome.temporary_removed += 1;
-                }
-            }
-            continue;
-        }
-        let Some(name) = blob_file_name(&path) else {
-            continue;
-        };
-        if surviving.contains(name) {
-            continue;
-        }
-        let Some(meta) = regular_or_remove(&path).map_err(|error| Error::io(&error))? else {
-            continue;
-        };
-        let fresh_write = modified_ms(&meta) > now;
-        let evicted = evicted_blobs.contains(name) && !fresh_write;
-        let past_grace =
-            sweep_past_grace && now.saturating_sub(modified_ms(&meta)) >= BLOB_GC_GRACE_MS;
-        if evicted || past_grace {
-            reclaimed_bytes = reclaimed_bytes.saturating_add(meta.len());
-            remove_if_present(&path).map_err(|error| Error::io(&error))?;
-        }
-    }
-    sync_dir(&blobs).map_err(|error| Error::io(&error))?;
-    drop(blobs_lock);
-    Ok(reclaimed_bytes)
-}
-
-fn collect_unlocked_entry_blobs(inner: &Inner, out: &mut HashSet<String>) -> Result<(), Error> {
-    let entries = inner.root.join(ENTRIES);
-    let read_limit = inner.limits.max_entry_bytes.max(BLOB_ENTRY_MAX_BYTES);
-    for item in fs::read_dir(&entries).map_err(|error| Error::io(&error))? {
-        let path = item.map_err(|error| Error::io(&error))?.path();
-        if entry_digest(&path).is_none() {
-            continue;
-        }
-        if let Some(name) = read_entry_blob(&path, read_limit) {
-            out.insert(name);
-        }
-    }
-    Ok(())
-}
-
 #[derive(Clone, Copy)]
 enum EntryFileKind {
     Metadata,
@@ -419,7 +319,7 @@ fn lock_error(error: TryLockError) -> Error {
     }
 }
 
-fn try_key(inner: &Inner, digest: &str) -> Result<Option<KeyLockGuard>, Error> {
+pub(super) fn try_key(inner: &Inner, digest: &str) -> Result<Option<KeyLockGuard>, Error> {
     Ok(KeyLockGuard::try_lock_exclusive(lock_path(inner, digest))?)
 }
 
@@ -462,19 +362,19 @@ fn entry_fits_limits(inner: &Inner, metadata: &Metadata, header: &Header) -> boo
     }
 }
 
-fn read_entry_blob(path: &Path, limit: u64) -> Option<String> {
+pub(super) fn read_entry_blob(path: &Path, limit: u64) -> Option<String> {
     read_header(path, limit.max(BLOB_ENTRY_MAX_BYTES))
         .and_then(|header| header.blob.map(|blob| blob.file_name()))
 }
 
-fn entry_digest(path: &Path) -> Option<&str> {
+pub(super) fn entry_digest(path: &Path) -> Option<&str> {
     path.file_name()?
         .to_str()?
         .strip_suffix(".json")
         .filter(|digest| is_hex_digest(digest))
 }
 
-fn blob_file_name(path: &Path) -> Option<&str> {
+pub(super) fn blob_file_name(path: &Path) -> Option<&str> {
     let name = path.file_name()?.to_str()?;
     let digest = name
         .strip_suffix(".bin")
@@ -486,13 +386,13 @@ fn is_hex_digest(digest: &str) -> bool {
     digest.len() == 64 && digest.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
-fn temporary_digest(path: &Path) -> Option<&str> {
+pub(super) fn temporary_digest(path: &Path) -> Option<&str> {
     let name = path.file_name()?.to_str()?;
     let digest = name.strip_prefix('.')?.split('.').next()?;
     is_hex_digest(digest).then_some(digest)
 }
 
-fn is_temporary(path: &Path) -> bool {
+pub(super) fn is_temporary(path: &Path) -> bool {
     path.file_name()
         .and_then(|name| name.to_str())
         .is_some_and(|name| name.starts_with('.') && name.ends_with(TEMPORARY_SUFFIX))

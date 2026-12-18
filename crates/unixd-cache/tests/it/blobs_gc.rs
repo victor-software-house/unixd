@@ -1,11 +1,12 @@
 //! Regression tests for content-addressed blob GC locking, over-eviction,
 //! and cross-kind lookups.
 
+use std::fs::OpenOptions;
 use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
-use unixd_cache::{BlobOptions, Cache, Compression, Limits, Lookup, Policy};
+use unixd_cache::{BlobOptions, Cache, Compression, Limits, Lookup, Maintenance, Policy, Stored};
 
 use crate::common::{fixture_bytes, key, open, store, store_blob, temp_root};
 
@@ -169,4 +170,54 @@ fn concurrent_prune_and_identical_blob_store_never_loses_backing_blob() {
         };
         assert_eq!(found.value.read_bytes().unwrap(), payload);
     }
+}
+
+#[test]
+fn background_prune_evicts_entries_when_blobs_lock_is_shared() {
+    let small = fixture_bytes("sample.png");
+    let root = temp_root();
+    let limits = Limits {
+        hard_entries: 1,
+        target_entries: 1,
+        sweep_every: Duration::ZERO,
+        ..Limits::default()
+    };
+    let (cache, clock) = open(root.path(), 1, limits);
+    store_blob(
+        &cache,
+        &key("old-entry"),
+        &small,
+        BlobOptions::new().with_compression(Compression::None),
+    );
+    clock.advance(10);
+
+    // Simulate an active shared `blobs.lock` owner while a maintenance sweep
+    // triggers `Wait::Skip`.
+    let shared_lock = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(root.path().join("blobs.lock"))
+        .unwrap();
+    shared_lock.lock_shared().unwrap();
+    clock.advance(10);
+    let stored = store_blob(
+        &cache,
+        &key("new-entry"),
+        b"different-payload",
+        BlobOptions::new().with_compression(Compression::None),
+    );
+    drop(shared_lock);
+
+    let Stored::Written {
+        maintenance: Maintenance::Pruned(report),
+    } = stored
+    else {
+        panic!("expected background prune to complete while blobs.lock was shared, got {stored:?}");
+    };
+    assert_eq!(report.capacity_removed, 1);
+    assert_eq!(report.after_entries, 1);
+    assert!(matches!(
+        cache.lookup_blob(&key("new-entry")).unwrap(),
+        Lookup::Fresh(_)
+    ));
 }
