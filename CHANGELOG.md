@@ -1,5 +1,9 @@
 # Changelog
 
+## unixd [0.1.0-rc.2](https://github.com/victor-software-house/unixd/compare/v0.1.0-rc.1...v0.1.0-rc.2) - 2026-12-18
+
+- Add barrier synchronization (`unixd_os::private::sync_file_barrier`), content-addressed binary blobs with optional adaptive `lz4` compression (`lz4_flex`), HTTP `Validator` metadata with zero-rewrite `KeyLock::revalidate`, unified blob garbage collection in `unixd-cache`, and `AsyncSingleFlight::trigger` for deduplicated background refreshes in `unixd-tokio` ([`4609663`](https://github.com/victor-software-house/unixd/commit/460966302cb41dec6b6daab79e834190b9980bae)).
+
 ## unixd [0.1.0-rc.1](https://github.com/victor-software-house/unixd/compare/v0.0.7...v0.1.0-rc.1) - 2026-12-07
 
 - Add native kernel `Poller` (`kqueue`/`kevent64` on macOS, `epoll`/`signalfd`/`inotify`/`pidfd_open` on Linux) with persistent socket readiness, native signal delivery, debounced atomic-rename file watching, child process exit notifications, and macOS `EVFILT_MEMORYSTATUS` memory pressure reclaim callbacks. Switch `Mux` and `RpcServer` onto `Poller`, add `Lifecycle::reclaim_on_pressure`, and remove `signal-hook` ([`18324fb`](https://github.com/victor-software-house/unixd/commit/18324fb6ee1ae9c9775f92d2582e30b28f486a5a)).
