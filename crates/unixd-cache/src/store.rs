@@ -1,8 +1,10 @@
-use std::fs::{self, File, Metadata};
-use std::io::Write as _;
+mod io;
+mod revalidate;
+
+use std::fs::{self, File};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::UNIX_EPOCH;
 use std::{fmt, path};
 
 use serde::Serialize;
@@ -10,16 +12,26 @@ use serde::de::DeserializeOwned;
 use unixd_os::clock::{Clock, SystemClock, duration_to_millis, system_time_from_ms};
 use unixd_os::lock::KeyLockGuard;
 use unixd_os::private::{
-    create_private_file_noclobber, ensure_private_dir, open_private_lock, read_private_file,
-    remove_if_present, sync_dir, touch_nofollow, validate_private_dir,
+    create_private_file_noclobber, ensure_private_dir, open_private_lock, touch_nofollow,
+    validate_private_dir,
 };
 
+pub(crate) use self::io::{
+    ReadMode, blob_path, discard, entry_path, lock_path, modified_ms, write_atomic,
+};
+use self::io::{clear_dir, read, read_validated};
 use crate::assets::CACHEDIR_TAG_TEXT;
-use crate::entry::{RawEntry, Written};
+use crate::blob::{read_blob, store_blob_reader};
+use crate::entry::Written;
 use crate::key::FORMAT;
 use crate::prune::{Wait, prune, sweep_due, usage};
-use crate::{Cached, Error, Key, Limits, Lookup, Maintenance, Policy, Prune, Stored, Usage};
+use crate::{
+    Blob, BlobOptions, Error, Key, Limits, Lookup, Maintenance, Policy, Prune, Stored, Usage,
+    Validated, Validator,
+};
 
+pub(crate) const BLOBS: &str = "blobs";
+pub(crate) const BLOBS_LOCK: &str = "blobs.lock";
 pub(crate) const ENTRIES: &str = "entries";
 pub(crate) const LOCKS: &str = "locks";
 pub(crate) const MAINTENANCE: &str = "maintenance.lock";
@@ -37,7 +49,7 @@ pub(crate) struct Inner {
 
 /// A bounded on-disk cache under one private root.
 ///
-/// Every process that opens the same root shares its entries and its locks.
+/// Every process that opens the same root shares its entries, blobs, and locks.
 #[derive(Clone)]
 pub struct Cache {
     inner: Arc<Inner>,
@@ -88,6 +100,7 @@ impl Cache {
         ensure_private_dir(&root.join(ENTRIES))?;
         ensure_private_dir(&root.join(LOCKS))?;
         drop(open_private_lock(&root.join(MAINTENANCE))?);
+        drop(open_private_lock(&root.join(BLOBS_LOCK))?);
         create_private_file_noclobber(&root, CACHEDIR_TAG, CACHEDIR_TAG_TEXT.as_bytes())?;
         let pruning = root.join(PRUNE_LOCK);
         if fs::symlink_metadata(&pruning).is_err() {
@@ -132,6 +145,29 @@ impl Cache {
         read(&self.inner, key, ReadMode::Unlocked)
     }
 
+    /// Reads `key` together with its optional HTTP [`Validator`] without taking
+    /// its lock.
+    ///
+    /// # Errors
+    ///
+    /// As [`Cache::lookup`].
+    pub fn lookup_validated<T: DeserializeOwned>(
+        &self,
+        key: &Key,
+    ) -> Result<Lookup<Validated<T>>, Error> {
+        read_validated(&self.inner, key, ReadMode::Unlocked)
+    }
+
+    /// Reads a content-addressed [`Blob`] entry without taking its lock.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::UnsafeRoot`] or [`Error::Io`] when the entry or blob store
+    /// fails ownership or I/O checks.
+    pub fn lookup_blob(&self, key: &Key) -> Result<Lookup<Blob>, Error> {
+        read_blob(&self.inner, key, ReadMode::Unlocked)
+    }
+
     /// Takes the lock for `key`, blocking until no other process or thread
     /// owns it.
     ///
@@ -160,19 +196,19 @@ impl Cache {
         })
     }
 
-    /// Counts entry files and their bytes.
+    /// Counts entry files and total entry + blob bytes on disk.
     ///
     /// # Errors
     ///
-    /// [`Error::Io`] when the entries directory cannot be listed.
+    /// [`Error::Io`] or [`Error::UnsafeRoot`] when directories cannot be read.
     pub fn usage(&self) -> Result<Usage, Error> {
         usage(&self.inner)
     }
 
-    /// Removes expired, invalid, and unused entries, and the temporary and
-    /// lock files of processes that died. When the cache was over a hard cap,
-    /// it then removes the least recently used entries until both targets
-    /// hold.
+    /// Removes expired, invalid, and unused entries, unreferenced blobs, and
+    /// the temporary and lock files of processes that died. When the cache was
+    /// over a hard cap, it then removes the least recently used entries until
+    /// both targets hold.
     ///
     /// # Errors
     ///
@@ -182,8 +218,8 @@ impl Cache {
         prune(&self.inner, Wait::Block)
     }
 
-    /// Removes every entry and lock file. It waits for every key lock, so a
-    /// thread with a live [`KeyLock`] must drop it first.
+    /// Removes every entry, blob, and lock file. It waits for every key lock,
+    /// so a thread with a live [`KeyLock`] must drop it first.
     ///
     /// # Errors
     ///
@@ -197,24 +233,16 @@ impl Cache {
             reason = "the OS error carries no detail a caller may match, and `Error::Lock` has no field to hold it"
         )]
         maintenance.lock().map_err(|_| Error::Lock)?;
-        let entries = self.inner.root.join(ENTRIES);
-        ensure_private_dir(&entries)?;
-        for item in fs::read_dir(&entries).map_err(|error| Error::io(&error))? {
-            remove_if_present(&item.map_err(|error| Error::io(&error))?.path())
-                .map_err(|error| Error::io(&error))?;
+        clear_dir(&self.inner.root.join(ENTRIES))?;
+        let blobs = self.inner.root.join(BLOBS);
+        if fs::symlink_metadata(&blobs).is_ok() {
+            clear_dir(&blobs)?;
         }
-        sync_dir(&entries).map_err(|error| Error::io(&error))?;
-        let locks = self.inner.root.join(LOCKS);
-        ensure_private_dir(&locks)?;
-        for item in fs::read_dir(&locks).map_err(|error| Error::io(&error))? {
-            remove_if_present(&item.map_err(|error| Error::io(&error))?.path())
-                .map_err(|error| Error::io(&error))?;
-        }
-        sync_dir(&locks).map_err(|error| Error::io(&error))
+        clear_dir(&self.inner.root.join(LOCKS))
     }
 }
 
-/// The lock on one key, and the right to store it.
+/// The lock on one key, and the right to store or revalidate it.
 ///
 /// Dropping it releases the lock.
 pub struct KeyLock {
@@ -246,6 +274,26 @@ impl KeyLock {
         read(&self.inner, &self.key, ReadMode::Locked)
     }
 
+    /// Reads the locked key with its optional [`Validator`], removing corrupt
+    /// or expired entries.
+    ///
+    /// # Errors
+    ///
+    /// As [`Cache::lookup_validated`].
+    pub fn lookup_validated<T: DeserializeOwned>(&self) -> Result<Lookup<Validated<T>>, Error> {
+        read_validated(&self.inner, &self.key, ReadMode::Locked)
+    }
+
+    /// Reads the locked [`Blob`] entry, removing corrupt, dangling, or expired
+    /// metadata.
+    ///
+    /// # Errors
+    ///
+    /// As [`Cache::lookup_blob`].
+    pub fn lookup_blob(&self) -> Result<Lookup<Blob>, Error> {
+        read_blob(&self.inner, &self.key, ReadMode::Locked)
+    }
+
     /// Stores `value` atomically under `policy`, then releases the lock.
     ///
     /// Store only a successful, normalized response: there is no negative
@@ -257,135 +305,132 @@ impl KeyLock {
     /// [`Error::Encode`] when `value` cannot be serialized, and [`Error::Io`]
     /// when the entry cannot be written.
     pub fn store<T: Serialize + ?Sized>(self, value: &T, policy: Policy) -> Result<Stored, Error> {
-        let now = self.inner.clock.now_ms();
-        let fresh_until_ms = now.saturating_add(duration_to_millis(policy.fresh));
-        let entry = Written {
-            format: FORMAT,
-            schema: self.inner.schema,
-            namespace: self.key.namespace(),
-            digest: self.key.digest(),
-            stored_at_ms: now,
-            fresh_until_ms,
-            stale_until_ms: fresh_until_ms
-                .saturating_add(duration_to_millis(policy.stale_if_error)),
-            source: policy.source,
-            value,
-        };
-        #[expect(
-            clippy::map_err_ignore,
-            reason = "the serializer error can quote the value, which an error never carries, so `Error::Encode` has no field for it"
-        )]
-        let bytes = serde_json::to_vec(&entry).map_err(|_| Error::Encode)?;
-        let size = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
-        if size > self.inner.limits.max_entry_bytes {
-            return Ok(Stored::TooLarge { bytes: size });
+        store_json(self, value, policy, None)
+    }
+
+    /// Stores `value` together with HTTP [`Validator`] metadata, then releases
+    /// the lock.
+    ///
+    /// # Errors
+    ///
+    /// As [`KeyLock::store`].
+    pub fn store_with_validator<T: Serialize + ?Sized>(
+        self,
+        value: &T,
+        policy: Policy,
+        validator: Validator,
+    ) -> Result<Stored, Error> {
+        let kept = (!validator.is_empty()).then_some(validator);
+        store_json(self, value, policy, kept)
+    }
+
+    /// Stores raw bytes as a content-addressed blob under `policy` and
+    /// `options`, then releases the lock.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::DigestMismatch`] if `expected_sha256` fails, [`Error::Encode`]
+    /// on serialization or compression failure, and [`Error::Io`] /
+    /// [`Error::UnsafeRoot`] on storage failures.
+    pub fn store_bytes(
+        self,
+        bytes: &[u8],
+        policy: Policy,
+        options: BlobOptions,
+    ) -> Result<Stored, Error> {
+        self.store_reader(bytes, policy, options)
+    }
+
+    /// Streams `reader` into a content-addressed blob under `policy` and
+    /// `options` in bounded memory, then releases the lock.
+    ///
+    /// # Errors
+    ///
+    /// As [`KeyLock::store_bytes`].
+    pub fn store_reader<R: Read>(
+        self,
+        reader: R,
+        policy: Policy,
+        options: BlobOptions,
+    ) -> Result<Stored, Error> {
+        if let Some(too_large_bytes) =
+            store_blob_reader(&self.inner, &self.key, reader, policy, options)?
+        {
+            return Ok(Stored::TooLarge {
+                bytes: too_large_bytes,
+            });
         }
-        write_atomic(&self.inner, self.key.digest(), &bytes)?;
         let inner = Arc::clone(&self.inner);
         drop(self);
-        let maintenance = match usage(&inner) {
-            Ok(usage)
-                if usage.entries > inner.limits.hard_entries
-                    || usage.bytes > inner.limits.hard_bytes
-                    || sweep_due(&inner) =>
-            {
-                match prune(&inner, Wait::Skip) {
-                    Ok(prune) => Maintenance::Pruned(prune),
-                    Err(error) => Maintenance::Deferred(error),
-                }
-            }
-            Ok(_) => Maintenance::NotNeeded,
-            Err(error) => Maintenance::Deferred(error),
-        };
-        Ok(Stored::Written { maintenance })
+        Ok(Stored::Written {
+            maintenance: run_maintenance(&inner),
+        })
+    }
+
+    /// Extends freshness horizons (and optionally updates the [`Validator`])
+    /// after an upstream `304 Not Modified` without rewriting the blob payload
+    /// or re-serializing JSON payloads, then releases the lock.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::NotFound`] if no valid entry under the current schema or no
+    /// backing blob exists, [`Error::Encode`] on JSON failure, and
+    /// [`Error::Io`] / [`Error::UnsafeRoot`] on filesystem failure.
+    pub fn revalidate(self, policy: Policy, validator: Option<Validator>) -> Result<Stored, Error> {
+        revalidate::revalidate_entry(self, policy, validator)
     }
 }
 
-#[derive(Clone, Copy)]
-enum ReadMode {
-    Unlocked,
-    Locked,
-}
-
-fn read<T: DeserializeOwned>(inner: &Inner, key: &Key, mode: ReadMode) -> Result<Lookup<T>, Error> {
-    ensure_private_dir(&inner.root.join(ENTRIES))?;
-    let path = entry_path(inner, key.digest());
-    let Some((bytes, metadata)) = read_private_file(&path, inner.limits.max_entry_bytes)? else {
-        return Ok(discard(&path, mode));
-    };
-    let Ok(entry) = serde_json::from_slice::<RawEntry<'_>>(&bytes) else {
-        return Ok(discard(&path, mode));
-    };
-    if entry.schema > inner.schema {
-        return Ok(Lookup::Miss);
-    }
-    if !entry.consistent() || entry.digest != key.digest() || entry.namespace != key.namespace() {
-        return Ok(discard(&path, mode));
-    }
-    let now = inner.clock.now_ms();
-    if now > entry.stale_until_ms {
-        return Ok(discard(&path, mode));
-    }
-    let Ok(value) = serde_json::from_str::<T>(entry.value.get()) else {
-        return Ok(discard(&path, mode));
-    };
-    if now.saturating_sub(modified_ms(&metadata)) > duration_to_millis(inner.limits.touch_after) {
-        let _ = touch_nofollow(&path, system_time_from_ms(now));
-    }
-    let cached = Cached {
+fn store_json<T: Serialize + ?Sized>(
+    lock: KeyLock,
+    value: &T,
+    policy: Policy,
+    validator: Option<Validator>,
+) -> Result<Stored, Error> {
+    let now = lock.inner.clock.now_ms();
+    let fresh_until_ms = now.saturating_add(duration_to_millis(policy.fresh));
+    let entry = Written {
+        format: FORMAT,
+        schema: lock.inner.schema,
+        namespace: lock.key.namespace(),
+        digest: lock.key.digest(),
+        stored_at_ms: now,
+        fresh_until_ms,
+        stale_until_ms: fresh_until_ms.saturating_add(duration_to_millis(policy.stale_if_error)),
+        source: policy.source,
+        validator,
         value,
-        stored_at_ms: entry.stored_at_ms,
-        age_ms: now.saturating_sub(entry.stored_at_ms),
-        source: entry.source,
     };
-    Ok(
-        if entry.schema == inner.schema && now <= entry.fresh_until_ms {
-            Lookup::Fresh(cached)
-        } else {
-            Lookup::Stale(cached)
-        },
-    )
-}
-
-fn discard<T>(path: &Path, mode: ReadMode) -> Lookup<T> {
-    if matches!(mode, ReadMode::Locked) {
-        let _ = remove_if_present(path);
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "the serializer error can quote the value, which an error never carries, so `Error::Encode` has no field for it"
+    )]
+    let bytes = serde_json::to_vec(&entry).map_err(|_| Error::Encode)?;
+    let size = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+    if size > lock.inner.limits.max_entry_bytes {
+        return Ok(Stored::TooLarge { bytes: size });
     }
-    Lookup::Miss
+    write_atomic(&lock.inner, lock.key.digest(), &bytes)?;
+    let inner = Arc::clone(&lock.inner);
+    drop(lock);
+    Ok(Stored::Written {
+        maintenance: run_maintenance(&inner),
+    })
 }
 
-fn write_atomic(inner: &Inner, digest: &str, bytes: &[u8]) -> Result<(), Error> {
-    let entries = inner.root.join(ENTRIES);
-    ensure_private_dir(&entries)?;
-    let mut file = tempfile::Builder::new()
-        .prefix(&format!(".{digest}."))
-        .suffix(TEMPORARY_SUFFIX)
-        .tempfile_in(&entries)
-        .map_err(|error| Error::io(&error))?;
-    file.write_all(bytes).map_err(|error| Error::io(&error))?;
-    file.as_file()
-        .set_modified(system_time_from_ms(inner.clock.now_ms()))
-        .map_err(|error| Error::io(&error))?;
-    file.as_file()
-        .sync_all()
-        .map_err(|error| Error::io(&error))?;
-    file.persist(entry_path(inner, digest))
-        .map_err(|error| Error::io(&error.error))?;
-    sync_dir(&entries).map_err(|error| Error::io(&error))
-}
-
-pub(crate) fn entry_path(inner: &Inner, digest: &str) -> PathBuf {
-    inner.root.join(ENTRIES).join(format!("{digest}.json"))
-}
-
-pub(crate) fn lock_path(inner: &Inner, digest: &str) -> PathBuf {
-    inner.root.join(LOCKS).join(format!("{digest}.lock"))
-}
-
-pub(crate) fn modified_ms(metadata: &Metadata) -> u64 {
-    metadata
-        .modified()
-        .ok()
-        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
-        .map_or(0, duration_to_millis)
+pub(crate) fn run_maintenance(inner: &Inner) -> Maintenance {
+    match usage(inner) {
+        Ok(current)
+            if current.entries > inner.limits.hard_entries
+                || current.bytes > inner.limits.hard_bytes
+                || sweep_due(inner) =>
+        {
+            match prune(inner, Wait::Skip) {
+                Ok(outcome) => Maintenance::Pruned(outcome),
+                Err(error) => Maintenance::Deferred(error),
+            }
+        }
+        Ok(_) => Maintenance::NotNeeded,
+        Err(error) => Maintenance::Deferred(error),
+    }
 }

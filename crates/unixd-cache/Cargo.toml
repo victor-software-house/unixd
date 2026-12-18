@@ -1,7 +1,7 @@
 [package]
 name = "unixd-cache"
 version.workspace = true
-description = "Bounded on-disk response cache: freshness horizons, stale-if-error, cross-process locks, atomic writes"
+description = "Bounded on-disk response cache: freshness horizons, stale-if-error, content-addressed blobs, cross-process locks, atomic writes"
 keywords = ["cache", "disk-cache", "stale-if-error", "file-lock"]
 categories = ["caching", "filesystem"]
 edition.workspace = true
@@ -23,10 +23,23 @@ workspace = true
 
 [features]
 default = []
+## Optional content-type-aware adaptive LZ4 compression for binary blobs.
+lz4 = ["dep:lz4_flex"]
 
 [dependencies]
+document-features.workspace = true
+lz4_flex = { workspace = true, optional = true, features = [
+  "std",
+  "safe-encode",
+  "safe-decode",
+  "frame",
+  "checked-decode",
+] }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true, features = ["raw_value"] }
 sha2.workspace = true
 tempfile.workspace = true
 unixd-os = { workspace = true, features = ["serde"] }
+
+[dev-dependencies]
+rstest.workspace = true

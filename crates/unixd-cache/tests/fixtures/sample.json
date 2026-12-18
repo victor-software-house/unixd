@@ -1,0 +1,324 @@
+{
+  "items": [
+    {
+      "id": "pkg-000",
+      "version": "1.0.0",
+      "summary": "Cached response entry for integration verification",
+      "tags": [
+        "cache",
+        "fixture",
+        "json"
+      ]
+    },
+    {
+      "id": "pkg-001",
+      "version": "1.1.1",
+      "summary": "Cached response entry for integration verification",
+      "tags": [
+        "cache",
+        "fixture",
+        "json"
+      ]
+    },
+    {
+      "id": "pkg-002",
+      "version": "1.2.2",
+      "summary": "Cached response entry for integration verification",
+      "tags": [
+        "cache",
+        "fixture",
+        "json"
+      ]
+    },
+    {
+      "id": "pkg-003",
+      "version": "1.3.3",
+      "summary": "Cached response entry for integration verification",
+      "tags": [
+        "cache",
+        "fixture",
+        "json"
+      ]
+    },
+    {
+      "id": "pkg-004",
+      "version": "1.4.4",
+      "summary": "Cached response entry for integration verification",
+      "tags": [
+        "cache",
+        "fixture",
+        "json"
+      ]
+    },
+    {
+      "id": "pkg-005",
+      "version": "1.0.5",
+      "summary": "Cached response entry for integration verification",
+      "tags": [
+        "cache",
+        "fixture",
+        "json"
+      ]
+    },
+    {
+      "id": "pkg-006",
+      "version": "1.1.6",
+      "summary": "Cached response entry for integration verification",
+      "tags": [
+        "cache",
+        "fixture",
+        "json"
+      ]
+    },
+    {
+      "id": "pkg-007",
+      "version": "1.2.7",
+      "summary": "Cached response entry for integration verification",
+      "tags": [
+        "cache",
+        "fixture",
+        "json"
+      ]
+    },
+    {
+      "id": "pkg-008",
+      "version": "1.3.8",
+      "summary": "Cached response entry for integration verification",
+      "tags": [
+        "cache",
+        "fixture",
+        "json"
+      ]
+    },
+    {
+      "id": "pkg-009",
+      "version": "1.4.9",
+      "summary": "Cached response entry for integration verification",
+      "tags": [
+        "cache",
+        "fixture",
+        "json"
+      ]
+    },
+    {
+      "id": "pkg-010",
+      "version": "1.0.0",
+      "summary": "Cached response entry for integration verification",
+      "tags": [
+        "cache",
+        "fixture",
+        "json"
+      ]
+    },
+    {
+      "id": "pkg-011",
+      "version": "1.1.1",
+      "summary": "Cached response entry for integration verification",
+      "tags": [
+        "cache",
+        "fixture",
+        "json"
+      ]
+    },
+    {
+      "id": "pkg-012",
+      "version": "1.2.2",
+      "summary": "Cached response entry for integration verification",
+      "tags": [
+        "cache",
+        "fixture",
+        "json"
+      ]
+    },
+    {
+      "id": "pkg-013",
+      "version": "1.3.3",
+      "summary": "Cached response entry for integration verification",
+      "tags": [
+        "cache",
+        "fixture",
+        "json"
+      ]
+    },
+    {
+      "id": "pkg-014",
+      "version": "1.4.4",
+      "summary": "Cached response entry for integration verification",
+      "tags": [
+        "cache",
+        "fixture",
+        "json"
+      ]
+    },
+    {
+      "id": "pkg-015",
+      "version": "1.0.5",
+      "summary": "Cached response entry for integration verification",
+      "tags": [
+        "cache",
+        "fixture",
+        "json"
+      ]
+    },
+    {
+      "id": "pkg-016",
+      "version": "1.1.6",
+      "summary": "Cached response entry for integration verification",
+      "tags": [
+        "cache",
+        "fixture",
+        "json"
+      ]
+    },
+    {
+      "id": "pkg-017",
+      "version": "1.2.7",
+      "summary": "Cached response entry for integration verification",
+      "tags": [
+        "cache",
+        "fixture",
+        "json"
+      ]
+    },
+    {
+      "id": "pkg-018",
+      "version": "1.3.8",
+      "summary": "Cached response entry for integration verification",
+      "tags": [
+        "cache",
+        "fixture",
+        "json"
+      ]
+    },
+    {
+      "id": "pkg-019",
+      "version": "1.4.9",
+      "summary": "Cached response entry for integration verification",
+      "tags": [
+        "cache",
+        "fixture",
+        "json"
+      ]
+    },
+    {
+      "id": "pkg-020",
+      "version": "1.0.0",
+      "summary": "Cached response entry for integration verification",
+      "tags": [
+        "cache",
+        "fixture",
+        "json"
+      ]
+    },
+    {
+      "id": "pkg-021",
+      "version": "1.1.1",
+      "summary": "Cached response entry for integration verification",
+      "tags": [
+        "cache",
+        "fixture",
+        "json"
+      ]
+    },
+    {
+      "id": "pkg-022",
+      "version": "1.2.2",
+      "summary": "Cached response entry for integration verification",
+      "tags": [
+        "cache",
+        "fixture",
+        "json"
+      ]
+    },
+    {
+      "id": "pkg-023",
+      "version": "1.3.3",
+      "summary": "Cached response entry for integration verification",
+      "tags": [
+        "cache",
+        "fixture",
+        "json"
+      ]
+    },
+    {
+      "id": "pkg-024",
+      "version": "1.4.4",
+      "summary": "Cached response entry for integration verification",
+      "tags": [
+        "cache",
+        "fixture",
+        "json"
+      ]
+    },
+    {
+      "id": "pkg-025",
+      "version": "1.0.5",
+      "summary": "Cached response entry for integration verification",
+      "tags": [
+        "cache",
+        "fixture",
+        "json"
+      ]
+    },
+    {
+      "id": "pkg-026",
+      "version": "1.1.6",
+      "summary": "Cached response entry for integration verification",
+      "tags": [
+        "cache",
+        "fixture",
+        "json"
+      ]
+    },
+    {
+      "id": "pkg-027",
+      "version": "1.2.7",
+      "summary": "Cached response entry for integration verification",
+      "tags": [
+        "cache",
+        "fixture",
+        "json"
+      ]
+    },
+    {
+      "id": "pkg-028",
+      "version": "1.3.8",
+      "summary": "Cached response entry for integration verification",
+      "tags": [
+        "cache",
+        "fixture",
+        "json"
+      ]
+    },
+    {
+      "id": "pkg-029",
+      "version": "1.4.9",
+      "summary": "Cached response entry for integration verification",
+      "tags": [
+        "cache",
+        "fixture",
+        "json"
+      ]
+    },
+    {
+      "id": "pkg-030",
+      "version": "1.0.0",
+      "summary": "Cached response entry for integration verification",
+      "tags": [
+        "cache",
+        "fixture",
+        "json"
+      ]
+    },
+    {
+      "id": "pkg-031",
+      "version": "1.1.1",
+      "summary": "Cached response entry for integration verification",
+      "tags": [
+        "cache",
+        "fixture",
+        "json"
+      ]
+    }
+  ]
+}

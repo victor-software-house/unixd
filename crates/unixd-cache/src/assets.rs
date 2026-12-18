@@ -1,1 +1,1 @@
-pub(crate) const CACHEDIR_TAG_TEXT: &str = include_str!("assets/cachedir_tag.txt");
+pub(crate) const CACHEDIR_TAG_TEXT: &str = include_str!("assets/CACHEDIR.TAG");

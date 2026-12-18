@@ -14,9 +14,29 @@ fn main() {
 
     #[cfg(feature = "cache")]
     {
-        use unixd::cache::default_root;
+        use unixd::cache::{Cache, Key, KeyBuilder, Limits, default_root};
 
-        let _ = black_box(default_root("size-probe"));
+        if let Some(root) = default_root("size-probe")
+            && let Ok(cache) = Cache::open(&root, 1, Limits::default())
+            && let Ok(key) = Key::builder("probe").part("k", "v").map(KeyBuilder::build)
+        {
+            let _ = black_box(cache.lookup_blob(&key));
+            #[cfg(feature = "cache-lz4")]
+            {
+                use std::time::Duration;
+
+                use unixd::cache::{BlobOptions, Compression, Policy};
+
+                if let Ok(lock) = cache.lock(&key) {
+                    let opts = BlobOptions::new().with_compression(Compression::Auto);
+                    let _ = black_box(lock.store_bytes(
+                        b"probe payload",
+                        Policy::new(Duration::from_mins(1), Duration::from_mins(5)),
+                        opts,
+                    ));
+                }
+            }
+        }
     }
     #[cfg(feature = "service")]
     {

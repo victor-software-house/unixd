@@ -47,6 +47,8 @@ service = ["dep:unixd-service"]
 secrets = ["dep:unixd-secrets", "unixd-secrets/serde"]
 ## Bounded on-disk response cache (`unixd-cache`).
 cache = ["dep:unixd-cache"]
+## Content-type-aware adaptive LZ4 compression for `unixd-cache` blobs.
+cache-lz4 = ["cache", "unixd-cache/lz4"]
 ## Zero-Tokio Streamable HTTP MCP over Unix sockets, shared loopback router,
 ## and stateless stdio-to-UDS bridge (`unixd-mcp`).
 mcp = ["dep:unixd-mcp"]

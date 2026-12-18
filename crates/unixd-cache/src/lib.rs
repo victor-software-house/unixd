@@ -1,11 +1,12 @@
-//! Bounded on-disk response cache.
+//! Bounded on-disk response and binary blob cache.
 //!
 //! Each entry has two horizons: while fresh it is served without asking
 //! upstream, and after that, until its stale horizon, it may answer only when
 //! upstream fails with a [`Failure`] that [serves
 //! stale](Failure::serves_stale). One file lock per key, held across processes,
-//! makes concurrent callers fetch a key once. Writes are atomic, and a write
-//! that crosses a hard cap prunes the cache to its targets.
+//! makes concurrent callers fetch a key once. Writes use barrier-ordered atomic
+//! renames, and a write that crosses a hard cap prunes the cache to its
+//! targets.
 //!
 //! The crate is synchronous and needs no async runtime, so a daemon and a
 //! direct in-process call share the same cache.
@@ -33,8 +34,13 @@
 //! assert!(matches!(cache.lookup::<String>(&key)?, Lookup::Fresh(_)));
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
+//!
+//! ## Cargo features
+#![doc = document_features::document_features!()]
+#![cfg_attr(docsrs, feature(doc_cfg))]
 
 mod assets;
+mod blob;
 mod entry;
 mod error;
 mod key;
@@ -43,7 +49,9 @@ mod policy;
 mod prune;
 mod store;
 
-pub use entry::{Cached, Lookup, Stored};
+pub use blob::codec::{Compression, Encoding};
+pub use blob::{Blob, BlobOptions, BlobReader};
+pub use entry::{Cached, Lookup, Stored, Validated, Validator};
 pub use error::Error;
 pub use key::{Key, KeyBuilder};
 pub use limits::{Limits, Maintenance, Prune, Usage};

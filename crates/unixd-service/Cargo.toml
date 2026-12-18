@@ -44,5 +44,8 @@ serde = { workspace = true, features = ["derive"] }
 [target.'cfg(target_os = "macos")'.build-dependencies]
 cc.workspace = true
 
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+rstest.workspace = true
+
 [dev-dependencies]
 tempfile.workspace = true

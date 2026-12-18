@@ -6,6 +6,8 @@ use std::time::Duration;
 
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::UnixStream;
+use tokio::sync::oneshot;
+use tokio::task::yield_now;
 use tokio::time;
 use unixd_os::identity::PeerPolicy;
 use unixd_os::shutdown::Shutdown;
@@ -165,6 +167,60 @@ async fn async_single_flight_deduplicates_and_allows_reentrant_work_closure() {
         assert_eq!(handle.await.unwrap(), 1);
     }
     assert_eq!(runs.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn async_single_flight_trigger_coalesces_with_trigger_and_run_and_recovers_from_panic() {
+    let flight = Arc::new(AsyncSingleFlight::<String, usize, &'static str>::new());
+    let runs = Arc::new(AtomicUsize::new(0));
+    let (gate_tx, gate_rx) = oneshot::channel::<()>();
+
+    let f_dbg = Arc::clone(&flight);
+    let r = Arc::clone(&runs);
+    let started = flight.trigger("swr-key".to_owned(), move || {
+        // Confirm map mutex is not held while building future.
+        let _ = format!("{f_dbg:?}");
+        async move {
+            let _ = gate_rx.await;
+            Ok(r.fetch_add(1, Ordering::SeqCst) + 1)
+        }
+    });
+    assert!(started, "first trigger starts background work");
+
+    let dup_started = flight.trigger("swr-key".to_owned(), || async {
+        panic!("duplicate trigger must not even evaluate work closure")
+    });
+    assert!(!dup_started, "second trigger coalesces while in flight");
+
+    let join_flight = Arc::clone(&flight);
+    let follower = tokio::spawn(async move {
+        join_flight
+            .run("swr-key".to_owned(), || async { Ok(999) })
+            .await
+    });
+    yield_now().await;
+    gate_tx.send(()).unwrap();
+    assert_eq!(follower.await.unwrap().unwrap(), 1);
+    assert_eq!(runs.load(Ordering::SeqCst), 1);
+
+    // A panicking triggered task cleans up its flight entry so a later trigger
+    // succeeds.
+    assert!(flight.trigger("panic-key".to_owned(), || async {
+        panic!("boom inside triggered task")
+    }));
+    let err = flight
+        .run("panic-key".to_owned(), || async { Ok(42) })
+        .await
+        .unwrap_err();
+    assert!(matches!(err, unixd_tokio::AsyncFlightError::Panicked));
+    assert!(flight.trigger("panic-key".to_owned(), || async { Ok(42) }));
+    assert_eq!(
+        flight
+            .run("panic-key".to_owned(), || async { Ok(0) })
+            .await
+            .unwrap(),
+        42
+    );
 }
 
 #[tokio::test]

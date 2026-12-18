@@ -124,17 +124,19 @@ pub fn open_private_lock(path: &Path) -> Result<File, PathError> {
     Ok(file)
 }
 
-/// Reads a regular file up to `max_bytes` without following a symlink.
-/// Returns `Ok(None)` when the path is absent, non-regular, or larger
-/// than `max_bytes`.
+/// Opens an existing regular private file read-only without following a
+/// symlink, verifying ownership by the current user and capping the open to
+/// non-blocking descriptors. Returns `Ok(None)` when absent, non-regular, or
+/// larger than `max_bytes`.
 ///
 /// # Errors
 ///
-/// [`PathError::Io`] on unexpected OS I/O errors.
-pub fn read_private_file(
+/// [`PathError::UnsafePath`] if owned by another user, and [`PathError::Io`] on
+/// unexpected OS errors.
+pub fn open_private_file(
     path: &Path,
     max_bytes: u64,
-) -> Result<Option<(Vec<u8>, Metadata)>, PathError> {
+) -> Result<Option<(File, Metadata)>, PathError> {
     let flags = OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK;
     let file = match open(path, flags, Mode::empty()) {
         Ok(fd) => File::from(fd),
@@ -151,6 +153,27 @@ pub fn read_private_file(
     if !meta.file_type().is_file() || meta.len() > max_bytes {
         return Ok(None);
     }
+    if !owned(&meta) {
+        return Err(PathError::UnsafePath);
+    }
+    Ok(Some((file, meta)))
+}
+
+/// Reads a regular file up to `max_bytes` without following a symlink.
+/// Returns `Ok(None)` when the path is absent, non-regular, or larger
+/// than `max_bytes`.
+///
+/// # Errors
+///
+/// [`PathError::UnsafePath`] if owned by another user, and [`PathError::Io`] on
+/// unexpected OS I/O errors.
+pub fn read_private_file(
+    path: &Path,
+    max_bytes: u64,
+) -> Result<Option<(Vec<u8>, Metadata)>, PathError> {
+    let Some((file, meta)) = open_private_file(path, max_bytes)? else {
+        return Ok(None);
+    };
     let mut bytes = Vec::with_capacity(usize::try_from(meta.len()).unwrap_or(0));
     file.take(max_bytes.saturating_add(1))
         .read_to_end(&mut bytes)?;
@@ -238,6 +261,46 @@ pub fn remove_if_present(path: &Path) -> io::Result<()> {
 /// Returns an OS I/O error if opening or syncing `path` fails.
 pub fn sync_dir(path: &Path) -> io::Result<()> {
     File::open(path)?.sync_all()
+}
+
+/// Orders file data writes before a subsequent rename without waiting for a
+/// full drive flush where the OS exposes a write barrier.
+///
+/// On macOS this calls `fcntl(fd, F_BARRIERFSYNC)` and falls back to
+/// [`File::sync_data`] if the filesystem declines the barrier; elsewhere it
+/// calls [`File::sync_data`].
+///
+/// # Errors
+///
+/// Returns an OS I/O error when data synchronization fails.
+pub fn sync_file_barrier(file: &File) -> io::Result<()> {
+    #[cfg(target_os = "macos")]
+    if macos_barrier_fsync(file).is_ok() {
+        return Ok(());
+    }
+    file.sync_data()
+}
+
+#[cfg(target_os = "macos")]
+#[expect(
+    unsafe_code,
+    reason = "macOS exposes F_BARRIERFSYNC only through fcntl(2)"
+)]
+fn macos_barrier_fsync(file: &File) -> io::Result<()> {
+    use std::ffi::c_int;
+    use std::os::fd::AsRawFd as _;
+
+    // `F_BARRIERFSYNC` from macOS `<sys/fcntl.h>`.
+    const F_BARRIERFSYNC: c_int = 85;
+
+    unsafe extern "C" {
+        fn fcntl(fd: c_int, cmd: c_int, ...) -> c_int;
+    }
+
+    // SAFETY: `file.as_raw_fd()` is an open descriptor owned by `file`, and
+    // `F_BARRIERFSYNC` takes no additional arguments.
+    let rc = unsafe { fcntl(file.as_raw_fd(), F_BARRIERFSYNC) };
+    if rc == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
 }
 
 fn owned(meta: &Metadata) -> bool {
