@@ -1,25 +1,25 @@
 [tasks."lint:toml"]
 description = "TOML lint (tombi)"
 tags = ["check"]
-tools = { tombi = "1.11.3" }
+tools = { tombi = "1.12.0" }
 file = ".config/mise/scripts/lint/toml.sh"
 
 [tasks."format:toml"]
 description = "TOML format check (tombi)"
 tags = ["check"]
-tools = { tombi = "1.11.3" }
+tools = { tombi = "1.12.0" }
 file = ".config/mise/scripts/lint/toml-fmt.sh"
 
 [tasks."lint:md"]
 description = "Markdown lint"
 tags = ["check"]
-tools = { rumdl = "0.3.10" }
+tools = { rumdl = "v0.4.2" }
 run = "rumdl check"
 
 [tasks."lint:typos"]
 description = "Spelling in code, docs, and commit-bound text"
 tags = ["check"]
-tools = { typos = "1.52.2" }
+tools = { typos = "1.53.0" }
 run = "typos --force-exclude"
 
 [tasks."lint:shell"]
@@ -28,19 +28,19 @@ tags = ["check"]
 file = ".config/mise/scripts/lint/shell.sh"
 
 [tasks."lint:shell".tools]
-"aqua:koalaman/shellcheck" = "0.11.0"
-"aqua:ast-grep/ast-grep" = "0.51.3"
+"aqua:koalaman/shellcheck" = "0.12.0"
+"aqua:ast-grep/ast-grep" = "0.51.4"
 
 [tasks."format:shell"]
 description = "Shell script format check (shfmt -d)"
 tags = ["check"]
-tools = { "aqua:mvdan/sh" = "3.14.1" }
+tools = { "aqua:mvdan/sh" = "3.15.0" }
 file = ".config/mise/scripts/lint/shell-fmt.sh"
 
 [tasks."lint:prose"]
 description = "Prose style of docs and code comments"
 tags = ["check"]
-tools = { "github:victor-software-house/hakkiri" = "0.2.0" }
+tools = { "github:victor-software-house/hakkiri" = "v0.2.1" }
 run = "hakkiri check"
 
 [tasks."lint:workflows"]
@@ -49,8 +49,8 @@ tags = ["check"]
 file = ".config/mise/scripts/lint/workflows.sh"
 
 [tasks."lint:workflows".tools]
-jactionlint = "2.7.0"
-"aqua:koalaman/shellcheck" = "0.11.0"
+jactionlint = "v2.7.2"
+"aqua:koalaman/shellcheck" = "0.12.0"
 
 [tasks."lint:workflow-policy"]
 description = "Check workflows against configured policy rules"

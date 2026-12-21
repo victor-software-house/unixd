@@ -35,7 +35,7 @@ mr-boxington = "packslip:victor-software-house/mr-boxington"
 [tools]
 rust = [
   # Pinned stable: build, lint, test.
-  { version = "1.100.0", profile = "minimal", components = "clippy", mr_boxington = true },
+  { version = "1.100.1", profile = "minimal", components = "clippy", mr_boxington = true },
   # rustfmt's unstable options, and rustdoc as docs.rs builds it.
   { version = "nightly-2026-11-18", profile = "minimal", components = "rustfmt" },
 ]
