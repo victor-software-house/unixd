@@ -10,11 +10,11 @@ use std::path::Path;
 use std::time::Duration;
 use std::{fs, io};
 
+#[cfg(target_os = "macos")]
+use rustix::fs::chmodat;
 #[cfg(target_os = "linux")]
 use rustix::fs::fchmod;
-use rustix::fs::{AtFlags, FileType, Mode, OFlags, fstat, lstat, open, statat};
-#[cfg(target_os = "macos")]
-use rustix::fs::{chmodat, unlinkat};
+use rustix::fs::{AtFlags, FileType, Mode, OFlags, fstat, lstat, open, statat, unlinkat};
 use rustix::io::Errno;
 use rustix::net::sockopt::{self, Timeout};
 use rustix::net::{self, AddressFamily, SocketAddrUnix, SocketType};
@@ -155,6 +155,7 @@ pub fn probe_socket(path: &Path) -> Result<SocketProbe, PathError> {
 pub fn bind_private_socket(path: &Path) -> Result<UnixListener, PathError> {
     check_socket_path(path)?;
     let (dir_fd, file_name) = open_private_parent(path)?;
+    ensure_entry_absent(&dir_fd, file_name)?;
     let addr = SocketAddrUnix::new(path).map_err(io::Error::from)?;
     let socket = stream_socket()?;
     bind_socket_private(&socket, &addr, &dir_fd, file_name, path)?;
@@ -166,6 +167,14 @@ pub fn bind_private_socket(path: &Path) -> Result<UnixListener, PathError> {
     #[cfg(feature = "tracing")]
     tracing::debug!(backlog = host_listen_backlog(), "unixd.socket.bound");
     Ok(listener)
+}
+
+fn ensure_entry_absent(dir_fd: &OwnedFd, file_name: &OsStr) -> Result<(), PathError> {
+    match statat(dir_fd, file_name, AtFlags::SYMLINK_NOFOLLOW) {
+        Err(Errno::NOENT) => Ok(()),
+        Ok(_) => Err(PathError::Io(io::Error::from(Errno::ADDRINUSE))),
+        Err(other) => Err(map_path_errno(other)),
+    }
 }
 
 fn verify_bound_entry(dir_fd: &OwnedFd, file_name: &OsStr, path: &Path) -> Result<Mode, PathError> {
@@ -182,9 +191,11 @@ fn verify_bound_entry(dir_fd: &OwnedFd, file_name: &OsStr, path: &Path) -> Resul
 
 fn verify_bound_socket(dir_fd: &OwnedFd, file_name: &OsStr, path: &Path) -> Result<(), PathError> {
     let mode = verify_bound_entry(dir_fd, file_name, path)?;
-    (!mode.intersects(Mode::XUSR | Mode::RWXG | Mode::RWXO))
-        .then_some(())
-        .ok_or(PathError::UnsafePath)
+    if mode.intersects(Mode::XUSR | Mode::RWXG | Mode::RWXO) {
+        let _ = unlinkat(dir_fd, file_name, AtFlags::empty());
+        return Err(PathError::UnsafePath);
+    }
+    Ok(())
 }
 
 fn map_path_errno(errno: Errno) -> PathError {
