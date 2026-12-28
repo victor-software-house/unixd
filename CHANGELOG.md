@@ -1,5 +1,11 @@
 # Changelog
 
+## unixd [0.1.0-rc.3](https://github.com/victor-software-house/unixd/compare/v0.1.0-rc.2...v0.1.0-rc.3) - 2026-12-28
+
+- Stop mutating process-wide `umask` inside `unixd_os::socket::bind_private_socket` so concurrent threads creating directories or temporary files keep their execute bits.
+  Validate the parent directory via `open(..., O_DIRECTORY | O_NOFOLLOW)` and `fstat` (`0700` user-owned).
+  Use `fchmod(fd, 0600)` before `bind` on Linux and `fchmodat(dir_fd, name, 0600, AT_SYMLINK_NOFOLLOW)` before `listen` on macOS ([`03136d3`](https://github.com/victor-software-house/unixd/commit/03136d3fb9d57476996400332560237d7245ac56)).
+
 ## unixd [0.1.0-rc.2](https://github.com/victor-software-house/unixd/compare/v0.1.0-rc.1...v0.1.0-rc.2) - 2026-12-18
 
 - Add barrier synchronization (`unixd_os::private::sync_file_barrier`), content-addressed binary blobs with optional adaptive `lz4` compression (`lz4_flex`), HTTP `Validator` metadata with zero-rewrite `KeyLock::revalidate`, unified blob garbage collection in `unixd-cache`, and `AsyncSingleFlight::trigger` for deduplicated background refreshes in `unixd-tokio` ([`4609663`](https://github.com/victor-software-house/unixd/commit/460966302cb41dec6b6daab79e834190b9980bae)).
