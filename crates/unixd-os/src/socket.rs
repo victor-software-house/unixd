@@ -1,27 +1,27 @@
-//! Atomic `0600` Unix socket binding with host listen backlog, activated-socket
-//! verification, stale-socket probing, and timed connect.
+//! Private `0600` Unix socket binding inside verified `0700` directories
+//! without process-wide `umask` mutation, plus host listen backlog,
+//! activated-socket verification, stale-socket probing, and timed connect.
 
-use std::mem::DropGuard;
+use std::ffi::OsStr;
 use std::os::fd::OwnedFd;
 use std::os::unix::fs::{FileTypeExt as _, MetadataExt as _, PermissionsExt as _};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
-use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 use std::{fs, io};
 
-use rustix::fs::Mode;
+#[cfg(target_os = "linux")]
+use rustix::fs::fchmod;
+#[cfg(target_os = "macos")]
+use rustix::fs::{AtFlags, chmodat, unlinkat};
+use rustix::fs::{Mode, OFlags, fstat, open};
+use rustix::io::Errno;
 use rustix::net::sockopt::{self, Timeout};
 use rustix::net::{self, AddressFamily, SocketAddrUnix, SocketType};
-use rustix::process::umask;
 
 use crate::identity::own_uid;
 use crate::private::PathError;
 use crate::runtime::MAX_SOCKET_PATH;
-
-/// Serializes process-wide `umask` adjustments around `bind` so concurrent
-/// binds and tests never observe or leak a narrowed umask.
-static UMASK_LOCK: Mutex<()> = Mutex::new(());
 
 /// Validates that `path` fits inside the platform `sun_path` limit
 /// ([`MAX_SOCKET_PATH`]).
@@ -135,32 +135,92 @@ pub fn probe_socket(path: &Path) -> Result<SocketProbe, PathError> {
     }
 }
 
-/// Binds a non-blocking `UnixListener` at `path` with mode `0600` atomically
-/// at creation time under a process-wide umask lock, configured with
-/// [`host_listen_backlog`].
+/// Binds a non-blocking `UnixListener` at `path` with mode `0600` inside a
+/// verified user-owned `0700`-or-stricter directory, without mutating the
+/// process-wide `umask`, configured with [`host_listen_backlog`].
+///
+/// On Linux, `fchmod` pre-sets `0600` on the unbound socket descriptor so the
+/// kernel creates the socket inode atomically at `0600` during `bind`.
+/// On macOS (where `fchmod` on an unbound socket returns `EINVAL`), `bind`
+/// runs inside the verified `0700` parent directory and `fchmodat` with
+/// `AT_SYMLINK_NOFOLLOW` tightens the socket entry to `0600` before `listen`.
 ///
 /// # Errors
 ///
-/// [`PathError::Io`] if `path` exceeds [`MAX_SOCKET_PATH`] or socket creation,
-/// bind, or listen fails.
+/// [`PathError::UnsafePath`] if the parent of `path` is a symlink, a
+/// non-directory entry, owned by another user, or accessible to group or
+/// others.
+/// [`PathError::Io`] if `path` exceeds [`MAX_SOCKET_PATH`], lacks a file name,
+/// or socket creation, bind, mode tightening, or listen fails.
 pub fn bind_private_socket(path: &Path) -> Result<UnixListener, PathError> {
     check_socket_path(path)?;
+    let (dir_fd, file_name) = open_private_parent(path)?;
     let addr = SocketAddrUnix::new(path).map_err(io::Error::from)?;
     let socket = stream_socket()?;
-    let guard = UMASK_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
-    let previous = umask(Mode::from_bits_truncate(0o177));
-    let restore = DropGuard::new(previous, |old| {
-        let _ = umask(old);
-    });
-    net::bind(&socket, &addr).map_err(io::Error::from)?;
-    drop(restore);
-    drop(guard);
+    bind_socket_private(&socket, &addr, &dir_fd, file_name)?;
+    drop(dir_fd);
     net::listen(&socket, host_listen_backlog()).map_err(io::Error::from)?;
     let listener = UnixListener::from(socket);
     listener.set_nonblocking(true)?;
     #[cfg(feature = "tracing")]
     tracing::debug!(backlog = host_listen_backlog(), "unixd.socket.bound");
     Ok(listener)
+}
+
+fn open_private_parent(path: &Path) -> Result<(OwnedFd, &OsStr), PathError> {
+    let file_name = path.file_name().ok_or_else(|| {
+        PathError::Io(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "socket path must name a file",
+        ))
+    })?;
+    let parent = path
+        .parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let dir_flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let dir_fd = open(parent, dir_flags, Mode::empty()).map_err(|errno| match errno {
+        Errno::LOOP | Errno::NOTDIR => PathError::UnsafePath,
+        other => PathError::Io(io::Error::from(other)),
+    })?;
+    let stat = fstat(&dir_fd).map_err(io::Error::from)?;
+    let is_private = stat.st_uid == own_uid()
+        && !Mode::from_raw_mode(stat.st_mode).intersects(Mode::RWXG | Mode::RWXO);
+    is_private
+        .then_some((dir_fd, file_name))
+        .ok_or(PathError::UnsafePath)
+}
+
+#[cfg(target_os = "linux")]
+fn bind_socket_private(
+    socket: &OwnedFd,
+    addr: &SocketAddrUnix,
+    _dir_fd: &OwnedFd,
+    _file_name: &OsStr,
+) -> Result<(), PathError> {
+    fchmod(socket, Mode::RUSR | Mode::WUSR).map_err(io::Error::from)?;
+    net::bind(socket, addr).map_err(io::Error::from)?;
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn bind_socket_private(
+    socket: &OwnedFd,
+    addr: &SocketAddrUnix,
+    dir_fd: &OwnedFd,
+    file_name: &OsStr,
+) -> Result<(), PathError> {
+    net::bind(socket, addr).map_err(io::Error::from)?;
+    if let Err(err) = chmodat(
+        dir_fd,
+        file_name,
+        Mode::RUSR | Mode::WUSR,
+        AtFlags::SYMLINK_NOFOLLOW,
+    ) {
+        let _ = unlinkat(dir_fd, file_name, AtFlags::empty());
+        return Err(PathError::Io(io::Error::from(err)));
+    }
+    Ok(())
 }
 
 /// Verifies that an activated `UnixListener` (adopted from `launchd` or
