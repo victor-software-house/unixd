@@ -1,8 +1,8 @@
 use std::fs::{self, Permissions};
-use std::io::Read as _;
+use std::io::{ErrorKind, Read as _};
 use std::os::unix::fs::{PermissionsExt as _, symlink};
 use std::os::unix::net::{UnixListener, UnixStream};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -182,6 +182,99 @@ fn bind_private_socket_sets_0600_backlog_and_verify_activated_rejects_open_modes
         verify_activated_socket(&raw_listener),
         Err(PathError::UnsafePath)
     ));
+}
+
+#[rstest]
+#[case::world_readable(0o755, false)]
+#[case::group_readable(0o750, false)]
+#[case::symlink_parent(0o700, true)]
+fn bind_private_socket_rejects_unsafe_parent_directories(
+    #[case] mode: u32,
+    #[case] via_symlink: bool,
+) {
+    let tmp = short_tempdir();
+    let target = tmp.path().join("target");
+    create_dir_with_mode(&target, mode);
+    let parent = if via_symlink {
+        let link = tmp.path().join("link");
+        symlink(&target, &link).unwrap();
+        link
+    } else {
+        target
+    };
+    let err = bind_private_socket(&parent.join("d.sock")).unwrap_err();
+    assert!(
+        matches!(err, PathError::UnsafePath),
+        "expected UnsafePath for mode {mode:#o} via_symlink={via_symlink}, got {err:?}"
+    );
+}
+
+#[test]
+fn bind_private_socket_rejects_file_parent_missing_parent_and_empty_path() {
+    let tmp = short_tempdir();
+    let file_parent = tmp.path().join("not-a-dir");
+    write_bytes(&file_parent, b"file");
+    assert!(matches!(
+        bind_private_socket(&file_parent.join("d.sock")),
+        Err(PathError::UnsafePath)
+    ));
+
+    let missing_err = bind_private_socket(&tmp.path().join("absent").join("d.sock")).unwrap_err();
+    assert!(
+        matches!(missing_err, PathError::Io(ref io_err) if io_err.kind() == ErrorKind::NotFound),
+        "expected NotFound Io error, got {missing_err:?}"
+    );
+
+    let empty_err = bind_private_socket(Path::new("")).unwrap_err();
+    assert!(
+        matches!(empty_err, PathError::Io(ref io_err) if io_err.kind() == ErrorKind::InvalidInput),
+        "expected InvalidInput Io error, got {empty_err:?}"
+    );
+}
+
+#[test]
+fn bind_private_socket_never_perturbs_concurrent_dir_creation() {
+    let tmp = short_tempdir();
+    let sock_dir = tmp.path().join("run");
+    ensure_private_dir(&sock_dir).unwrap();
+    let done = AtomicBool::new(false);
+
+    thread::scope(|scope| {
+        let binder = scope.spawn(|| {
+            let mut count = 0_usize;
+            while !done.load(Ordering::Relaxed) || count < 40 {
+                let sock = sock_dir.join(format!("s-{count}.sock"));
+                let listener = bind_private_socket(&sock).expect("bind private socket");
+                let mode = fs::symlink_metadata(&sock)
+                    .expect("stat bound socket")
+                    .permissions()
+                    .mode()
+                    & 0o777;
+                assert_eq!(mode, 0o600);
+                drop(listener);
+                fs::remove_file(&sock).expect("remove socket");
+                count += 1;
+            }
+        });
+
+        for _ in 0..200 {
+            let dir = short_tempdir();
+            let mode = fs::symlink_metadata(dir.path())
+                .expect("stat tempdir")
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(
+                mode & 0o700,
+                0o700,
+                "concurrent tempdir lost owner rwx bits (mode {mode:#o})"
+            );
+            ensure_private_dir(&dir.path().join("child")).expect("create child inside tempdir");
+        }
+
+        done.store(true, Ordering::Relaxed);
+        binder.join().expect("binder thread finished cleanly");
+    });
 }
 
 #[test]

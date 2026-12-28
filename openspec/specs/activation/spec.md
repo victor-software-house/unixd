@@ -50,7 +50,9 @@ path, and the next connection SHALL start a new daemon.
 
 ### Requirement: Atomic socket creation and stale cleanup
 
-`ListenerSource::Managed` SHALL bind its socket at mode `0600` atomically under a process-wide umask lock inside a `0700` user-owned directory and SHALL remove a stale socket only under `daemon.lock` after a probe connect returns `ConnectionRefused`.
+`ListenerSource::Managed` SHALL bind its socket at mode `0600` inside a verified `0700` user-owned `O_NOFOLLOW` directory without mutating the process-wide `umask`.
+Linux SHALL pre-set `0600` via `fchmod` before `bind`, and macOS SHALL tighten the entry via `fchmodat` with `AT_SYMLINK_NOFOLLOW` before `listen`.
+The daemon SHALL remove a stale socket only under `daemon.lock` after a probe connect returns `ConnectionRefused`.
 
 #### Scenario: Stale socket after crash
 
