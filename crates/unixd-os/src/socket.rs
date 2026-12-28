@@ -12,9 +12,9 @@ use std::{fs, io};
 
 #[cfg(target_os = "linux")]
 use rustix::fs::fchmod;
+use rustix::fs::{AtFlags, FileType, Mode, OFlags, fstat, lstat, open, statat};
 #[cfg(target_os = "macos")]
-use rustix::fs::{AtFlags, chmodat, unlinkat};
-use rustix::fs::{Mode, OFlags, fstat, open};
+use rustix::fs::{chmodat, unlinkat};
 use rustix::io::Errno;
 use rustix::net::sockopt::{self, Timeout};
 use rustix::net::{self, AddressFamily, SocketAddrUnix, SocketType};
@@ -157,7 +157,8 @@ pub fn bind_private_socket(path: &Path) -> Result<UnixListener, PathError> {
     let (dir_fd, file_name) = open_private_parent(path)?;
     let addr = SocketAddrUnix::new(path).map_err(io::Error::from)?;
     let socket = stream_socket()?;
-    bind_socket_private(&socket, &addr, &dir_fd, file_name)?;
+    bind_socket_private(&socket, &addr, &dir_fd, file_name, path)?;
+    verify_bound_socket(&dir_fd, file_name, path)?;
     drop(dir_fd);
     net::listen(&socket, host_listen_backlog()).map_err(io::Error::from)?;
     let listener = UnixListener::from(socket);
@@ -165,6 +166,32 @@ pub fn bind_private_socket(path: &Path) -> Result<UnixListener, PathError> {
     #[cfg(feature = "tracing")]
     tracing::debug!(backlog = host_listen_backlog(), "unixd.socket.bound");
     Ok(listener)
+}
+
+fn verify_bound_entry(dir_fd: &OwnedFd, file_name: &OsStr, path: &Path) -> Result<Mode, PathError> {
+    let at = statat(dir_fd, file_name, AtFlags::SYMLINK_NOFOLLOW).map_err(map_path_errno)?;
+    let bound = lstat(path).map_err(map_path_errno)?;
+    let valid = at.st_dev == bound.st_dev
+        && at.st_ino == bound.st_ino
+        && FileType::from_raw_mode(at.st_mode) == FileType::Socket
+        && at.st_uid == own_uid();
+    valid
+        .then(|| Mode::from_raw_mode(at.st_mode))
+        .ok_or(PathError::UnsafePath)
+}
+
+fn verify_bound_socket(dir_fd: &OwnedFd, file_name: &OsStr, path: &Path) -> Result<(), PathError> {
+    let mode = verify_bound_entry(dir_fd, file_name, path)?;
+    (!mode.intersects(Mode::XUSR | Mode::RWXG | Mode::RWXO))
+        .then_some(())
+        .ok_or(PathError::UnsafePath)
+}
+
+fn map_path_errno(errno: Errno) -> PathError {
+    match errno {
+        Errno::NOENT | Errno::NOTDIR | Errno::LOOP => PathError::UnsafePath,
+        other => PathError::Io(io::Error::from(other)),
+    }
 }
 
 fn open_private_parent(path: &Path) -> Result<(OwnedFd, &OsStr), PathError> {
@@ -197,6 +224,7 @@ fn bind_socket_private(
     addr: &SocketAddrUnix,
     _dir_fd: &OwnedFd,
     _file_name: &OsStr,
+    _path: &Path,
 ) -> Result<(), PathError> {
     fchmod(socket, Mode::RUSR | Mode::WUSR).map_err(io::Error::from)?;
     net::bind(socket, addr).map_err(io::Error::from)?;
@@ -209,8 +237,10 @@ fn bind_socket_private(
     addr: &SocketAddrUnix,
     dir_fd: &OwnedFd,
     file_name: &OsStr,
+    path: &Path,
 ) -> Result<(), PathError> {
     net::bind(socket, addr).map_err(io::Error::from)?;
+    verify_bound_entry(dir_fd, file_name, path)?;
     if let Err(err) = chmodat(
         dir_fd,
         file_name,
@@ -218,7 +248,7 @@ fn bind_socket_private(
         AtFlags::SYMLINK_NOFOLLOW,
     ) {
         let _ = unlinkat(dir_fd, file_name, AtFlags::empty());
-        return Err(PathError::Io(io::Error::from(err)));
+        return Err(map_path_errno(err));
     }
     Ok(())
 }
@@ -291,3 +321,6 @@ fn stream_socket() -> io::Result<OwnedFd> {
     fcntl_setfd(&socket, FdFlags::CLOEXEC)?;
     Ok(socket)
 }
+
+#[cfg(test)]
+mod tests;
