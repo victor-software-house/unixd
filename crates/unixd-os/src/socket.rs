@@ -279,14 +279,13 @@ pub fn verify_activated_socket(listener: &UnixListener) -> Result<(), PathError>
     let uid = own_uid();
     let meta = fs::symlink_metadata(socket_path)?;
     let owner_ok = meta.uid() == uid || (cfg!(target_os = "macos") && meta.uid() == 0);
-    let socket_ok =
-        meta.file_type().is_socket() && owner_ok && (meta.permissions().mode() & 0o177 == 0);
+    let open_mode = meta.permissions().mode() & 0o177 != 0;
+    let socket_ok = meta.file_type().is_socket() && owner_ok && !open_mode;
     socket_ok.then_some(()).ok_or(PathError::UnsafePath)?;
     let parent = socket_path.parent().ok_or(PathError::UnsafePath)?;
     let dir_meta = fs::symlink_metadata(parent)?;
-    let dir_ok = dir_meta.file_type().is_dir()
-        && dir_meta.uid() == uid
-        && (dir_meta.permissions().mode() & 0o077 == 0);
+    let open_dir_mode = dir_meta.permissions().mode() & 0o077 != 0;
+    let dir_ok = dir_meta.file_type().is_dir() && dir_meta.uid() == uid && !open_dir_mode;
     dir_ok.then_some(()).ok_or(PathError::UnsafePath)
 }
 
