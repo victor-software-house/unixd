@@ -257,6 +257,19 @@ fn bind_private_socket_rejects_invalid_paths(#[case] case: InvalidSocketPath) {
 }
 
 #[test]
+fn probe_socket_rejects_non_socket_and_propagates_io_errors() {
+    let tmp = short_tempdir();
+    let regular = tmp.path().join("regular");
+    write_bytes(&regular, b"not-a-socket");
+
+    assert!(matches!(probe_socket(&regular), Err(PathError::UnsafePath)));
+    assert!(matches!(
+        probe_socket(&regular.join("child.sock")),
+        Err(PathError::Io(_))
+    ));
+}
+
+#[test]
 fn bind_private_socket_never_perturbs_concurrent_dir_creation() {
     let tmp = short_tempdir();
     let sock_dir = tmp.path().join("run");

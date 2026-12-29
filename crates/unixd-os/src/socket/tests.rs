@@ -5,7 +5,7 @@ use std::os::unix::fs::PermissionsExt as _;
 use rstest::rstest;
 use tempfile::Builder;
 
-use super::{bind_private_socket, open_private_parent, probe_socket, verify_bound_socket};
+use super::{bind_private_socket, open_private_parent, verify_bound_socket};
 use crate::private::{PathError, ensure_private_dir};
 
 #[test]
@@ -94,17 +94,4 @@ fn verify_bound_socket_rejects_and_unlinks_widened_mode(#[case] mode: u32) {
         !sock.exists(),
         "verified socket with widened mode {mode:#o} must be unlinked on failure"
     );
-}
-
-#[test]
-fn probe_socket_rejects_non_socket_and_propagates_io_errors() {
-    let root = Builder::new().prefix("uxp-").tempdir_in("/tmp").unwrap();
-    let regular = root.path().join("regular");
-    fs::write(&regular, b"not-a-socket").unwrap();
-
-    assert!(matches!(probe_socket(&regular), Err(PathError::UnsafePath)));
-    assert!(matches!(
-        probe_socket(&regular.join("child.sock")),
-        Err(PathError::Io(_))
-    ));
 }
