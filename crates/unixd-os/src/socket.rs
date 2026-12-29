@@ -3,12 +3,13 @@
 //! activated-socket verification, stale-socket probing, and timed connect.
 
 use std::ffi::OsStr;
+use std::fs;
+use std::io::{self, ErrorKind};
 use std::os::fd::OwnedFd;
 use std::os::unix::fs::{FileTypeExt as _, MetadataExt as _, PermissionsExt as _};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
 use std::time::Duration;
-use std::{fs, io};
 
 #[cfg(target_os = "macos")]
 use rustix::fs::chmodat;
@@ -32,7 +33,7 @@ use crate::runtime::MAX_SOCKET_PATH;
 pub fn check_socket_path(path: &Path) -> io::Result<()> {
     if path.as_os_str().len() > MAX_SOCKET_PATH {
         return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
+            ErrorKind::InvalidInput,
             format!("socket path exceeds the {MAX_SOCKET_PATH}-byte platform limit"),
         ));
     }
@@ -116,22 +117,21 @@ pub enum SocketProbe {
 /// [`PathError::UnsafePath`] if `path` is not a user-owned Unix socket;
 /// [`PathError::Io`] on unexpected OS failure.
 pub fn probe_socket(path: &Path) -> Result<SocketProbe, PathError> {
-    let meta = match fs::symlink_metadata(path) {
-        Ok(meta) => meta,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(SocketProbe::Absent),
-        Err(error) => return Err(PathError::Io(error)),
-    };
-    if !meta.file_type().is_socket() || meta.uid() != own_uid() {
-        return Err(PathError::UnsafePath);
-    }
-    match UnixStream::connect(path) {
-        Ok(stream) => {
-            drop(stream);
-            Ok(SocketProbe::Live)
-        }
-        Err(error) if error.kind() == io::ErrorKind::ConnectionRefused => Ok(SocketProbe::Stale),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(SocketProbe::Absent),
+    match fs::symlink_metadata(path) {
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(SocketProbe::Absent),
         Err(error) => Err(PathError::Io(error)),
+        Ok(meta) if !meta.file_type().is_socket() || meta.uid() != own_uid() => {
+            Err(PathError::UnsafePath)
+        }
+        Ok(_) => match UnixStream::connect(path) {
+            Ok(stream) => {
+                drop(stream);
+                Ok(SocketProbe::Live)
+            }
+            Err(error) if error.kind() == ErrorKind::ConnectionRefused => Ok(SocketProbe::Stale),
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(SocketProbe::Absent),
+            Err(error) => Err(PathError::Io(error)),
+        },
     }
 }
 
@@ -208,7 +208,7 @@ fn map_path_errno(errno: Errno) -> PathError {
 fn open_private_parent(path: &Path) -> Result<(OwnedFd, &OsStr), PathError> {
     let file_name = path.file_name().ok_or_else(|| {
         PathError::Io(io::Error::new(
-            io::ErrorKind::InvalidInput,
+            ErrorKind::InvalidInput,
             "socket path must name a file",
         ))
     })?;
@@ -275,26 +275,18 @@ fn bind_socket_private(
 /// to group or others; [`PathError::Io`] on OS query errors.
 pub fn verify_activated_socket(listener: &UnixListener) -> Result<(), PathError> {
     let address = listener.local_addr()?;
-    let Some(socket_path) = address.as_pathname() else {
-        return Err(PathError::UnsafePath);
-    };
-    let meta = fs::symlink_metadata(socket_path)?;
+    let socket_path = address.as_pathname().ok_or(PathError::UnsafePath)?;
     let uid = own_uid();
+    let meta = fs::symlink_metadata(socket_path)?;
     let owner_ok = meta.uid() == uid || (cfg!(target_os = "macos") && meta.uid() == 0);
-    if !meta.file_type().is_socket() || !owner_ok || (meta.permissions().mode() & 0o177 != 0) {
-        return Err(PathError::UnsafePath);
-    }
-    let Some(parent) = socket_path.parent() else {
-        return Err(PathError::UnsafePath);
-    };
+    let open_mode = meta.permissions().mode() & 0o177 != 0;
+    let socket_ok = meta.file_type().is_socket() && owner_ok && !open_mode;
+    socket_ok.then_some(()).ok_or(PathError::UnsafePath)?;
+    let parent = socket_path.parent().ok_or(PathError::UnsafePath)?;
     let dir_meta = fs::symlink_metadata(parent)?;
-    if !dir_meta.file_type().is_dir()
-        || dir_meta.uid() != uid
-        || (dir_meta.permissions().mode() & 0o077 != 0)
-    {
-        return Err(PathError::UnsafePath);
-    }
-    Ok(())
+    let open_dir_mode = dir_meta.permissions().mode() & 0o077 != 0;
+    let dir_ok = dir_meta.file_type().is_dir() && dir_meta.uid() == uid && !open_dir_mode;
+    dir_ok.then_some(()).ok_or(PathError::UnsafePath)
 }
 
 /// Connects to a Unix stream socket with an optional send timeout applied
