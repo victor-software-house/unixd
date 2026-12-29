@@ -184,52 +184,76 @@ fn bind_private_socket_sets_0600_backlog_and_verify_activated_rejects_open_modes
     ));
 }
 
+#[derive(Clone, Copy, Debug)]
+enum ParentEntry {
+    Directory,
+    Symlink,
+}
+
 #[rstest]
-#[case::world_readable(0o755, false)]
-#[case::group_readable(0o750, false)]
-#[case::symlink_parent(0o700, true)]
+#[case::world_readable(0o755, ParentEntry::Directory)]
+#[case::group_readable(0o750, ParentEntry::Directory)]
+#[case::symlink_parent(0o700, ParentEntry::Symlink)]
 fn bind_private_socket_rejects_unsafe_parent_directories(
     #[case] mode: u32,
-    #[case] via_symlink: bool,
+    #[case] entry: ParentEntry,
 ) {
     let tmp = short_tempdir();
     let target = tmp.path().join("target");
     create_dir_with_mode(&target, mode);
-    let parent = if via_symlink {
-        let link = tmp.path().join("link");
-        symlink(&target, &link).unwrap();
-        link
-    } else {
-        target
+    let parent = match entry {
+        ParentEntry::Directory => target,
+        ParentEntry::Symlink => {
+            let link = tmp.path().join("link");
+            symlink(&target, &link).unwrap();
+            link
+        }
     };
     let err = bind_private_socket(&parent.join("d.sock")).unwrap_err();
     assert!(
         matches!(err, PathError::UnsafePath),
-        "expected UnsafePath for mode {mode:#o} via_symlink={via_symlink}, got {err:?}"
+        "expected UnsafePath for mode {mode:#o} entry={entry:?}, got {err:?}"
     );
 }
 
-#[test]
-fn bind_private_socket_rejects_file_parent_missing_parent_and_empty_path() {
+#[derive(Clone, Copy, Debug)]
+enum InvalidSocketPath {
+    FileParent,
+    MissingParent,
+    EmptyPath,
+}
+
+#[rstest]
+#[case::file_parent(InvalidSocketPath::FileParent)]
+#[case::missing_parent(InvalidSocketPath::MissingParent)]
+#[case::empty_path(InvalidSocketPath::EmptyPath)]
+fn bind_private_socket_rejects_invalid_paths(#[case] case: InvalidSocketPath) {
     let tmp = short_tempdir();
-    let file_parent = tmp.path().join("not-a-dir");
-    write_bytes(&file_parent, b"file");
-    assert!(matches!(
-        bind_private_socket(&file_parent.join("d.sock")),
-        Err(PathError::UnsafePath)
-    ));
-
-    let missing_err = bind_private_socket(&tmp.path().join("absent").join("d.sock")).unwrap_err();
-    assert!(
-        matches!(missing_err, PathError::Io(ref io_err) if io_err.kind() == ErrorKind::NotFound),
-        "expected NotFound Io error, got {missing_err:?}"
-    );
-
-    let empty_err = bind_private_socket(Path::new("")).unwrap_err();
-    assert!(
-        matches!(empty_err, PathError::Io(ref io_err) if io_err.kind() == ErrorKind::InvalidInput),
-        "expected InvalidInput Io error, got {empty_err:?}"
-    );
+    let err = match case {
+        InvalidSocketPath::FileParent => {
+            let file_parent = tmp.path().join("not-a-dir");
+            write_bytes(&file_parent, b"file");
+            bind_private_socket(&file_parent.join("d.sock")).unwrap_err()
+        }
+        InvalidSocketPath::MissingParent => {
+            bind_private_socket(&tmp.path().join("absent").join("d.sock")).unwrap_err()
+        }
+        InvalidSocketPath::EmptyPath => bind_private_socket(Path::new("")).unwrap_err(),
+    };
+    match case {
+        InvalidSocketPath::FileParent => assert!(
+            matches!(err, PathError::UnsafePath),
+            "expected UnsafePath for {case:?}, got {err:?}"
+        ),
+        InvalidSocketPath::MissingParent => assert!(
+            matches!(err, PathError::Io(ref io_err) if io_err.kind() == ErrorKind::NotFound),
+            "expected NotFound Io error for {case:?}, got {err:?}"
+        ),
+        InvalidSocketPath::EmptyPath => assert!(
+            matches!(err, PathError::Io(ref io_err) if io_err.kind() == ErrorKind::InvalidInput),
+            "expected InvalidInput Io error for {case:?}, got {err:?}"
+        ),
+    }
 }
 
 #[test]
