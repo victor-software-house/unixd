@@ -448,6 +448,10 @@ fn read_item(
     match String::from_utf8(bytes) {
         Ok(text) => Ok(Some(SecretBox::new(Box::new(text)))),
         Err(err) => {
+            #[expect(
+                clippy::collection_is_never_read,
+                reason = "buffer is zeroized in place before drop to scrub invalid UTF-8 secret bytes"
+            )]
             let mut raw = err.into_bytes();
             raw.zeroize();
             Err(KeystoreError::InvalidUtf8)

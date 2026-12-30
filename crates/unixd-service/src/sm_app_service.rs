@@ -58,7 +58,9 @@ const fn decode_status(code: i32) -> ServiceStatus {
 
 fn c_error_message(buf: &[c_char]) -> String {
     let nul_pos = buf.iter().position(|&byte| byte == 0).unwrap_or(buf.len());
-    let bytes: Vec<u8> = buf[..nul_pos]
+    let bytes: Vec<u8> = buf
+        .get(..nul_pos)
+        .unwrap_or_default()
         .iter()
         .map(|&ch| u8::from_ne_bytes(ch.to_ne_bytes()))
         .collect();

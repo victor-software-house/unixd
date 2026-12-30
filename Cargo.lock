@@ -776,6 +776,7 @@ dependencies = [
  "cc",
  "document-features",
  "memchr",
+ "rstest",
  "rustix",
  "serde",
  "serde_json",

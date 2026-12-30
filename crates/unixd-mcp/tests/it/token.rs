@@ -1,8 +1,9 @@
 //! Integration tests for bearer token persistence (`0600`), redaction,
 //! constant-time verification, and `PeerPolicy`-gated socket token export.
 
-use std::{fs, os::unix::fs::PermissionsExt as _, thread, time::Duration};
+use std::{fs, io::Write as _, os::unix::fs::PermissionsExt as _, thread, time::Duration};
 
+use rstest::rstest;
 use unixd_mcp::{
     BearerToken, DEFAULT_TOKEN_FILENAME, TokenBackend, TokenError, TokenExportServer, TokenStorage,
     TokenStore, constant_time_str_eq, export_token_from_socket,
@@ -210,5 +211,24 @@ fn token_export_server_serves_matching_peer_and_rejects_disallowed_peer() {
         );
         shutdown_deny.request();
         handle.join().expect("join deny export server");
+    });
+}
+
+#[rstest]
+#[case::oversized(vec![b'a'; 600])]
+#[case::invalid_utf8(vec![0xff, 0xfe, b'\n'])]
+fn export_token_from_socket_rejects_malformed_payloads(#[case] payload: Vec<u8>) {
+    let dir = short_private_dir();
+    let sock = dir.path().join("bad-export.sock");
+    let listener = bind_private_socket(&sock).expect("bind bad export socket");
+    thread::scope(|scope| {
+        let handle = scope.spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept client");
+            let _ = stream.write_all(&payload);
+        });
+        let err = export_token_from_socket(&sock, Duration::from_secs(2))
+            .expect_err("malformed payload must fail");
+        assert!(matches!(err, TokenError::InvalidToken), "got {err:?}");
+        handle.join().expect("join bad export server");
     });
 }

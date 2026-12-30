@@ -46,4 +46,5 @@ unixd-secrets.workspace = true
 cc.workspace = true
 
 [dev-dependencies]
+rstest.workspace = true
 tempfile.workspace = true

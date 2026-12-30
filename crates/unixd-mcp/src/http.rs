@@ -4,6 +4,8 @@
 mod body;
 pub(crate) mod io_util;
 pub mod sse;
+#[cfg(test)]
+mod tests;
 mod wire;
 
 use std::{

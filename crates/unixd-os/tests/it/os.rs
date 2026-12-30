@@ -1,7 +1,7 @@
 use std::{
     env,
     fs::{self, File, Permissions},
-    io::{ErrorKind, Read as _},
+    io::{Error as IoError, ErrorKind, Read as _},
     os::unix::{
         fs::{PermissionsExt as _, symlink},
         net::{UnixListener, UnixStream},
@@ -19,11 +19,12 @@ use std::{
 use rstest::rstest;
 use tempfile::{Builder, TempDir};
 use unixd_os::{
+    activation::ActivationError,
     clock::{Clock, ManualClock},
     duration,
     hardening::{deny_debugger_attach, harden_process, raise_nofile_limit},
     identity::{PeerAuthError, PeerPolicy, authorize_peer, own_uid, peer_identity, peer_uid},
-    lock::{InstanceLock, KeyLockGuard, LockError, wait_for_release},
+    lock::{InstanceLock, KeyLockGuard, LockError, wait_for_release, wait_for_socket_closed},
     memory,
     private::{PathError, ensure_private_dir, sync_file_barrier},
     process::{EnvPolicy, SpawnError, SpawnSpec, spawn_and_wait_ready},
@@ -540,4 +541,32 @@ fn sync_file_barrier_flushes_written_file() {
     file.write_all(b"barrier payload").unwrap();
     sync_file_barrier(&file).unwrap();
     assert_eq!(fs::read(&path).unwrap(), b"barrier payload");
+}
+
+#[test]
+fn wait_helpers_and_error_sources_cover_missing_and_open_paths() {
+    use std::error::Error as _;
+
+    let dir = short_tempdir();
+    let priv_dir = dir.path().join("priv");
+    ensure_private_dir(&priv_dir).unwrap();
+    let missing_lock = priv_dir.join("missing.lock");
+    assert!(wait_for_release(&missing_lock, Instant::now() + Duration::from_millis(50)).unwrap());
+
+    let sock_path = priv_dir.join("wait.sock");
+    let listener = bind_private_socket(&sock_path).unwrap();
+    assert!(!wait_for_socket_closed(
+        &sock_path,
+        Instant::now() + Duration::from_millis(15)
+    ));
+    drop(listener);
+    assert!(wait_for_socket_closed(
+        &sock_path,
+        Instant::now() + Duration::from_millis(50)
+    ));
+
+    let lock_io = LockError::Io(IoError::new(ErrorKind::PermissionDenied, "denied"));
+    assert!(lock_io.source().is_some());
+    let act_io = ActivationError::Io(IoError::new(ErrorKind::InvalidInput, "bad"));
+    assert!(act_io.source().is_some());
 }

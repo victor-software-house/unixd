@@ -394,8 +394,7 @@ impl Backend {
         let mut vnode_hits: Vec<(WatchId, bool)> = Vec::new();
         let mut exited_procs: Vec<u32> = Vec::new();
 
-        for idx in 0..count {
-            let ev = self.kevent_buf[idx];
+        for &ev in self.kevent_buf.get(..count).unwrap_or_default() {
             match self.sources.get(&ev.udata) {
                 Some(Source::Fd(token)) => {
                     record_io_event(*token, &ev, &mut io_indices, out);

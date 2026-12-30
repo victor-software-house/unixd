@@ -264,8 +264,10 @@ pub(super) fn install_global_signal_ignores(added_bits: u8) -> io::Result<()> {
         if (added_bits & BIT_INT) != 0 {
             uninstall_one_ignore(SIGINT_NUM, &mut state.int);
         }
+        drop(state);
         return Err(err);
     }
+    drop(state);
     Ok(())
 }
 
