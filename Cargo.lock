@@ -735,7 +735,7 @@ checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
 
 [[package]]
 name = "unixd"
-version = "0.1.0-rc.3"
+version = "0.1.0-rc.4"
 dependencies = [
  "bok",
  "document-features",
@@ -755,7 +755,7 @@ dependencies = [
 
 [[package]]
 name = "unixd-cache"
-version = "0.1.0-rc.3"
+version = "0.1.0-rc.4"
 dependencies = [
  "bok",
  "document-features",
@@ -770,7 +770,7 @@ dependencies = [
 
 [[package]]
 name = "unixd-mcp"
-version = "0.1.0-rc.3"
+version = "0.1.0-rc.4"
 dependencies = [
  "bok",
  "cc",
@@ -788,7 +788,7 @@ dependencies = [
 
 [[package]]
 name = "unixd-os"
-version = "0.1.0-rc.3"
+version = "0.1.0-rc.4"
 dependencies = [
  "document-features",
  "rstest",
@@ -801,7 +801,7 @@ dependencies = [
 
 [[package]]
 name = "unixd-protocol"
-version = "0.1.0-rc.3"
+version = "0.1.0-rc.4"
 dependencies = [
  "document-features",
  "memchr",
@@ -813,7 +813,7 @@ dependencies = [
 
 [[package]]
 name = "unixd-secrets"
-version = "0.1.0-rc.3"
+version = "0.1.0-rc.4"
 dependencies = [
  "document-features",
  "rustix",
@@ -826,7 +826,7 @@ dependencies = [
 
 [[package]]
 name = "unixd-service"
-version = "0.1.0-rc.3"
+version = "0.1.0-rc.4"
 dependencies = [
  "bok",
  "cc",
@@ -842,7 +842,7 @@ dependencies = [
 
 [[package]]
 name = "unixd-tokio"
-version = "0.1.0-rc.3"
+version = "0.1.0-rc.4"
 dependencies = [
  "document-features",
  "serde",

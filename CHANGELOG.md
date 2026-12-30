@@ -1,5 +1,9 @@
 # Changelog
 
+## unixd [0.1.0-rc.4](https://github.com/victor-software-house/unixd/compare/v0.1.0-rc.3...v0.1.0-rc.4) - 2026-12-30
+
+- Wake `McpUdsServer::serve` and `McpRouter::serve` through a non-blocking drain pipe when the last in-flight request completes so `HttpLimits::idle_timeout` arms promptly instead of blocking indefinitely after serving requests ([`6914743`](https://github.com/victor-software-house/unixd/commit/6914743c2e5927cf441a6caf9cb1483d156ce5c6)).
+
 ## unixd [0.1.0-rc.3](https://github.com/victor-software-house/unixd/compare/v0.1.0-rc.2...v0.1.0-rc.3) - 2026-12-28
 
 - Stop mutating process-wide `umask` inside `unixd_os::socket::bind_private_socket` so concurrent threads creating directories or temporary files keep their execute bits.
