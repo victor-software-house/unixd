@@ -1,8 +1,7 @@
 //! Owned CoreFoundation FFI wrappers (`CFString`, `CFData`, `CFDictionary`,
 //! `CFNumber`) used by macOS Data Protection Keychain and code-signing checks.
 
-use std::ffi::c_void;
-use std::{ptr, slice};
+use std::{ffi::c_void, ptr, slice};
 
 pub(super) type CFIndex = isize;
 pub(super) type CFTypeID = usize;
@@ -169,15 +168,16 @@ pub(super) fn cf_data_bytes(data: &CfOwned) -> Option<Vec<u8>> {
     }
     // SAFETY: `data` is verified as CFDataRef.
     let len = unsafe { CFDataGetLength(data.as_ptr()) };
-    let count = usize::try_from(len).ok()?;
-    if count == 0 {
-        return Some(Vec::new());
+    match usize::try_from(len).ok()? {
+        0 => Some(Vec::new()),
+        count => {
+            // SAFETY: `data` is verified as CFDataRef.
+            let ptr = unsafe { CFDataGetBytePtr(data.as_ptr()) };
+            (!ptr.is_null()).then(|| {
+                // SAFETY: `ptr` is non-null and points to `count` readable
+                // bytes owned by `data`.
+                unsafe { slice::from_raw_parts(ptr, count) }.to_vec()
+            })
+        }
     }
-    // SAFETY: `data` is verified as CFDataRef.
-    let ptr = unsafe { CFDataGetBytePtr(data.as_ptr()) };
-    if ptr.is_null() {
-        return None;
-    }
-    // SAFETY: `ptr` points to `count` readable bytes owned by `data`.
-    Some(unsafe { slice::from_raw_parts(ptr, count) }.to_vec())
 }

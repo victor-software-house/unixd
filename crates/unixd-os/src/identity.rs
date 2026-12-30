@@ -8,11 +8,14 @@ mod macos;
 
 #[cfg(any(target_os = "macos", test))]
 use std::fmt::Write as _;
-use std::os::fd::AsFd;
 #[cfg(target_os = "linux")]
 use std::os::fd::OwnedFd;
-use std::path::{Path, PathBuf};
-use std::{error, fmt, io};
+use std::{
+    error::Error,
+    fmt, io,
+    os::fd::AsFd,
+    path::{Path, PathBuf},
+};
 
 use rustix::process::geteuid;
 
@@ -160,8 +163,8 @@ impl fmt::Display for PeerAuthError {
     }
 }
 
-impl error::Error for PeerAuthError {
-    fn source(&self) -> Option<&(dyn error::Error + 'static)> {
+impl Error for PeerAuthError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
             Self::IdentityUnavailable(error) => Some(error),
             Self::UidRejected | Self::CodeSignatureRejected | Self::UnsupportedPolicy => None,

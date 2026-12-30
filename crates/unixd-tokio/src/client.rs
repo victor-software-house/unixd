@@ -1,19 +1,24 @@
 //! Native non-blocking Tokio one-shot RPC client with peer-UID check, single
 //! deadline, and optional hardened `SpawnSpec` auto-start.
 
-use std::os::unix::net::UnixStream as StdUnixStream;
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, Instant};
-use std::{error, fmt, io, process};
+use std::{
+    error::Error,
+    fmt,
+    io::{Error as IoError, ErrorKind},
+    os::unix::net::UnixStream as StdUnixStream,
+    path::{Path, PathBuf},
+    process,
+    sync::atomic::{AtomicU64, Ordering},
+    time::{Duration, Instant},
+};
 
-use serde::Serialize;
-use serde::de::DeserializeOwned;
-use tokio::net::UnixStream;
-use tokio::{task, time};
-use unixd_os::identity::{peer_uid, trusted_listener};
-use unixd_os::lock::{LockError, StartLock};
-use unixd_os::process::{SpawnError, SpawnSpec, spawn_and_wait_ready};
+use serde::{Serialize, de::DeserializeOwned};
+use tokio::{net::UnixStream, task, time};
+use unixd_os::{
+    identity::{peer_uid, trusted_listener},
+    lock::{LockError, StartLock},
+    process::{SpawnError, SpawnSpec, spawn_and_wait_ready},
+};
 use unixd_protocol::{Fault, FrameIoError, Limits, Outcome, Protocol, RpcRequest, RpcResponse};
 
 use crate::stream::AsyncFrameStream;
@@ -71,6 +76,10 @@ impl AsyncRpcClient {
     /// [`AsyncRpcError::Unavailable`] when no daemon listens and auto-start is
     /// off, [`AsyncRpcError::Remote`] with the handler's [`Fault`], or a
     /// transport error on timeout, peer mismatch, or invalid frame.
+    #[expect(
+        clippy::future_not_send,
+        reason = "body is serialized before the first await; requiring B: Sync would break semver"
+    )]
     pub async fn call<B: Serialize, R: DeserializeOwned>(
         &self,
         body: &B,
@@ -132,7 +141,7 @@ impl AsyncRpcClient {
         UnixStream::connect(&self.socket).await.map_err(|error| {
             if matches!(
                 error.kind(),
-                io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
+                ErrorKind::NotFound | ErrorKind::ConnectionRefused
             ) {
                 AsyncRpcError::Unavailable
             } else {
@@ -158,7 +167,7 @@ impl AsyncRpcClient {
             Ok(())
         })
         .await
-        .map_err(|join_error| AsyncRpcError::Io(io::Error::other(join_error)))??;
+        .map_err(|join_error| AsyncRpcError::Io(IoError::other(join_error)))??;
         self.connect_once().await
     }
 }
@@ -188,7 +197,7 @@ pub enum AsyncRpcError {
     /// Acquiring `start.lock` failed.
     Lock(LockError),
     /// Any other socket I/O error.
-    Io(io::Error),
+    Io(IoError),
 }
 
 impl fmt::Display for AsyncRpcError {
@@ -209,8 +218,8 @@ impl fmt::Display for AsyncRpcError {
     }
 }
 
-impl error::Error for AsyncRpcError {
-    fn source(&self) -> Option<&(dyn error::Error + 'static)> {
+impl Error for AsyncRpcError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
             Self::Spawn(error) => Some(error),
             Self::Lock(error) => Some(error),

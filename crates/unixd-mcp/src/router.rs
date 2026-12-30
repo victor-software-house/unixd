@@ -4,31 +4,44 @@
 mod proxy;
 pub mod validate;
 
-use std::mem::DropGuard;
-use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener};
-use std::os::fd::AsFd as _;
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex, PoisonError};
-use std::time::{Duration, Instant};
-use std::{error, fmt, fs, io, thread};
+use std::{
+    error::Error,
+    fmt, fs,
+    io::{self, Error as IoError, ErrorKind},
+    mem::DropGuard,
+    net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener},
+    os::fd::AsFd as _,
+    path::{Path, PathBuf},
+    sync::Arc,
+    thread::Builder as ThreadBuilder,
+    time::{Duration, Instant},
+};
 
+use bok::With;
 use proxy::handle_client;
 use serde::{Deserialize, Serialize};
-use unixd_os::activity::ActivityTransaction;
-use unixd_os::events::{Event, EventKind, Interest, Poller, Token};
-use unixd_os::private::{PathError, ensure_private_dir};
-use unixd_os::shutdown::Shutdown;
+use unixd_os::{
+    activity::ActivityTransaction,
+    events::{Event, EventKind, Interest, Poller, Token},
+    private::{PathError, ensure_private_dir},
+    shutdown::Shutdown,
+};
 pub use validate::{
     LISTEN_ENV_VAR, ToolName, decode_mcp_tool_path, extract_bearer_token, is_valid_tool_name,
     listen_addr_from_env, parse_listen_addr, validate_host_header, validate_origin_header,
 };
 
-use crate::http::io_util::{attach_shutdown_poller, compute_idle_wait};
-use crate::http::{HttpResponse, write_http_response_timed};
-use crate::limits::HttpLimits;
-use crate::token::file::write_private_file_atomic;
-use crate::token::{TokenError, TokenStorage, TokenStore};
+use crate::{
+    http::{
+        HttpResponse,
+        io_util::{
+            ActiveRequests, attach_active_requests, attach_shutdown_poller, compute_idle_wait,
+        },
+        write_http_response_timed,
+    },
+    limits::HttpLimits,
+    token::{TokenError, TokenStorage, TokenStore, file::write_private_file_atomic},
+};
 
 /// Default discovery JSON filename written inside the router's runtime dir.
 pub const DEFAULT_DISCOVERY_FILENAME: &str = "router.json";
@@ -37,6 +50,7 @@ pub const DEFAULT_SOCKET_SUFFIX: &str = "-mcp.sock";
 
 const LISTENER_TOKEN: Token = Token::new(1);
 const SHUTDOWN_TOKEN: Token = Token::new(2);
+const DRAIN_WAKE_TOKEN: Token = Token::new(3);
 
 /// Authentication mode for [`McpRouter`].
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -50,11 +64,13 @@ pub enum BearerAuth {
 }
 
 /// Security and routing policy for [`McpRouter`].
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, With)]
+#[bok(with(only(listen, allowed_tools, discovery_file, limits)))]
 pub struct RouterPolicy {
     /// Root runtime directory containing `<tool>/<tool>-mcp.sock`.
     pub runtime_dir: PathBuf,
     /// Loopback TCP bind address (defaults to `127.0.0.1:0`).
+    #[bok(with(const))]
     pub listen: SocketAddr,
     /// Allowed `Origin` header values (empty by default, rejecting all browser
     /// origins).
@@ -69,6 +85,7 @@ pub struct RouterPolicy {
     /// (never contains bearer tokens).
     pub discovery_file: Option<PathBuf>,
     /// Header/body caps, phase deadlines, idle exit, and drain bounds.
+    #[bok(with(const))]
     pub limits: HttpLimits,
     /// Backend socket suffix appended to `<tool>` (defaults to `"-mcp.sock"`).
     pub socket_suffix: String,
@@ -99,25 +116,10 @@ impl RouterPolicy {
         }
     }
 
-    /// Sets the loopback listen address (`McpRouter::bind` rejects non-loopback
-    /// addresses).
-    #[must_use]
-    pub const fn with_listen(mut self, addr: SocketAddr) -> Self {
-        self.listen = addr;
-        self
-    }
-
     /// Adds an allowed `Origin` value.
     #[must_use]
     pub fn allow_origin(mut self, origin: impl Into<String>) -> Self {
         self.allowed_origins.push(origin.into());
-        self
-    }
-
-    /// Restricts routing to the explicit list of validated [`ToolName`]s.
-    #[must_use]
-    pub fn with_allowed_tools(mut self, tools: Vec<ToolName>) -> Self {
-        self.allowed_tools = Some(tools);
         self
     }
 
@@ -132,20 +134,6 @@ impl RouterPolicy {
     #[must_use]
     pub fn without_bearer_auth(mut self) -> Self {
         self.bearer_auth = BearerAuth::Disabled;
-        self
-    }
-
-    /// Disables writing the `router.json` discovery file.
-    #[must_use]
-    pub fn without_discovery_file(mut self) -> Self {
-        self.discovery_file = None;
-        self
-    }
-
-    /// Overrides [`HttpLimits`].
-    #[must_use]
-    pub const fn with_limits(mut self, limits: HttpLimits) -> Self {
-        self.limits = limits;
         self
     }
 }
@@ -195,8 +183,8 @@ impl fmt::Display for RouterError {
     }
 }
 
-impl error::Error for RouterError {
-    fn source(&self) -> Option<&(dyn error::Error + 'static)> {
+impl Error for RouterError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
             Self::Token(error) => Some(error),
             Self::Io(error) => Some(error),
@@ -230,71 +218,38 @@ impl From<PathError> for RouterError {
     }
 }
 
-/// Shared local loopback Streamable HTTP MCP router.
 #[derive(Debug)]
-pub struct McpRouter {
-    listener: TcpListener,
-    local_addr: SocketAddr,
-    canonical_root: PathBuf,
-    policy: RouterPolicy,
-    token_store: Option<Arc<TokenStore>>,
-}
-
-pub(super) struct RouterShared {
+pub(super) struct RouterCore {
     pub(super) local_addr: SocketAddr,
     pub(super) canonical_root: PathBuf,
     pub(super) policy: RouterPolicy,
     pub(super) token_store: Option<Arc<TokenStore>>,
-    in_flight: AtomicUsize,
-    drain_mu: Mutex<()>,
-    drain_cv: Condvar,
+}
+
+/// Shared local loopback Streamable HTTP MCP router.
+#[derive(Debug)]
+pub struct McpRouter {
+    listener: TcpListener,
+    core: RouterCore,
+}
+
+pub(super) struct RouterShared {
+    pub(super) core: RouterCore,
+    active: ActiveRequests,
 }
 
 impl RouterShared {
     fn enter(&self) -> bool {
-        let cap = self.policy.limits.max_concurrent_connections;
-        loop {
-            let current = self.in_flight.load(Ordering::Acquire);
-            if cap > 0 && current >= cap {
-                return false;
-            }
-            if self
-                .in_flight
-                .compare_exchange(current, current + 1, Ordering::AcqRel, Ordering::Acquire)
-                .is_ok()
-            {
-                return true;
-            }
-        }
+        self.active
+            .enter(self.core.policy.limits.max_concurrent_connections)
     }
 
     fn leave(&self) {
-        let prev = self.in_flight.fetch_sub(1, Ordering::AcqRel);
-        if prev == 1 {
-            let _guard = self.drain_mu.lock().unwrap_or_else(PoisonError::into_inner);
-            self.drain_cv.notify_all();
-        }
+        self.active.leave();
     }
 
     fn wait_drained(&self, timeout: Duration) {
-        if timeout.is_zero() || self.in_flight.load(Ordering::Acquire) == 0 {
-            return;
-        }
-        let deadline = Instant::now() + timeout;
-        let mut guard = self.drain_mu.lock().unwrap_or_else(PoisonError::into_inner);
-        while self.in_flight.load(Ordering::Acquire) > 0 {
-            let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
-                break;
-            };
-            if remaining.is_zero() {
-                break;
-            }
-            let (next, _) = self
-                .drain_cv
-                .wait_timeout(guard, remaining)
-                .unwrap_or_else(PoisonError::into_inner);
-            guard = next;
-        }
+        self.active.wait_drained(timeout);
     }
 }
 
@@ -329,10 +284,12 @@ impl McpRouter {
         tracing::debug!(listen = %local_addr, "unixd_mcp.router.bound");
         Ok(Self {
             listener,
-            local_addr,
-            canonical_root,
-            policy,
-            token_store,
+            core: RouterCore {
+                local_addr,
+                canonical_root,
+                policy,
+                token_store,
+            },
         })
     }
 
@@ -340,14 +297,14 @@ impl McpRouter {
     /// ephemeral port `0`).
     #[must_use]
     pub const fn local_addr(&self) -> SocketAddr {
-        self.local_addr
+        self.core.local_addr
     }
 
     /// Returns the provisioned [`TokenStore`], if bearer authentication is
     /// enabled.
     #[must_use]
     pub fn token_store(&self) -> Option<&TokenStore> {
-        self.token_store.as_deref()
+        self.core.token_store.as_deref()
     }
 
     /// Serves loopback Streamable HTTP requests until `shutdown` is requested
@@ -360,32 +317,29 @@ impl McpRouter {
     ///
     /// Returns [`io::Error`] if configuring the kernel [`Poller`] fails.
     pub fn serve(self, shutdown: &Shutdown) -> io::Result<()> {
-        let discovery_cleanup = DropGuard::new(self.policy.discovery_file.clone(), |path_opt| {
-            if let Some(path) = path_opt {
-                let _ = fs::remove_file(path);
-            }
-        });
+        let discovery_cleanup =
+            DropGuard::new(self.core.policy.discovery_file.clone(), |path_opt| {
+                if let Some(path) = path_opt {
+                    let _ = fs::remove_file(path);
+                }
+            });
 
         let mut poller = Poller::new()?;
         poller.register(self.listener.as_fd(), LISTENER_TOKEN, Interest::READ)?;
         let _shutdown_watcher = attach_shutdown_poller(&mut poller, shutdown, SHUTDOWN_TOKEN)?;
+        let (active, mut drain_watcher) = attach_active_requests(&mut poller, DRAIN_WAKE_TOKEN)?;
 
-        let idle = self.policy.limits.idle_timeout;
+        let idle = self.core.policy.limits.idle_timeout;
         let shared = Arc::new(RouterShared {
-            local_addr: self.local_addr,
-            canonical_root: self.canonical_root,
-            policy: self.policy,
-            token_store: self.token_store,
-            in_flight: AtomicUsize::new(0),
-            drain_mu: Mutex::new(()),
-            drain_cv: Condvar::new(),
+            core: self.core,
+            active,
         });
 
         let mut events: Vec<Event> = Vec::with_capacity(32);
         let mut last_activity = Instant::now();
 
         while !shutdown.is_requested() {
-            let wait_for = compute_idle_wait(idle, last_activity, &shared.in_flight);
+            let wait_for = compute_idle_wait(idle, last_activity, &shared.active);
             if wait_for == Some(Duration::ZERO) {
                 break;
             }
@@ -393,23 +347,26 @@ impl McpRouter {
             poller.wait(&mut events, wait_for)?;
             for event in &events {
                 if event.token == SHUTDOWN_TOKEN {
-                    shared.wait_drained(shared.policy.limits.drain_timeout);
+                    shared.wait_drained(shared.core.policy.limits.drain_timeout);
                     drop(discovery_cleanup);
                     return Ok(());
                 }
-                if event.token == LISTENER_TOKEN
+                if event.token == DRAIN_WAKE_TOKEN {
+                    drain_watcher.drain();
+                    last_activity = Instant::now();
+                } else if event.token == LISTENER_TOKEN
                     && matches!(event.kind, EventKind::Io(_))
                     && accept_loop(&self.listener, &shared)
                 {
                     last_activity = Instant::now();
                 }
             }
-            if shared.in_flight.load(Ordering::Acquire) > 0 {
+            if shared.active.in_flight() > 0 {
                 last_activity = Instant::now();
             }
         }
 
-        shared.wait_drained(shared.policy.limits.drain_timeout);
+        shared.wait_drained(shared.core.policy.limits.drain_timeout);
         drop(discovery_cleanup);
         Ok(())
     }
@@ -420,7 +377,7 @@ fn write_discovery_file(path: &Path, addr: SocketAddr) -> Result<(), RouterError
         listen: addr.to_string(),
     };
     let bytes = serde_json::to_vec(&record)
-        .map_err(|error| RouterError::Io(io::Error::other(error.to_string())))?;
+        .map_err(|error| RouterError::Io(IoError::other(error.to_string())))?;
     write_private_file_atomic(path, &bytes)?;
     Ok(())
 }
@@ -439,12 +396,12 @@ fn accept_loop(listener: &TcpListener, shared: &Arc<RouterShared>) -> bool {
                     let _ = write_http_response_timed(
                         &mut rejected,
                         &resp,
-                        shared.policy.limits.write_timeout,
+                        shared.core.policy.limits.write_timeout,
                     );
                     continue;
                 }
                 let state = Arc::clone(shared);
-                if thread::Builder::new()
+                if ThreadBuilder::new()
                     .name("unixd-mcp-rtr".to_owned())
                     .spawn(move || {
                         let _activity = ActivityTransaction::begin();
@@ -456,8 +413,8 @@ fn accept_loop(listener: &TcpListener, shared: &Arc<RouterShared>) -> bool {
                     shared.leave();
                 }
             }
-            Err(error) if error.kind() == io::ErrorKind::WouldBlock => return accepted_any,
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) if error.kind() == ErrorKind::WouldBlock => return accepted_any,
+            Err(error) if error.kind() == ErrorKind::Interrupted => {}
             Err(_) => return accepted_any,
         }
     }

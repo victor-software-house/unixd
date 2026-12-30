@@ -10,6 +10,8 @@ extend-ignore-re = ["\\[`[0-9a-f]{7,40}`\\]"]
 idel = "idel"
 timeuot = "timeuot"
 entires = "entires"
+# arbitre lints the workflows.
+arbitre = "arbitre"
 
 [files]
 extend-exclude = [

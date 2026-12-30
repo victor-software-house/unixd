@@ -1,13 +1,19 @@
 //! Dual-slot zero-downtime upgrade handoff tests.
 
-use std::io::{ErrorKind, Read as _, Write as _};
-use std::os::unix::net::{UnixListener, UnixStream};
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex, PoisonError};
-use std::time::Duration;
-use std::{fs, thread};
+use std::{
+    fs,
+    io::{ErrorKind, Read as _, Write as _},
+    os::unix::net::{UnixListener, UnixStream},
+    path::{Path, PathBuf},
+    sync::{
+        Arc, Condvar, Mutex, PoisonError,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    },
+    thread,
+    time::Duration,
+};
 
+use tempfile::Builder;
 use unixd_service::{
     HandoffOptions, InstallError, Protocol, Service, Slot, SlotController, active_slot,
     atomic_swap_symlink, upgrade_handoff,
@@ -64,6 +70,7 @@ impl SlotInstance {
                                             .lock()
                                             .unwrap_or_else(PoisonError::into_inner);
                                         *flag = true;
+                                        drop(flag);
                                         worker_entered.1.notify_all();
                                     }
                                     let mut rel = worker_release
@@ -76,6 +83,7 @@ impl SlotInstance {
                                             .wait(rel)
                                             .unwrap_or_else(PoisonError::into_inner);
                                     }
+                                    drop(rel);
                                     let _ =
                                         stream.write_all(format!("{worker_tag}-slow").as_bytes());
                                 } else {
@@ -124,6 +132,7 @@ impl SlotInstance {
                 .wait(flag)
                 .unwrap_or_else(PoisonError::into_inner);
         }
+        drop(flag);
     }
 
     fn release_slow(&self) {
@@ -133,6 +142,7 @@ impl SlotInstance {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         *rel = true;
+        drop(rel);
         self.slow_release.1.notify_all();
     }
 }
@@ -168,6 +178,7 @@ impl SlotController for TestController {
                 thread::sleep(Duration::from_millis(40));
                 let mut rel = release.0.lock().unwrap_or_else(PoisonError::into_inner);
                 *rel = true;
+                drop(rel);
                 release.1.notify_all();
             });
         }
@@ -216,10 +227,7 @@ fn slot_helpers_and_atomic_symlink_swap_work() {
     assert_eq!(base.for_slot(Slot::A).label(), "demo-slot-a-v1");
     assert_eq!(base.for_slot(Slot::B).label(), "demo-slot-b-v1");
 
-    let dir = tempfile::Builder::new()
-        .prefix("uxh-")
-        .tempdir_in("/tmp")
-        .unwrap();
+    let dir = Builder::new().prefix("uxh-").tempdir_in("/tmp").unwrap();
     let link = dir.path().join("demo.sock");
     assert_eq!(active_slot(&link).unwrap(), None);
 
@@ -233,10 +241,7 @@ fn slot_helpers_and_atomic_symlink_swap_work() {
 
 #[test]
 fn upgrade_handoff_drains_in_flight_slot_a_while_new_clients_hit_slot_b() {
-    let dir = tempfile::Builder::new()
-        .prefix("uxh-")
-        .tempdir_in("/tmp")
-        .unwrap();
+    let dir = Builder::new().prefix("uxh-").tempdir_in("/tmp").unwrap();
     let symlink_path = dir.path().join("demo.sock");
     let options = HandoffOptions::new()
         .with_drain_timeout(Duration::from_secs(5))

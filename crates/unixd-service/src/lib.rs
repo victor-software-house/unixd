@@ -21,6 +21,8 @@
 //! ```
 //!
 //! ## Cargo features
+// Inner attribute cannot follow a `use` import.
+// ast-grep-ignore: no-stuttering-call
 #![doc = document_features::document_features!()]
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
@@ -35,15 +37,22 @@ mod macos;
 #[cfg_attr(docsrs, doc(cfg(target_os = "macos")))]
 pub mod sm_app_service;
 
-use std::collections::BTreeMap;
-use std::ffi::OsString;
-use std::os::fd::AsFd as _;
-use std::os::unix::net::UnixListener;
-use std::os::unix::process::ExitStatusExt as _;
-use std::path::{Path, PathBuf};
-use std::process::{Command, ExitStatus};
-use std::{env, error, fmt, fs, io};
+use std::{
+    collections::BTreeMap,
+    env,
+    error::Error as StdError,
+    ffi::OsString,
+    fmt, fs,
+    io::{self, Error as IoError, ErrorKind},
+    os::{
+        fd::AsFd as _,
+        unix::{net::UnixListener, process::ExitStatusExt as _},
+    },
+    path::{Path, PathBuf},
+    process::{Command, ExitStatus},
+};
 
+use bok::{EnumStr, With};
 pub use handoff::{
     HandoffOptions, HandoffOutcome, Slot, SlotController, active_slot, atomic_swap_symlink,
     upgrade_handoff,
@@ -59,11 +68,13 @@ pub use sm_app_service::{
     unregister_bundled_agent,
 };
 pub use unixd_os::activation::{ActivatedSocket, ActivationError, DEFAULT_SOCKET_NAME};
-use unixd_os::activation::{activate_named_socket, activate_named_sockets};
-use unixd_os::hardening::raise_nofile_limit;
-use unixd_os::private::PathError;
-use unixd_os::runtime::MAX_SOCKET_PATH;
-use unixd_os::socket::verify_activated_socket;
+use unixd_os::{
+    activation::{activate_named_socket, activate_named_sockets},
+    hardening::raise_nofile_limit,
+    private::PathError,
+    runtime::MAX_SOCKET_PATH,
+    socket::verify_activated_socket,
+};
 #[doc(no_inline)]
 pub use unixd_protocol::Protocol;
 
@@ -136,7 +147,8 @@ impl Service {
 }
 
 /// macOS `launchd` `ProcessType` QoS class.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, EnumStr)]
+#[bok(rename_all = "PascalCase")]
 #[non_exhaustive]
 pub enum ProcessType {
     /// Interactive QoS (`Interactive`, the default so macOS does not throttle
@@ -149,20 +161,8 @@ pub enum ProcessType {
     Background,
 }
 
-impl ProcessType {
-    /// Returns the `launchd.plist(5)` `ProcessType` string value.
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Interactive => "Interactive",
-            Self::Standard => "Standard",
-            Self::Background => "Background",
-        }
-    }
-}
-
 /// Optional settings for [`install`].
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, With)]
 pub struct InstallOptions {
     /// Optional stdout log file path (`StandardOutPath` on macOS).
     pub stdout_log: Option<PathBuf>,
@@ -172,21 +172,26 @@ pub struct InstallOptions {
     pub working_dir: Option<PathBuf>,
     /// Explicit environment variables injected into the service unit
     /// (`EnvironmentVariables` on macOS, `Environment=` on Linux).
+    #[bok(each = "env")]
     pub env: BTreeMap<String, String>,
     /// macOS `launchd` `ProcessType` QoS key (defaults to
     /// `Some(ProcessType::Interactive)`).
+    #[bok(with(const))]
     pub process_type: Option<ProcessType>,
     /// Whether to emit `EnablePressuredExit = true` and
     /// `EnableTransactions = true` on macOS (defaults to `true`).
+    #[bok(with(const))]
     pub pressured_exit: bool,
     /// Optional `AssociatedBundleIdentifiers` entries for macOS Login Items
     /// attribution.
+    #[bok(each = "with_associated_bundle_id")]
     pub associated_bundle_identifiers: Vec<String>,
     /// Logical name of the primary listening socket (`Sockets` key on macOS,
     /// `FileDescriptorName=` on Linux; defaults to [`DEFAULT_SOCKET_NAME`]).
     pub socket_name: String,
     /// Additional named sockets installed beside the primary socket (for
     /// example an `mcp` socket alongside `rpc`).
+    #[bok(each = "with_extra_socket")]
     pub extra_sockets: BTreeMap<String, PathBuf>,
 }
 
@@ -213,77 +218,6 @@ impl InstallOptions {
             socket_name: DEFAULT_SOCKET_NAME.to_owned(),
             extra_sockets: BTreeMap::new(),
         }
-    }
-
-    /// Sets the stdout log file path.
-    #[must_use]
-    pub fn with_stdout_log(mut self, path: impl Into<PathBuf>) -> Self {
-        self.stdout_log = Some(path.into());
-        self
-    }
-
-    /// Sets the stderr log file path.
-    #[must_use]
-    pub fn with_stderr_log(mut self, path: impl Into<PathBuf>) -> Self {
-        self.stderr_log = Some(path.into());
-        self
-    }
-
-    /// Sets the working directory for the service.
-    #[must_use]
-    pub fn with_working_dir(mut self, path: impl Into<PathBuf>) -> Self {
-        self.working_dir = Some(path.into());
-        self
-    }
-
-    /// Overrides the macOS `launchd` `ProcessType` QoS class.
-    #[must_use]
-    pub const fn with_process_type(mut self, process_type: ProcessType) -> Self {
-        self.process_type = Some(process_type);
-        self
-    }
-
-    /// Omits `ProcessType` from the macOS plist so `launchd` uses its own
-    /// default.
-    #[must_use]
-    pub const fn without_process_type(mut self) -> Self {
-        self.process_type = None;
-        self
-    }
-
-    /// Disables `EnablePressuredExit` and `EnableTransactions` on macOS.
-    #[must_use]
-    pub const fn without_pressured_exit(mut self) -> Self {
-        self.pressured_exit = false;
-        self
-    }
-
-    /// Appends a bundle identifier to `AssociatedBundleIdentifiers` on macOS.
-    #[must_use]
-    pub fn with_associated_bundle_id(mut self, bundle_id: impl Into<String>) -> Self {
-        self.associated_bundle_identifiers.push(bundle_id.into());
-        self
-    }
-
-    /// Overrides the logical name of the primary socket.
-    #[must_use]
-    pub fn with_socket_name(mut self, name: impl Into<String>) -> Self {
-        self.socket_name = name.into();
-        self
-    }
-
-    /// Adds an additional named socket beside the primary socket.
-    #[must_use]
-    pub fn with_extra_socket(mut self, name: impl Into<String>, path: impl Into<PathBuf>) -> Self {
-        self.extra_sockets.insert(name.into(), path.into());
-        self
-    }
-
-    /// Adds one environment variable to the installed service unit.
-    #[must_use]
-    pub fn env(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
-        self.env.insert(key.into(), value.into());
-        self
     }
 
     /// Adds multiple environment variables to the installed service unit.
@@ -337,9 +271,9 @@ pub enum InstallError {
         stderr: String,
     },
     /// Writing or encoding a macOS property list failed.
-    Plist(Box<dyn error::Error + Send + Sync>),
+    Plist(Box<dyn StdError + Send + Sync>),
     /// Writing or removing a unit file failed.
-    Io(io::Error),
+    Io(IoError),
 }
 
 impl fmt::Display for InstallError {
@@ -384,8 +318,8 @@ impl fmt::Display for InstallError {
     }
 }
 
-impl error::Error for InstallError {
-    fn source(&self) -> Option<&(dyn error::Error + 'static)> {
+impl StdError for InstallError {
+    fn source(&self) -> Option<&(dyn StdError + 'static)> {
         match self {
             Self::Io(error) => Some(error),
             Self::Plist(error) => Some(error.as_ref()),
@@ -405,8 +339,8 @@ impl error::Error for InstallError {
     }
 }
 
-impl From<io::Error> for InstallError {
-    fn from(error: io::Error) -> Self {
+impl From<IoError> for InstallError {
+    fn from(error: IoError) -> Self {
         Self::Io(error)
     }
 }
@@ -465,7 +399,7 @@ pub fn uninstall(service: &Service) -> Result<(), InstallError> {
             Err(error)
                 if !matches!(
                     error.kind(),
-                    io::ErrorKind::NotFound | io::ErrorKind::DirectoryNotEmpty
+                    ErrorKind::NotFound | ErrorKind::DirectoryNotEmpty
                 ) =>
             {
                 return Err(error.into());
@@ -514,7 +448,7 @@ pub fn adopt_activated_listener() -> Result<UnixListener, PathError> {
         Err(ActivationError::NotActivated | ActivationError::SocketNotFound(_)) => {}
         Err(ActivationError::UnsafePath) => return Err(PathError::UnsafePath),
         Err(ActivationError::Io(io_error)) => return Err(PathError::Io(io_error)),
-        Err(other) => return Err(PathError::Io(io::Error::other(other.to_string()))),
+        Err(other) => return Err(PathError::Io(IoError::other(other.to_string()))),
     }
     let owned = io::stdin().as_fd().try_clone_to_owned()?;
     let listener = UnixListener::from(owned);

@@ -1,8 +1,7 @@
 //! Zero-dependency human-friendly duration parsing for daemon and cache
 //! configurations.
 
-use std::time::Duration;
-use std::{error, fmt};
+use std::{error::Error, fmt, time::Duration};
 
 /// Why parsing a configuration duration string failed.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -40,7 +39,7 @@ impl fmt::Display for ParseDurationError {
     }
 }
 
-impl error::Error for ParseDurationError {}
+impl Error for ParseDurationError {}
 
 /// Parses a non-negative duration string such as `30d`, `24h`, `10m`, `5s`,
 /// `500ms`, `1h30m`, or `0s`.
@@ -68,19 +67,27 @@ pub fn parse(input: &str) -> Result<Duration, ParseDurationError> {
                 kind: ErrorKind::ExpectedInteger,
             });
         }
+        let (digits, after_digits) =
+            rest.split_at_checked(digits_end)
+                .ok_or(ParseDurationError {
+                    kind: ErrorKind::InvalidNumber,
+                })?;
         #[expect(
             clippy::map_err_ignore,
             reason = "integer parse error is always range overflow after checking ascii digits"
         )]
-        let amount: u64 = rest[..digits_end].parse().map_err(|_| ParseDurationError {
+        let amount: u64 = digits.parse().map_err(|_| ParseDurationError {
             kind: ErrorKind::InvalidNumber,
         })?;
-        rest = &rest[digits_end..];
-        let unit_end = rest
+        let unit_end = after_digits
             .find(|ch: char| !ch.is_ascii_alphabetic())
-            .unwrap_or(rest.len());
-        let unit = &rest[..unit_end];
-        rest = rest[unit_end..].trim_start();
+            .unwrap_or(after_digits.len());
+        let (unit, tail) = after_digits
+            .split_at_checked(unit_end)
+            .ok_or(ParseDurationError {
+                kind: ErrorKind::MissingUnit,
+            })?;
+        rest = tail.trim_start();
         let part = parse_part(amount, unit)?;
         total = total.checked_add(part).ok_or(ParseDurationError {
             kind: ErrorKind::Overflow,
@@ -125,8 +132,8 @@ pub fn deserialize<'de, D>(deserializer: D) -> Result<Duration, D::Error>
 where
     D: serde::Deserializer<'de>,
 {
-    use serde::{Deserialize as _, de};
+    use serde::{Deserialize as _, de::Error as DeError};
 
     let text = String::deserialize(deserializer)?;
-    parse(&text).map_err(de::Error::custom)
+    parse(&text).map_err(DeError::custom)
 }

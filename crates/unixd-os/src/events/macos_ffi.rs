@@ -1,11 +1,13 @@
 //! Raw macOS `kqueue(2)` / `kevent64(2)` and `signal(3)` FFI wrappers.
 
-use std::ffi::{c_int, c_long, c_uint, c_void};
-use std::io::{self, ErrorKind};
-use std::os::fd::{FromRawFd, OwnedFd, RawFd};
-use std::ptr;
-use std::sync::{Mutex, OnceLock, PoisonError};
-use std::time::Duration;
+use std::{
+    ffi::{c_int, c_long, c_uint, c_void},
+    io::{self, Error as IoError, ErrorKind},
+    os::fd::{FromRawFd, OwnedFd, RawFd},
+    ptr,
+    sync::{Mutex, OnceLock, PoisonError},
+    time::Duration,
+};
 
 pub(super) const EVFILT_READ: i16 = -1;
 pub(super) const EVFILT_WRITE: i16 = -2;
@@ -123,7 +125,7 @@ pub(super) fn create_kqueue() -> io::Result<OwnedFd> {
     // SAFETY: `kqueue()` takes no arguments and returns a new fd or `-1`.
     let raw = unsafe { kqueue() };
     if raw < 0 {
-        return Err(io::Error::last_os_error());
+        return Err(IoError::last_os_error());
     }
     // SAFETY: `kqueue()` returned a freshly allocated, exclusively owned fd.
     Ok(unsafe { OwnedFd::from_raw_fd(raw) })
@@ -135,7 +137,7 @@ pub(super) fn create_kqueue() -> io::Result<OwnedFd> {
 )]
 pub(super) fn submit_changes(kq: RawFd, changes: &[Kevent64]) -> io::Result<()> {
     let Ok(nchanges) = c_int::try_from(changes.len()) else {
-        return Err(io::Error::new(
+        return Err(IoError::new(
             ErrorKind::InvalidInput,
             "changelist too large",
         ));
@@ -154,7 +156,7 @@ pub(super) fn submit_changes(kq: RawFd, changes: &[Kevent64]) -> io::Result<()> 
         )
     };
     if rc < 0 {
-        return Err(io::Error::last_os_error());
+        return Err(IoError::last_os_error());
     }
     Ok(())
 }
@@ -169,7 +171,7 @@ pub(super) fn wait_kevents(
     timeout: Option<Duration>,
 ) -> io::Result<usize> {
     let Ok(nevents) = c_int::try_from(event_buf.len()) else {
-        return Err(io::Error::new(
+        return Err(IoError::new(
             ErrorKind::InvalidInput,
             "event buffer too large",
         ));
@@ -193,7 +195,7 @@ pub(super) fn wait_kevents(
         )
     };
     if rc < 0 {
-        let err = io::Error::last_os_error();
+        let err = IoError::last_os_error();
         if err.kind() == ErrorKind::Interrupted {
             return Ok(0);
         }
@@ -220,7 +222,7 @@ fn install_one_ignore(signum: c_int, slot: &mut SignalSlot) -> io::Result<()> {
         // reset on `execve`.
         let prev = unsafe { signal(signum, handler) };
         if prev.addr() == usize::MAX {
-            return Err(io::Error::last_os_error());
+            return Err(IoError::last_os_error());
         }
         slot.previous = prev.addr();
     }

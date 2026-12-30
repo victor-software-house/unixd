@@ -1,6 +1,8 @@
-use std::fs;
-use std::os::unix::fs::symlink;
-use std::path::{Path, PathBuf};
+use std::{
+    fs,
+    os::unix::fs::symlink,
+    path::{Path, PathBuf},
+};
 
 pub(crate) fn create_symlinked_dir(base: &Path) -> PathBuf {
     let real = base.join("real");

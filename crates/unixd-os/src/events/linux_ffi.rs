@@ -1,14 +1,21 @@
 //! Raw Linux `signalfd(2)`, `pthread_sigmask(3)`, and lock-free per-poller
 //! `eventfd` signal broadcast helpers for [`super::linux`].
 
-use std::ffi::{c_int, c_void};
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, Ordering};
-use std::sync::{Mutex, OnceLock, PoisonError};
-use std::{io, ptr};
+use std::{
+    ffi::{c_int, c_void},
+    io::{self, Error as IoError},
+    os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd},
+    ptr,
+    sync::{
+        Mutex, OnceLock, PoisonError,
+        atomic::{AtomicBool, AtomicI32, AtomicU8, Ordering},
+    },
+};
 
-use rustix::event::{EventfdFlags, eventfd};
-use rustix::io::read;
+use rustix::{
+    event::{EventfdFlags, eventfd},
+    io::read,
+};
 
 pub(super) const SIGINT_NUM: c_int = 2;
 pub(super) const SIGTERM_NUM: c_int = 15;
@@ -53,12 +60,12 @@ impl WatcherSlot {
             return Ok(fd);
         }
         let created =
-            eventfd(0, EventfdFlags::NONBLOCK | EventfdFlags::CLOEXEC).map_err(io::Error::from)?;
+            eventfd(0, EventfdFlags::NONBLOCK | EventfdFlags::CLOEXEC).map_err(IoError::from)?;
         let _ = self.efd_owned.set(created);
         let fd = self
             .efd_owned
             .get()
-            .ok_or_else(|| io::Error::other("watcher eventfd initialization failed"))?;
+            .ok_or_else(|| IoError::other("watcher eventfd initialization failed"))?;
         self.efd_raw.store(fd.as_raw_fd(), Ordering::Release);
         Ok(fd)
     }
@@ -159,7 +166,7 @@ pub(super) fn claim_watcher_slot() -> io::Result<(usize, &'static OwnedFd)> {
             }
         }
     }
-    Err(io::Error::other("too many concurrent signal watchers"))
+    Err(IoError::other("too many concurrent signal watchers"))
 }
 
 pub(super) fn set_watcher_mask(slot_idx: usize, mask: u8) {
@@ -194,20 +201,20 @@ pub(super) fn build_sigset(bits: u8) -> io::Result<SigSet> {
     let mut set = SigSet::default();
     // SAFETY: `set` is a valid, properly aligned `sigset_t` buffer.
     if unsafe { sigemptyset(ptr::from_mut(&mut set)) } != 0 {
-        return Err(io::Error::last_os_error());
+        return Err(IoError::last_os_error());
     }
     if (bits & BIT_INT) != 0 {
         // SAFETY: `set` was initialized by `sigemptyset` and `SIGINT_NUM` is a
         // valid signal.
         if unsafe { sigaddset(ptr::from_mut(&mut set), SIGINT_NUM) } != 0 {
-            return Err(io::Error::last_os_error());
+            return Err(IoError::last_os_error());
         }
     }
     if (bits & BIT_TERM) != 0 {
         // SAFETY: `set` was initialized by `sigemptyset` and `SIGTERM_NUM` is a
         // valid signal.
         if unsafe { sigaddset(ptr::from_mut(&mut set), SIGTERM_NUM) } != 0 {
-            return Err(io::Error::last_os_error());
+            return Err(IoError::last_os_error());
         }
     }
     Ok(set)
@@ -222,7 +229,7 @@ pub(super) fn block_thread_signals(mask: &SigSet) -> io::Result<SigSet> {
     // SAFETY: Both pointers reference valid `SigSet` structs on the stack.
     let rc = unsafe { pthread_sigmask(SIG_BLOCK, ptr::from_ref(mask), ptr::from_mut(&mut old)) };
     if rc != 0 {
-        return Err(io::Error::from_raw_os_error(rc));
+        return Err(IoError::from_raw_os_error(rc));
     }
     Ok(old)
 }
@@ -245,7 +252,7 @@ pub(super) fn create_signalfd(mask: &SigSet) -> io::Result<OwnedFd> {
     // signalfd.
     let raw = unsafe { signalfd(-1, ptr::from_ref(mask), SFD_NONBLOCK | SFD_CLOEXEC) };
     if raw < 0 {
-        return Err(io::Error::last_os_error());
+        return Err(IoError::last_os_error());
     }
     // SAFETY: `signalfd` returned a freshly created, exclusively owned file
     // descriptor.
@@ -261,7 +268,7 @@ pub(super) fn update_signalfd(raw_fd: RawFd, mask: &SigSet) -> io::Result<()> {
     // initialized.
     let rc = unsafe { signalfd(raw_fd, ptr::from_ref(mask), SFD_NONBLOCK | SFD_CLOEXEC) };
     if rc < 0 {
-        return Err(io::Error::last_os_error());
+        return Err(IoError::last_os_error());
     }
     Ok(())
 }
@@ -278,7 +285,7 @@ fn install_one_handler(signum: c_int, slot: &mut SignalSlot) -> io::Result<()> {
         // async-signal-safe.
         let prev = unsafe { signal(signum, handler_ptr) };
         if prev.addr() == usize::MAX {
-            return Err(io::Error::last_os_error());
+            return Err(IoError::last_os_error());
         }
         slot.previous = prev.addr();
     }
@@ -315,8 +322,10 @@ pub(super) fn install_global_fallback_handlers(added_bits: u8) -> io::Result<()>
         if (added_bits & BIT_INT) != 0 {
             uninstall_one_handler(SIGINT_NUM, &mut state.int);
         }
+        drop(state);
         return Err(err);
     }
+    drop(state);
     Ok(())
 }
 

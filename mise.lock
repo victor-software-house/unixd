@@ -20,52 +20,52 @@ url_api = "https://api.github.com/repos/nextest-rs/nextest/releases/assets/74542
 provenance = "github-attestations"
 
 [[tools.mr-boxington]]
-version = "2.2.1-vsh.1"
+version = "2.6.1-vsh.1"
 backend = "packslip:victor-software-house/mr-boxington"
-specifiers = ["2.2.1-vsh.1"]
+specifiers = ["2.6.1-vsh.1"]
 
 [tools.mr-boxington."platforms.linux-x64"]
-checksum = "sha256:621630e17e29848c0b00bcdb0ff386533d614a18f4abdbcb301d34dc3e465912"
-url = "https://github.com/victor-software-house/mr-boxington/releases/download/v2.2.1-vsh.1/mbx-x86_64-unknown-linux-musl.tar.gz"
+checksum = "sha256:bebeb2d648935b730ec1124a278eadc5580805b9b6e3d15d331952fa1f39690f"
+url = "https://github.com/victor-software-house/mr-boxington/releases/download/v2.6.1-vsh.1/mbx-x86_64-unknown-linux-musl.tar.gz"
 signer = "sigstore-oidc:https://github.com/victor-software-house/verctl/.github/workflows/release.yml"
 repository_ids = { repository = "1490506030" }
 
 [tools.mr-boxington."platforms.macos-arm64"]
-checksum = "sha256:912fe5af8cbca0e3477d398fe3a8832aaf05de553dc7fea0c5e0c5db4a4c4054"
-url = "https://github.com/victor-software-house/mr-boxington/releases/download/v2.2.1-vsh.1/mbx-aarch64-apple-darwin.tar.gz"
+checksum = "sha256:5c0aeeec85a4e73f848da2299306f33f3fec6b35554581fbd244766df2bfb6d0"
+url = "https://github.com/victor-software-house/mr-boxington/releases/download/v2.6.1-vsh.1/mbx-aarch64-apple-darwin.tar.gz"
 signer = "sigstore-oidc:https://github.com/victor-software-house/verctl/.github/workflows/release.yml"
 repository_ids = { repository = "1490506030" }
 
 [[tools."packslip:victor-software-house/qctl"]]
-version = "0.8.0-rc.5"
+version = "0.8.0-rc.10"
 backend = "packslip:victor-software-house/qctl"
-specifiers = ["0.8.0-rc.5"]
+specifiers = ["0.8.0-rc.10"]
 
 [tools."packslip:victor-software-house/qctl"."platforms.linux-x64"]
-checksum = "sha256:fd7b33d1162dc1894ec25fc832015d69e26301e7b4d91b9f83f4aa41430ab8ca"
-url = "https://github.com/victor-software-house/qctl/releases/download/v0.8.0-rc.5/qctl_0.8.0-rc.5_linux_x64.tar.gz"
+checksum = "sha256:5c851f7649473ea2fa52ce11b7453bd4e519f9b031813aca59bc7e7afe694d76"
+url = "https://github.com/victor-software-house/qctl/releases/download/v0.8.0-rc.10/qctl_0.8.0-rc.10_linux_x64.tar.gz"
 signer = "sigstore-oidc:https://github.com/victor-software-house/verctl/.github/workflows/release.yml"
 repository_ids = { repository = "1336353955" }
 
 [tools."packslip:victor-software-house/qctl"."platforms.macos-arm64"]
-checksum = "sha256:c2ea8c5ced1ad1507b5aa9c6bc782843bfecca17e001e98e299d07d1dcce6269"
-url = "https://github.com/victor-software-house/qctl/releases/download/v0.8.0-rc.5/qctl_0.8.0-rc.5_macos_arm64.tar.gz"
+checksum = "sha256:e5ae6510b98b462a292c3798611bea2e15c328273357bf75ab3c55a1780d98f0"
+url = "https://github.com/victor-software-house/qctl/releases/download/v0.8.0-rc.10/qctl_0.8.0-rc.10_macos_arm64.tar.gz"
 signer = "sigstore-oidc:https://github.com/victor-software-house/verctl/.github/workflows/release.yml"
 repository_ids = { repository = "1336353955" }
 
 [[tools.rust]]
-version = "1.100.0"
+version = "1.101.0"
 backend = "core:rust"
-specifiers = ["1.100.0"]
+specifiers = ["1.101.0"]
 
 [tools.rust.options]
 components = "clippy"
 profile = "minimal"
 
 [[tools.rust]]
-version = "nightly-2026-11-18"
+version = "nightly-2026-12-25"
 backend = "core:rust"
-specifiers = ["nightly-2026-11-18"]
+specifiers = ["nightly-2026-12-25"]
 
 [tools.rust.options]
 components = "rustfmt"

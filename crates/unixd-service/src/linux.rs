@@ -1,8 +1,10 @@
-use std::ffi::{OsStr, OsString};
-use std::fmt::Write as _;
-use std::fs;
-use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::{
+    ffi::{OsStr, OsString},
+    fmt::Write as _,
+    fs,
+    path::{Path, PathBuf},
+    process::Command,
+};
 
 use indoc::formatdoc;
 use unixd_os::private::{ensure_private_dir, remove_if_present};
@@ -206,10 +208,9 @@ pub(crate) fn render_units(
     args: &[OsString],
     options: &InstallOptions,
 ) -> Result<(String, String), InstallError> {
-    let (mut socket_units, service_unit) =
-        render_unit_set(service, socket, program, args, options)?;
+    let (socket_units, service_unit) = render_unit_set(service, socket, program, args, options)?;
     let primary = socket_units
-        .drain(..)
+        .into_iter()
         .next()
         .map_or_else(String::new, |(_, body)| body);
     Ok((primary, service_unit))

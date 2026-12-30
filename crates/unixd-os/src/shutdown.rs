@@ -2,12 +2,17 @@
 //! servers, with RAII waker registration that never leaks closed handles and
 //! never runs callbacks while holding a mutex.
 
-use std::collections::BTreeMap;
-use std::io::Write as _;
-use std::os::unix::net::UnixStream;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
-use std::{fmt, mem};
+use std::{
+    collections::BTreeMap,
+    fmt,
+    io::Write as _,
+    mem,
+    os::unix::net::UnixStream,
+    sync::{
+        Arc, Mutex, PoisonError,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
+};
 
 type WakeCallback = Box<dyn Fn() + Send + Sync>;
 

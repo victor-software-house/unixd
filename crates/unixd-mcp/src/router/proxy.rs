@@ -2,94 +2,143 @@
 //! containment, tool allowlist), backend Unix-socket connection, and
 //! buffered/SSE response forwarding for [`crate::McpRouter`].
 
-use std::io::Write as _;
-use std::net::TcpStream;
-use std::os::unix::net::UnixStream;
-use std::path::Path;
-
-use unixd_os::identity::{peer_uid, trusted_listener};
-use unixd_os::socket::connect_with_timeout;
-
-use super::RouterShared;
-use super::validate::{
-    decode_mcp_tool_path, extract_bearer_token, resolve_tool_socket_path, validate_host_header,
-    validate_origin_header,
+use std::{
+    io::Write as _,
+    net::TcpStream,
+    os::unix::net::UnixStream,
+    path::{Path, PathBuf},
 };
-use crate::http::io_util::{non_zero_timeout, read_some_retry, write_all_with_deadline};
-use crate::http::{
-    HttpError, HttpRequest, HttpResponse, HttpResponseHead, read_http_request_timed,
-    read_http_response_body_timed, read_http_response_head_timed, status_reason,
-    write_http_request_timed, write_http_response_timed, write_sse_response_headers_timed,
+
+use unixd_os::{
+    identity::{peer_uid, trusted_listener},
+    socket::connect_with_timeout,
 };
-use crate::server::MCP_SESSION_HEADER;
+
+use super::{
+    RouterShared,
+    validate::{
+        decode_mcp_tool_path, extract_bearer_token, resolve_tool_socket_path, validate_host_header,
+        validate_origin_header,
+    },
+};
+use crate::{
+    http::{
+        HttpError, HttpRequest, HttpResponse, HttpResponseHead,
+        io_util::{non_zero_timeout, read_some_retry, write_all_with_deadline},
+        read_http_request_timed, read_http_response_body_timed, read_http_response_head_timed,
+        status_reason, write_http_request_timed, write_http_response_timed,
+        write_sse_response_headers_timed,
+    },
+    server::MCP_SESSION_HEADER,
+};
 
 pub(super) fn handle_client(mut client: TcpStream, shared: &RouterShared) {
     if client.set_nonblocking(false).is_err() {
         return;
     }
-    let write_timeout = shared.policy.limits.write_timeout;
-    let request = match read_http_request_timed(&mut client, &shared.policy.limits) {
-        Ok(req) => req,
-        Err(error) => {
-            if let Some(status) = error.status_code() {
-                let resp = HttpResponse::text(status, &error.to_string());
-                let _ = write_http_response_timed(&mut client, &resp, write_timeout);
-            }
-            return;
+    let limits = &shared.core.policy.limits;
+    let outcome = read_http_request_timed(&mut client, limits)
+        .map_err(|error| {
+            error
+                .status_code()
+                .map(|status| HttpResponse::text(status, &error.to_string()))
+        })
+        .and_then(|request| {
+            authorize_request(&request, shared)
+                .and_then(|()| resolve_request_socket(&request, shared))
+                .map(|socket_path| (request, socket_path))
+                .map_err(Some)
+        });
+    match outcome {
+        Ok((request, socket_path)) => {
+            proxy_to_backend(&mut client, &request, &socket_path, shared);
         }
-    };
-
-    if !validate_host_header(request.header("host"), shared.local_addr) {
-        let resp = HttpResponse::text(403, "forbidden host header");
-        let _ = write_http_response_timed(&mut client, &resp, write_timeout);
-        return;
-    }
-    if !validate_origin_header(request.header("origin"), &shared.policy.allowed_origins) {
-        let resp = HttpResponse::text(403, "forbidden origin header");
-        let _ = write_http_response_timed(&mut client, &resp, write_timeout);
-        return;
-    }
-    if let Some(store) = &shared.token_store {
-        let valid = extract_bearer_token(request.header("authorization"))
-            .is_some_and(|candidate| store.verify(candidate));
-        if !valid {
-            let resp =
-                HttpResponse::text(401, "unauthorized").with_header("WWW-Authenticate", "Bearer");
-            let _ = write_http_response_timed(&mut client, &resp, write_timeout);
-            return;
+        Err(Some(resp)) => {
+            let _ = write_http_response_timed(&mut client, &resp, limits.write_timeout);
         }
+        Err(None) => {}
     }
+}
 
-    let Ok(tool) = decode_mcp_tool_path(&request.target) else {
-        let resp = HttpResponse::text(400, "invalid MCP tool route");
-        let _ = write_http_response_timed(&mut client, &resp, write_timeout);
-        return;
-    };
-    if let Some(allowlist) = &shared.policy.allowed_tools
-        && !allowlist.contains(&tool)
+fn authorize_request(request: &HttpRequest, shared: &RouterShared) -> Result<(), HttpResponse> {
+    let core = &shared.core;
+    validate_host_header(request.header("host"), core.local_addr)
+        .then_some(())
+        .ok_or_else(|| HttpResponse::text(403, "forbidden host header"))?;
+    validate_origin_header(request.header("origin"), &core.policy.allowed_origins)
+        .then_some(())
+        .ok_or_else(|| HttpResponse::text(403, "forbidden origin header"))?;
+    let authorized = core.token_store.as_ref().is_none_or(|store| {
+        extract_bearer_token(request.header("authorization"))
+            .is_some_and(|candidate| store.verify(candidate))
+    });
+    authorized.then_some(()).ok_or_else(|| {
+        HttpResponse::text(401, "unauthorized").with_header("WWW-Authenticate", "Bearer")
+    })
+}
+
+fn resolve_request_socket(
+    request: &HttpRequest,
+    shared: &RouterShared,
+) -> Result<PathBuf, HttpResponse> {
+    let core = &shared.core;
+    let tool = decode_mcp_tool_path(&request.target)
+        .ok()
+        .ok_or_else(|| HttpResponse::text(400, "invalid MCP tool route"))?;
+    if core
+        .policy
+        .allowed_tools
+        .as_ref()
+        .is_some_and(|allowlist| !allowlist.contains(&tool))
     {
-        let resp = HttpResponse::text(403, "tool is not in router allowlist");
-        let _ = write_http_response_timed(&mut client, &resp, write_timeout);
-        return;
+        return Err(HttpResponse::text(403, "tool is not in router allowlist"));
+    }
+    match resolve_tool_socket_path(&core.canonical_root, &tool, &core.policy.socket_suffix) {
+        Ok(Some(path)) => Ok(path),
+        Ok(None) => Err(HttpResponse::text(404, "tool daemon socket not found")),
+        Err(_) => Err(HttpResponse::text(400, "invalid tool socket path")),
+    }
+}
+
+fn send_backend_request(
+    request: &HttpRequest,
+    socket_path: &Path,
+    shared: &RouterShared,
+) -> Result<(UnixStream, HttpResponseHead, Vec<u8>), HttpResponse> {
+    let policy = &shared.core.policy;
+    let write_timeout = policy.limits.write_timeout;
+    let connect_timeout = non_zero_timeout(policy.backend_connect_timeout);
+    let mut backend = connect_with_timeout(socket_path, connect_timeout)
+        .ok()
+        .ok_or_else(|| HttpResponse::text(502, "unable to connect to tool daemon"))?;
+    if !peer_uid(&backend).is_ok_and(trusted_listener) {
+        return Err(HttpResponse::text(502, "untrusted tool daemon socket peer"));
     }
 
-    let socket_path =
-        match resolve_tool_socket_path(&shared.canonical_root, &tool, &shared.policy.socket_suffix)
-        {
-            Ok(Some(path)) => path,
-            Ok(None) => {
-                let resp = HttpResponse::text(404, "tool daemon socket not found");
-                let _ = write_http_response_timed(&mut client, &resp, write_timeout);
-                return;
-            }
-            Err(_) => {
-                let resp = HttpResponse::text(400, "invalid tool socket path");
-                let _ = write_http_response_timed(&mut client, &resp, write_timeout);
-                return;
-            }
-        };
+    let forward_headers = select_forward_headers(request);
+    write_http_request_timed(
+        &mut backend,
+        &request.method,
+        "/",
+        &forward_headers,
+        &request.body,
+        write_timeout,
+    )
+    .ok()
+    .ok_or_else(|| HttpResponse::text(502, "failed to write request to tool daemon"))?;
 
-    proxy_to_backend(&mut client, &request, &socket_path, shared);
+    let response_limits = policy
+        .limits
+        .with_header_timeout(policy.limits.body_timeout);
+    let (head, leftover) =
+        read_http_response_head_timed(&mut backend, &response_limits).map_err(|error| {
+            if matches!(error, HttpError::Timeout) {
+                HttpResponse::text(504, "tool daemon response timed out")
+            } else {
+                HttpResponse::text(502, "invalid response from tool daemon")
+            }
+        })?;
+    Ok((backend, head, leftover))
 }
 
 fn proxy_to_backend(
@@ -98,73 +147,31 @@ fn proxy_to_backend(
     socket_path: &Path,
     shared: &RouterShared,
 ) {
-    let write_timeout = shared.policy.limits.write_timeout;
-    let connect_timeout = non_zero_timeout(shared.policy.backend_connect_timeout);
-    let Ok(mut backend) = connect_with_timeout(socket_path, connect_timeout) else {
-        let resp = HttpResponse::text(502, "unable to connect to tool daemon");
-        let _ = write_http_response_timed(client, &resp, write_timeout);
-        return;
-    };
-    if !peer_uid(&backend).is_ok_and(trusted_listener) {
-        let resp = HttpResponse::text(502, "untrusted tool daemon socket peer");
-        let _ = write_http_response_timed(client, &resp, write_timeout);
-        return;
-    }
-
-    let forward_headers = select_forward_headers(request);
-    if write_http_request_timed(
-        &mut backend,
-        &request.method,
-        "/",
-        &forward_headers,
-        &request.body,
-        write_timeout,
-    )
-    .is_err()
-    {
-        let resp = HttpResponse::text(502, "failed to write request to tool daemon");
-        let _ = write_http_response_timed(client, &resp, write_timeout);
-        return;
-    }
-
-    let response_limits = shared
-        .policy
-        .limits
-        .with_header_timeout(shared.policy.limits.body_timeout);
-    let (head, leftover) = match read_http_response_head_timed(&mut backend, &response_limits) {
-        Ok(pair) => pair,
-        Err(error) => {
-            let resp = if matches!(error, HttpError::Timeout) {
-                HttpResponse::text(504, "tool daemon response timed out")
-            } else {
-                HttpResponse::text(502, "invalid response from tool daemon")
-            };
+    let policy = &shared.core.policy;
+    let write_timeout = policy.limits.write_timeout;
+    match send_backend_request(request, socket_path, shared) {
+        Err(resp) => {
             let _ = write_http_response_timed(client, &resp, write_timeout);
-            return;
         }
-    };
-
-    if head.is_event_stream() {
-        stream_sse_response(client, &mut backend, &head, &leftover, shared);
-        return;
+        Ok((mut backend, head, leftover)) if head.is_event_stream() => {
+            stream_sse_response(client, &mut backend, &head, &leftover, shared);
+        }
+        Ok((mut backend, head, leftover)) => {
+            let response =
+                read_http_response_body_timed(&mut backend, &head, leftover, &policy.limits)
+                    .map_or_else(
+                        |error| {
+                            if matches!(error, HttpError::Timeout) {
+                                HttpResponse::text(504, "tool daemon response body timed out")
+                            } else {
+                                HttpResponse::text(502, "failed reading tool daemon response body")
+                            }
+                        },
+                        |body| build_proxied_response(&head, body),
+                    );
+            let _ = write_http_response_timed(client, &response, write_timeout);
+        }
     }
-
-    let body =
-        match read_http_response_body_timed(&mut backend, &head, leftover, &shared.policy.limits) {
-            Ok(body) => body,
-            Err(error) => {
-                let resp = if matches!(error, HttpError::Timeout) {
-                    HttpResponse::text(504, "tool daemon response body timed out")
-                } else {
-                    HttpResponse::text(502, "failed reading tool daemon response body")
-                };
-                let _ = write_http_response_timed(client, &resp, write_timeout);
-                return;
-            }
-        };
-
-    let response = build_proxied_response(&head, body);
-    let _ = write_http_response_timed(client, &response, write_timeout);
 }
 
 fn stream_sse_response(
@@ -174,33 +181,27 @@ fn stream_sse_response(
     leftover: &[u8],
     shared: &RouterShared,
 ) {
-    let write_timeout = shared.policy.limits.write_timeout;
+    let write_timeout = shared.core.policy.limits.write_timeout;
     let mut extra = Vec::new();
     if let Some(sid) = head.header(MCP_SESSION_HEADER) {
         extra.push((MCP_SESSION_HEADER.to_owned(), sid.to_owned()));
     }
-    if write_sse_response_headers_timed(client, &extra, write_timeout).is_err() {
+    let header_ok = write_sse_response_headers_timed(client, &extra, write_timeout).is_ok()
+        && (leftover.is_empty()
+            || (write_all_with_deadline(client, leftover, write_timeout).is_ok()
+                && client.flush().is_ok()));
+    if !header_ok {
         return;
     }
-    if !leftover.is_empty()
-        && (write_all_with_deadline(client, leftover, write_timeout).is_err()
-            || client.flush().is_err())
-    {
-        return;
-    }
-    let _ = backend.set_read_timeout(non_zero_timeout(shared.policy.limits.body_timeout));
+    let _ = backend.set_read_timeout(non_zero_timeout(shared.core.policy.limits.body_timeout));
     let mut buf = [0_u8; 4096];
-    loop {
-        let Ok(count) = read_some_retry(backend, &mut buf) else {
-            return;
+    while let Ok(count @ 1..) = read_some_retry(backend, &mut buf) {
+        let Some(chunk) = buf.get(..count) else {
+            break;
         };
-        if count == 0 {
-            return;
-        }
-        if write_all_with_deadline(client, &buf[..count], write_timeout).is_err()
-            || client.flush().is_err()
+        if write_all_with_deadline(client, chunk, write_timeout).is_err() || client.flush().is_err()
         {
-            return;
+            break;
         }
     }
 }

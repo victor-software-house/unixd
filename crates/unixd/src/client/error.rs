@@ -1,9 +1,8 @@
 //! Error mapping for [`super::Connector`] and [`super::SessionClient`].
 
-use std::{error, fmt, io};
+use std::{error::Error, fmt, io};
 
-use unixd_os::lock::LockError;
-use unixd_os::process::SpawnError;
+use unixd_os::{lock::LockError, process::SpawnError};
 use unixd_protocol::FrameIoError;
 
 /// Why connecting to or speaking with a persistent daemon failed.
@@ -49,8 +48,8 @@ impl fmt::Display for ConnectError {
     }
 }
 
-impl error::Error for ConnectError {
-    fn source(&self) -> Option<&(dyn error::Error + 'static)> {
+impl Error for ConnectError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
             Self::Spawn(error) => Some(error),
             Self::Lock(error) => Some(error),

@@ -1,24 +1,28 @@
 //! Per-request Streamable HTTP/1.1 + SSE forwarding, stale-session recovery,
 //! and best-effort `DELETE` teardown for [`super::run_stdio_bridge`].
 
-use std::io::Write;
-use std::os::unix::net::UnixStream;
-use std::sync::PoisonError;
-use std::sync::atomic::Ordering;
-use std::time::Duration;
+use std::{
+    io::Write,
+    os::unix::net::UnixStream,
+    sync::{PoisonError, atomic::Ordering},
+    time::Duration,
+};
 
 use serde_json::Value;
-use unixd_os::identity::{peer_uid, trusted_listener};
-use unixd_os::socket::connect_with_timeout;
+use unixd_os::{
+    identity::{peer_uid, trusted_listener},
+    socket::connect_with_timeout,
+};
 
 use super::{BridgeError, BridgeShared};
-use crate::http::io_util::non_zero_timeout;
-use crate::http::{
-    HttpError, HttpResponseHead, read_http_response_body_timed, read_http_response_head_timed,
-    read_sse_stream, status_reason, write_http_request_timed,
+use crate::{
+    http::{
+        HttpError, HttpResponseHead, io_util::non_zero_timeout, read_http_response_body_timed,
+        read_http_response_head_timed, read_sse_stream, status_reason, write_http_request_timed,
+    },
+    limits::HttpLimits,
+    server::MCP_SESSION_HEADER,
 };
-use crate::limits::HttpLimits;
-use crate::server::MCP_SESSION_HEADER;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SendMode {
@@ -61,36 +65,39 @@ fn reinitialize_if_still_stale<W: Write + Send + 'static>(
             detail: "bridge closing".to_owned(),
         });
     }
-    let current = shared
+    let already_refreshed = shared
         .session_id
         .read()
         .unwrap_or_else(PoisonError::into_inner)
-        .clone();
-    if current.as_deref().is_some_and(|sid| sid != stale_sid) {
-        return Ok(());
-    }
-    let init = shared
-        .init_payload
-        .read()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clone();
-    if let Some(init_bytes) = init {
-        let result = send_to_daemon(shared, &init_bytes, SendMode::SilentReinit);
-        if shared.closing.load(Ordering::Acquire) {
-            close_session_best_effort(shared);
-            return Err(BridgeError::DaemonStatus {
+        .as_deref()
+        .is_some_and(|sid| sid != stale_sid);
+    if already_refreshed {
+        Ok(())
+    } else {
+        let init = shared
+            .init_payload
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        if let Some(init_bytes) = init {
+            let result = send_to_daemon(shared, &init_bytes, SendMode::SilentReinit);
+            if shared.closing.load(Ordering::Acquire) {
+                close_session_best_effort(shared);
+                return Err(BridgeError::DaemonStatus {
+                    status: 404,
+                    detail: "bridge closing".to_owned(),
+                });
+            }
+            let _ = result?;
+            Ok(())
+        } else {
+            clear_if_matches(shared, stale_sid);
+            Err(BridgeError::DaemonStatus {
                 status: 404,
-                detail: "bridge closing".to_owned(),
-            });
+                detail: "unknown MCP session".to_owned(),
+            })
         }
-        let _ = result?;
-        return Ok(());
     }
-    clear_if_matches(shared, stale_sid);
-    Err(BridgeError::DaemonStatus {
-        status: 404,
-        detail: "unknown MCP session".to_owned(),
-    })
 }
 
 pub(super) fn close_session_best_effort<W: Write + Send + 'static>(shared: &BridgeShared<W>) {
@@ -100,10 +107,9 @@ pub(super) fn close_session_best_effort<W: Write + Send + 'static>(shared: &Brid
         .write()
         .unwrap_or_else(PoisonError::into_inner)
         .take();
-    let Some(sid) = sid else {
-        return;
-    };
-    let Ok(mut stream) = connect_trusted_daemon(shared) else {
+    let Some((sid, mut stream)) =
+        sid.and_then(|sid| connect_trusted_daemon(shared).ok().map(|s| (sid, s)))
+    else {
         return;
     };
     let headers = vec![
@@ -111,11 +117,10 @@ pub(super) fn close_session_best_effort<W: Write + Send + 'static>(shared: &Brid
         (MCP_SESSION_HEADER.to_owned(), sid),
     ];
     let timeout = cap_teardown_timeout(shared.config.limits.write_timeout);
-    if write_http_request_timed(&mut stream, "DELETE", "/", &headers, &[], timeout).is_err() {
-        return;
+    if write_http_request_timed(&mut stream, "DELETE", "/", &headers, &[], timeout).is_ok() {
+        let teardown_limits = shared.config.limits.with_header_timeout(timeout);
+        let _ = read_http_response_head_timed(&mut stream, &teardown_limits);
     }
-    let teardown_limits = shared.config.limits.with_header_timeout(timeout);
-    let _ = read_http_response_head_timed(&mut stream, &teardown_limits);
 }
 
 fn connect_trusted_daemon<W: Write + Send + 'static>(
@@ -190,30 +195,46 @@ fn send_to_daemon<W: Write + Send + 'static>(
         *guard = None;
     }
 
-    if head.status == 404
-        && mode == SendMode::Emit
-        && let Some(stale) = sent_sid
-    {
-        return Ok(SendOutcome::StaleSession(stale));
+    match head.status {
+        404 if mode == SendMode::Emit => sent_sid.map_or_else(
+            || {
+                Err(daemon_status_error(
+                    &mut stream,
+                    &head,
+                    leftover,
+                    &response_limits,
+                ))
+            },
+            |stale| Ok(SendOutcome::StaleSession(stale)),
+        ),
+        202 | 204 => Ok(SendOutcome::Done),
+        200..=299 => {
+            read_success_reply(shared, &mut stream, &head, leftover, &response_limits, mode)?;
+            Ok(SendOutcome::Done)
+        }
+        _ => Err(daemon_status_error(
+            &mut stream,
+            &head,
+            leftover,
+            &response_limits,
+        )),
     }
+}
 
-    if !(200..300).contains(&head.status) {
-        let body = read_http_response_body_timed(&mut stream, &head, leftover, &response_limits)
-            .unwrap_or_default();
-        let detail = String::from_utf8_lossy(&body).trim().to_owned();
-        let detail = if detail.is_empty() { status_reason(head.status).to_owned() } else { detail };
-        return Err(BridgeError::DaemonStatus {
-            status: head.status,
-            detail,
-        });
+fn daemon_status_error(
+    stream: &mut UnixStream,
+    head: &HttpResponseHead,
+    leftover: Vec<u8>,
+    response_limits: &HttpLimits,
+) -> BridgeError {
+    let body =
+        read_http_response_body_timed(stream, head, leftover, response_limits).unwrap_or_default();
+    let detail = String::from_utf8_lossy(&body).trim().to_owned();
+    let detail = if detail.is_empty() { status_reason(head.status).to_owned() } else { detail };
+    BridgeError::DaemonStatus {
+        status: head.status,
+        detail,
     }
-
-    if head.status == 202 || head.status == 204 {
-        return Ok(SendOutcome::Done);
-    }
-
-    read_success_reply(shared, &mut stream, &head, leftover, &response_limits, mode)?;
-    Ok(SendOutcome::Done)
 }
 
 fn read_success_reply<W: Write + Send + 'static>(
@@ -244,7 +265,7 @@ fn read_success_reply<W: Write + Send + 'static>(
         .or_else(|http_err| {
             write_err
                 .take()
-                .map_or_else(|| Err(BridgeError::Http(http_err)), Err)
+                .map_or(Err(BridgeError::Http(http_err)), Err)
         })?;
         return Ok(());
     }

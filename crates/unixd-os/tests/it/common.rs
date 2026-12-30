@@ -1,6 +1,8 @@
-use std::fs::{self, Permissions};
-use std::os::unix::fs::PermissionsExt as _;
-use std::path::Path;
+use std::{
+    fs::{self, Permissions},
+    os::unix::fs::PermissionsExt as _,
+    path::Path,
+};
 
 pub(crate) fn write_bytes(path: &Path, bytes: &[u8]) {
     fs::write(path, bytes).unwrap();

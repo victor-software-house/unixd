@@ -5,26 +5,34 @@
 //! file watching, `EVFILT_PROC` `NOTE_EXIT`, and `EVFILT_MEMORYSTATUS` memory
 //! pressure notifications.
 
-use std::collections::HashMap;
-use std::fs;
-use std::io::{self, ErrorKind};
-use std::os::fd::{AsRawFd, BorrowedFd, OwnedFd, RawFd};
-use std::os::unix::fs::MetadataExt as _;
-use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
-
-use rustix::fs::{Mode, OFlags, open};
-use rustix::io::{FdFlags, fcntl_setfd};
-
-use super::macos_ffi::{
-    BIT_INT, BIT_TERM, EV_ADD, EV_CLEAR, EV_DELETE, EV_ENABLE, EV_EOF, EV_ERROR, EV_ONESHOT,
-    EVFILT_MEMORYSTATUS, EVFILT_PROC, EVFILT_READ, EVFILT_SIGNAL, EVFILT_VM, EVFILT_VNODE,
-    EVFILT_WRITE, Kevent64, NOTE_EXIT, NOTE_MEMORYSTATUS_PRESSURE_CRITICAL,
-    NOTE_MEMORYSTATUS_PRESSURE_WARN, NOTE_VM_PRESSURE, O_EVTONLY_BITS, SIGINT_NUM, SIGTERM_NUM,
-    VNODE_FLAGS, create_kqueue, install_global_signal_ignores, kevent_entry, submit_changes,
-    uninstall_global_signal_ignores, wait_kevents,
+use std::{
+    collections::HashMap,
+    fs,
+    io::{self, Error as IoError, ErrorKind},
+    os::{
+        fd::{AsRawFd, BorrowedFd, OwnedFd, RawFd},
+        unix::fs::MetadataExt as _,
+    },
+    path::{Path, PathBuf},
+    time::{Duration, SystemTime},
 };
-use super::{Interest, KernelSignal, MemoryPressureLevel, RawEvent, Readiness, Token, WatchId};
+
+use rustix::{
+    fs::{Mode, OFlags, open},
+    io::{FdFlags, fcntl_setfd},
+};
+
+use super::{
+    Interest, KernelSignal, MemoryPressureLevel, RawEvent, Readiness, Token, WatchId,
+    macos_ffi::{
+        BIT_INT, BIT_TERM, EV_ADD, EV_CLEAR, EV_DELETE, EV_ENABLE, EV_EOF, EV_ERROR, EV_ONESHOT,
+        EVFILT_MEMORYSTATUS, EVFILT_PROC, EVFILT_READ, EVFILT_SIGNAL, EVFILT_VM, EVFILT_VNODE,
+        EVFILT_WRITE, Kevent64, NOTE_EXIT, NOTE_MEMORYSTATUS_PRESSURE_CRITICAL,
+        NOTE_MEMORYSTATUS_PRESSURE_WARN, NOTE_VM_PRESSURE, O_EVTONLY_BITS, SIGINT_NUM, SIGTERM_NUM,
+        VNODE_FLAGS, create_kqueue, install_global_signal_ignores, kevent_entry, submit_changes,
+        uninstall_global_signal_ignores, wait_kevents,
+    },
+};
 
 #[derive(Clone, Copy)]
 struct FdRecord {
@@ -79,7 +87,7 @@ pub(super) struct Backend {
 impl Backend {
     pub(super) fn new() -> io::Result<Self> {
         let kq = create_kqueue()?;
-        fcntl_setfd(&kq, FdFlags::CLOEXEC).map_err(io::Error::from)?;
+        fcntl_setfd(&kq, FdFlags::CLOEXEC).map_err(IoError::from)?;
         Ok(Self {
             kq,
             next_key: 1,
@@ -259,7 +267,7 @@ impl Backend {
 
     pub(super) fn watch_file(&mut self, id: WatchId, path: &Path) -> io::Result<()> {
         if path.file_name().is_none() {
-            return Err(io::Error::new(
+            return Err(IoError::new(
                 ErrorKind::InvalidInput,
                 "watched path has no name",
             ));
@@ -282,7 +290,7 @@ impl Backend {
             .insert(dir_key, Source::FileVnode { id, is_file: false });
 
         let snapshot = stat_snapshot(path);
-        let (file_fd, file_key) = self.arm_file_vnode(id, path);
+        let (file_fd, file_key) = self.arm_file_vnode(id, path).unzip();
 
         self.watches.insert(
             id,
@@ -298,13 +306,9 @@ impl Backend {
         Ok(())
     }
 
-    fn arm_file_vnode(&mut self, id: WatchId, path: &Path) -> (Option<OwnedFd>, Option<u64>) {
-        let Ok(fd) = open_evtonly(path) else {
-            return (None, None);
-        };
-        let Ok(ident) = fd_to_ident(fd.as_raw_fd()) else {
-            return (None, None);
-        };
+    fn arm_file_vnode(&mut self, id: WatchId, path: &Path) -> Option<(OwnedFd, u64)> {
+        let fd = open_evtonly(path).ok()?;
+        let ident = fd_to_ident(fd.as_raw_fd()).ok()?;
         let key = self.alloc_key();
         let ev = kevent_entry(
             ident,
@@ -313,12 +317,10 @@ impl Backend {
             VNODE_FLAGS,
             key,
         );
-        if self.apply_changes(&[ev]).is_err() {
-            return (None, None);
-        }
+        self.apply_changes(&[ev]).ok()?;
         self.sources
             .insert(key, Source::FileVnode { id, is_file: true });
-        (Some(fd), Some(key))
+        Some((fd, key))
     }
 
     pub(super) fn unwatch_file(&mut self, id: WatchId) {
@@ -469,7 +471,7 @@ impl Backend {
             if let Some(fkey) = old_file_key {
                 self.sources.remove(&fkey);
             }
-            let (new_fd, new_key) = self.arm_file_vnode(id, &path);
+            let (new_fd, new_key) = self.arm_file_vnode(id, &path).unzip();
             if let Some(watch) = self.watches.get_mut(&id) {
                 watch.file_fd = new_fd;
                 watch.file_key = new_key;
@@ -530,7 +532,7 @@ fn record_io_event(
 
 fn fd_to_ident(fd: RawFd) -> io::Result<u64> {
     let Ok(ident) = u64::try_from(fd) else {
-        return Err(io::Error::new(ErrorKind::InvalidInput, "negative fd"));
+        return Err(IoError::new(ErrorKind::InvalidInput, "negative fd"));
     };
     Ok(ident)
 }
@@ -545,7 +547,7 @@ fn ignore_enoent(result: io::Result<()>) -> io::Result<()> {
 
 fn open_evtonly(path: &Path) -> io::Result<OwnedFd> {
     let flags = OFlags::from_bits_retain(O_EVTONLY_BITS) | OFlags::CLOEXEC;
-    open(path, flags, Mode::empty()).map_err(io::Error::from)
+    open(path, flags, Mode::empty()).map_err(IoError::from)
 }
 
 fn stat_snapshot(path: &Path) -> Option<FileSnapshot> {

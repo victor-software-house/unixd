@@ -1,7 +1,9 @@
 //! Non-blocking incremental frame buffer for `poll`-driven servers.
 
-use std::io::{ErrorKind, Read as _, Write as _};
-use std::os::unix::net::UnixStream;
+use std::{
+    io::{ErrorKind, Read as _, Write as _},
+    os::unix::net::UnixStream,
+};
 
 use serde::Serialize;
 
@@ -113,14 +115,19 @@ impl<C: FrameCodec> FrameBuffer<C> {
                 break;
             }
             let to_read = chunk.len().min(room);
-            match stream.read(&mut chunk[..to_read]) {
+            let Some(dst) = chunk.get_mut(..to_read) else {
+                break;
+            };
+            match stream.read(dst) {
                 Ok(0) => {
                     closed = true;
                     break;
                 }
                 Ok(read) => {
                     let prev_len = self.read_buf.len();
-                    self.read_buf.extend_from_slice(&chunk[..read]);
+                    if let Some(slice) = chunk.get(..read) {
+                        self.read_buf.extend_from_slice(slice);
+                    }
                     let mut scan_from = prev_len;
                     loop {
                         match self
@@ -170,8 +177,12 @@ impl<C: FrameCodec> FrameBuffer<C> {
     /// written and whether the connection broke.
     pub fn flush_nonblocking(&mut self, stream: &mut UnixStream) -> FlushOutcome {
         let mut wrote_bytes = 0;
-        while self.write_pos < self.write_buf.len() {
-            match stream.write(&self.write_buf[self.write_pos..]) {
+        while let Some(pending) = self
+            .write_buf
+            .get(self.write_pos..)
+            .filter(|slice| !slice.is_empty())
+        {
+            match stream.write(pending) {
                 Ok(0) => {
                     return FlushOutcome {
                         wrote_bytes,

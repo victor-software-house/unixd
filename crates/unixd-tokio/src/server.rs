@@ -1,23 +1,29 @@
 //! Bounded Tokio async one-shot RPC server sharing
 //! [`unixd_os::shutdown::Shutdown`].
 
-use std::os::unix::net::UnixListener as StdUnixListener;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::{fmt, future, io};
+use std::{
+    fmt, future, io,
+    os::unix::net::UnixListener as StdUnixListener,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+};
 
-use serde::Serialize;
-use serde::de::DeserializeOwned;
+use serde::{Serialize, de::DeserializeOwned};
 use serde_json::value::RawValue;
-use tokio::net::{UnixListener, UnixStream};
-use tokio::signal::unix::{SignalKind, signal};
-use tokio::sync::{Notify, Semaphore};
-use tokio::{task, time};
-use tokio_util::sync::CancellationToken;
-use tokio_util::task::TaskTracker;
-use unixd_os::identity::{PeerPolicy, authorize_peer};
-use unixd_os::memory;
-use unixd_os::shutdown::Shutdown;
+use tokio::{
+    net::{UnixListener, UnixStream},
+    signal::unix::{SignalKind, signal},
+    sync::{Notify, Semaphore},
+    task, time,
+};
+use tokio_util::{sync::CancellationToken, task::TaskTracker};
+use unixd_os::{
+    identity::{PeerPolicy, authorize_peer},
+    memory,
+    shutdown::Shutdown,
+};
 use unixd_protocol::{
     Failure, Fault, FrameIoError, Lifecycle, Limits, Negotiation, Outcome, Protocol, ProtocolRange,
     RpcRequest, RpcResponse,
@@ -168,7 +174,7 @@ impl<H: AsyncRpcHandler + 'static> AsyncRpcServer<H> {
                         tracker.spawn(async move {
                             let _permit = permit;
                             tokio::select! {
-                                () = serve_one(stream, &*handler, protocols, limits, &peer_policy) => {}
+                                _ = serve_one(stream, &*handler, protocols, limits, &peer_policy) => {}
                                 () = cut.cancelled() => {}
                             }
                             if open.fetch_sub(1, Ordering::SeqCst) == 1 && reclaim {
@@ -202,30 +208,17 @@ impl<H: AsyncRpcHandler + 'static> AsyncRpcServer<H> {
     }
 }
 
-async fn serve_one<H: AsyncRpcHandler>(
-    stream: UnixStream,
-    handler: &H,
-    protocols: ProtocolRange,
-    limits: Limits,
-    peer_policy: &PeerPolicy,
-) {
+async fn authorize_stream(stream: UnixStream, peer_policy: &PeerPolicy) -> Option<UnixStream> {
     let (stream, authorized) = if peer_policy.requires_code_signing() {
-        let Ok(std_stream) = stream.into_std() else {
-            return;
-        };
+        let std_stream = stream.into_std().ok()?;
         let policy = peer_policy.clone();
-        let Ok((std_stream, ok)) = task::spawn_blocking(move || {
+        let (std_stream, ok) = task::spawn_blocking(move || {
             let ok = authorize_peer(&std_stream, &policy).is_ok();
             (std_stream, ok)
         })
         .await
-        else {
-            return;
-        };
-        let Ok(stream) = UnixStream::from_std(std_stream) else {
-            return;
-        };
-        (stream, ok)
+        .ok()?;
+        (UnixStream::from_std(std_stream).ok()?, ok)
     } else {
         let ok = authorize_peer(&stream, peer_policy).is_ok();
         (stream, ok)
@@ -233,24 +226,30 @@ async fn serve_one<H: AsyncRpcHandler>(
     if !authorized {
         #[cfg(feature = "tracing")]
         tracing::debug!("unixd.async_rpc.peer_rejected");
-        return;
+        return None;
     }
+    Some(stream)
+}
+
+async fn serve_one<H: AsyncRpcHandler>(
+    stream: UnixStream,
+    handler: &H,
+    protocols: ProtocolRange,
+    limits: Limits,
+    peer_policy: &PeerPolicy,
+) -> Option<()> {
+    let stream = authorize_stream(stream, peer_policy).await?;
     let mut framed =
         AsyncFrameStream::new(stream, limits.max_frame_bytes, limits.retained_buffer_bytes);
-    let read_result = if limits.read_timeout.is_zero() {
-        framed.read_frame().await.ok()
+    let line = if limits.read_timeout.is_zero() {
+        framed.read_frame().await.ok()?
     } else {
         time::timeout(limits.read_timeout, framed.read_frame())
             .await
-            .ok()
-            .and_then(Result::ok)
+            .ok()?
+            .ok()?
     };
-    let Some(line) = read_result else {
-        return;
-    };
-    let Ok(envelope) = serde_json::from_slice::<RpcRequest<&RawValue>>(&line) else {
-        return;
-    };
+    let envelope = serde_json::from_slice::<RpcRequest<&RawValue>>(&line).ok()?;
     let (reply_protocol, outcome) =
         dispatch(handler, protocols, envelope.protocol, envelope.body.get()).await;
     let response = RpcResponse {
@@ -258,9 +257,7 @@ async fn serve_one<H: AsyncRpcHandler>(
         id: envelope.id,
         outcome,
     };
-    let Ok(payload) = serde_json::to_vec(&response) else {
-        return;
-    };
+    let payload = serde_json::to_vec(&response).ok()?;
     let write = async {
         framed.write_frame(&payload).await?;
         let _ = framed.shutdown().await;
@@ -271,6 +268,7 @@ async fn serve_one<H: AsyncRpcHandler>(
     } else {
         let _ = time::timeout(limits.write_timeout, write).await;
     }
+    Some(())
 }
 
 async fn dispatch<H: AsyncRpcHandler>(

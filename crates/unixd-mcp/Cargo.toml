@@ -32,6 +32,7 @@ default = []
 tracing = ["dep:tracing", "unixd-os/tracing"]
 
 [dependencies]
+bok = { workspace = true, features = ["with"] }
 document-features.workspace = true
 memchr.workspace = true
 rustix = { workspace = true, features = ["fs"] }

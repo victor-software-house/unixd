@@ -1,15 +1,19 @@
 //! `0600` atomic private file persistence and `/dev/urandom` hex token
 //! generation for Linux and unsigned local dev/test macOS builds.
 
-use std::fmt::Write as _;
-use std::fs::{self, File};
-use std::io::{self, Read as _, Write as _};
-use std::path::{Path, PathBuf};
-use std::process;
+use std::{
+    fmt::Write as _,
+    fs::{self, File},
+    io::{self, Error as IoError, Read as _, Write as _},
+    path::{Path, PathBuf},
+    process,
+};
 
 use rustix::fs::{Mode, OFlags, open};
-use unixd_os::lock::{KeyLockGuard, LockError};
-use unixd_os::private::{ensure_private_dir, read_private_file, sync_dir};
+use unixd_os::{
+    lock::{KeyLockGuard, LockError},
+    private::{ensure_private_dir, read_private_file, sync_dir},
+};
 use unixd_secrets::Zeroize as _;
 
 use super::{TOKEN_HEX_LEN, TOKEN_RANDOM_BYTES, TokenError};
@@ -40,6 +44,10 @@ fn read_valid_token(path: &Path) -> Result<Option<String>, TokenError> {
             Ok(is_valid_token_text(&trimmed).then_some(trimmed))
         }
         Err(error) => {
+            #[expect(
+                clippy::collection_is_never_read,
+                reason = "buffer is zeroized in place before drop to scrub secret bytes"
+            )]
             let mut invalid = error.into_bytes();
             invalid.zeroize();
             Ok(None)
@@ -48,9 +56,7 @@ fn read_valid_token(path: &Path) -> Result<Option<String>, TokenError> {
 }
 
 pub(super) fn load_or_create_private_file(path: &Path) -> Result<String, TokenError> {
-    let Some(parent) = path.parent() else {
-        return Err(TokenError::UnsafePath);
-    };
+    let parent = path.parent().ok_or(TokenError::UnsafePath)?;
     ensure_private_dir(parent)?;
     if let Some(existing) = read_valid_token(path)? {
         return Ok(existing);
@@ -62,22 +68,22 @@ pub(super) fn load_or_create_private_file(path: &Path) -> Result<String, TokenEr
     let lock_path = parent.join(".unixd-mcp-token.lock");
     let _lock = KeyLockGuard::lock_exclusive(&lock_path).map_err(lock_to_token_error)?;
     if let Some(existing) = read_valid_token(path)? {
-        return Ok(existing);
+        Ok(existing)
+    } else {
+        let fresh = generate_random_hex(TOKEN_RANDOM_BYTES)?;
+        let mut payload = format!("{fresh}\n");
+        let res = write_private_file_atomic(path, payload.as_bytes());
+        payload.zeroize();
+        res?;
+        Ok(fresh)
     }
-
-    let fresh = generate_random_hex(TOKEN_RANDOM_BYTES)?;
-    let mut payload = format!("{fresh}\n");
-    let res = write_private_file_atomic(path, payload.as_bytes());
-    payload.zeroize();
-    res?;
-    Ok(fresh)
 }
 
 fn lock_to_token_error(error: LockError) -> TokenError {
     match error {
         LockError::UnsafePath => TokenError::UnsafePath,
         LockError::Io(io_err) => TokenError::Io(io_err),
-        LockError::AlreadyHeld | _ => TokenError::Io(io::Error::other(error)),
+        LockError::AlreadyHeld | _ => TokenError::Io(IoError::other(error)),
     }
 }
 
@@ -86,7 +92,7 @@ fn write_temp_private_file(parent: &Path, bytes: &[u8]) -> Result<PathBuf, Token
     let tmp_name = format!(".unixd-mcp-{}-{suffix}.tmp", process::id());
     let tmp_path = parent.join(tmp_name);
     let flags = OFlags::RDWR | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC | OFlags::NOFOLLOW;
-    let fd = open(&tmp_path, flags, Mode::RUSR | Mode::WUSR).map_err(io::Error::from)?;
+    let fd = open(&tmp_path, flags, Mode::RUSR | Mode::WUSR).map_err(IoError::from)?;
     let mut file = File::from(fd);
     let write_res = file.write_all(bytes).and_then(|()| file.sync_all());
     drop(file);
@@ -101,9 +107,7 @@ fn write_temp_private_file(parent: &Path, bytes: &[u8]) -> Result<PathBuf, Token
 /// `O_CREAT | O_EXCL | O_NOFOLLOW` sibling temp file + `sync_all` + `rename` +
 /// `sync_dir`.
 pub(crate) fn write_private_file_atomic(path: &Path, bytes: &[u8]) -> Result<(), TokenError> {
-    let Some(parent) = path.parent() else {
-        return Err(TokenError::UnsafePath);
-    };
+    let parent = path.parent().ok_or(TokenError::UnsafePath)?;
     ensure_private_dir(parent)?;
     let tmp_path = write_temp_private_file(parent, bytes)?;
     if let Err(error) = fs::rename(&tmp_path, path) {

@@ -122,6 +122,15 @@ pub struct Fault {
 }
 
 impl Fault {
+    const fn from_code_and_message(code: String, message: String) -> Self {
+        Self {
+            code,
+            message,
+            retryable: false,
+            details: None,
+        }
+    }
+
     /// Standard transport fault for a client protocol outside `supported`.
     #[must_use]
     pub fn unsupported_protocol(requested: Protocol, supported: ProtocolRange) -> Self {
@@ -165,12 +174,10 @@ pub trait Failure: Display {
 
     /// Converts this application error into a wire [`Fault`].
     fn to_fault(&self) -> Fault {
-        Fault {
-            code: self.code().to_owned(),
-            message: self.to_string(),
-            retryable: self.retryable(),
-            details: self.details(),
-        }
+        let mut fault = Fault::from_code_and_message(self.code().to_owned(), self.to_string());
+        fault.retryable = self.retryable();
+        fault.details = self.details();
+        fault
     }
 }
 

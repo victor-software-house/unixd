@@ -1,8 +1,12 @@
 //! Millisecond clocks for production wall time and deterministic tests.
 
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
 
 /// Current time in milliseconds since the Unix epoch.
 pub trait Clock: Send + Sync {

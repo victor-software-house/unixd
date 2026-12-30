@@ -1,5 +1,4 @@
-use std::collections::BTreeMap;
-use std::fmt;
+use std::{collections::BTreeMap, fmt};
 
 use sha2::{Digest as _, Sha256};
 
@@ -95,8 +94,13 @@ pub(crate) fn hex(bytes: &[u8]) -> String {
     const DIGITS: &[u8; 16] = b"0123456789abcdef";
     let mut out = String::with_capacity(bytes.len() * 2);
     for byte in bytes {
-        out.push(char::from(DIGITS[usize::from(byte >> 4)]));
-        out.push(char::from(DIGITS[usize::from(byte & 0x0f)]));
+        if let (Some(&hi), Some(&lo)) = (
+            DIGITS.get(usize::from(byte >> 4)),
+            DIGITS.get(usize::from(byte & 0x0f)),
+        ) {
+            out.push(char::from(hi));
+            out.push(char::from(lo));
+        }
     }
     out
 }

@@ -1,10 +1,7 @@
 //! Per-connection state and bounded slot-keyed outbound queues for
 //! [`super::Mux`].
 
-use std::collections::VecDeque;
-use std::fmt;
-use std::os::unix::net::UnixStream;
-use std::time::Instant;
+use std::{collections::VecDeque, fmt, os::unix::net::UnixStream, time::Instant};
 
 use unixd_os::activity::ActivityTransaction;
 use unixd_protocol::{FrameBuffer, FrameCodec, Limits};
@@ -119,16 +116,16 @@ impl<M> OutboundQueue<M> {
         }
         if let Some(existing) = self.items.iter_mut().find(|item| item.slot == Some(slot)) {
             existing.message = message;
-            return (true, true);
+            (true, true)
+        } else if self.items.len() >= (self.cap / 2).max(1) {
+            (true, false)
+        } else {
+            self.items.push_back(Queued {
+                slot: Some(slot),
+                message,
+            });
+            (true, true)
         }
-        if self.items.len() >= (self.cap / 2).max(1) {
-            return (true, false);
-        }
-        self.items.push_back(Queued {
-            slot: Some(slot),
-            message,
-        });
-        (true, true)
     }
 
     pub(crate) fn pop_front(&mut self) -> Option<M> {

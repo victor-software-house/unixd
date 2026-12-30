@@ -1,17 +1,17 @@
 //! Integration tests for bearer token persistence (`0600`), redaction,
 //! constant-time verification, and `PeerPolicy`-gated socket token export.
 
-use std::os::unix::fs::PermissionsExt as _;
-use std::time::Duration;
-use std::{fs, thread};
+use std::{fs, os::unix::fs::PermissionsExt as _, thread, time::Duration};
 
 use unixd_mcp::{
     BearerToken, DEFAULT_TOKEN_FILENAME, TokenBackend, TokenError, TokenExportServer, TokenStorage,
     TokenStore, constant_time_str_eq, export_token_from_socket,
 };
-use unixd_os::identity::{PeerPolicy, own_uid};
-use unixd_os::shutdown::Shutdown;
-use unixd_os::socket::bind_private_socket;
+use unixd_os::{
+    identity::{PeerPolicy, own_uid},
+    shutdown::Shutdown,
+    socket::bind_private_socket,
+};
 
 use crate::common::{seed_corrupt_token_file, short_private_dir};
 

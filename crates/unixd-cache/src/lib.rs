@@ -36,6 +36,8 @@
 //! ```
 //!
 //! ## Cargo features
+// Inner attribute cannot follow a `use` import.
+// ast-grep-ignore: no-stuttering-call
 #![doc = document_features::document_features!()]
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
@@ -49,8 +51,10 @@ mod policy;
 mod prune;
 mod store;
 
-pub use blob::codec::{Compression, Encoding};
-pub use blob::{Blob, BlobOptions, BlobReader};
+pub use blob::{
+    Blob, BlobOptions, BlobReader,
+    codec::{Compression, Encoding},
+};
 pub use entry::{Cached, Lookup, Stored, Validated, Validator};
 pub use error::Error;
 pub use key::{Key, KeyBuilder};

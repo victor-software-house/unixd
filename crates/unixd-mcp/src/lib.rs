@@ -17,7 +17,7 @@
 //!   shared daemon.
 //!
 //! ## Cargo features
-#![doc = document_features::document_features!()]
+#![doc = document_features!()]
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
 pub mod bridge;
@@ -30,6 +30,7 @@ pub mod token;
 pub use bridge::{
     BridgeConfig, BridgeError, DEFAULT_BRIDGE_MAX_IN_FLIGHT, run_stdio_bridge, stdio_bridge,
 };
+use document_features::document_features;
 pub use http::{
     HttpError, HttpRequest, HttpResponse, HttpResponseHead, SseEvent, SseParser, read_http_request,
     read_http_response, read_http_response_head, read_sse_stream, status_reason,

@@ -1,17 +1,23 @@
 //! Peer-policy-gated Unix socket server and client for exporting the router's
 //! bearer token to allowlisted third-party local tools.
 
-use std::io::{self, Read as _, Write as _};
-use std::os::fd::AsFd as _;
-use std::os::unix::net::{UnixListener, UnixStream};
-use std::path::Path;
-use std::time::Duration;
+use std::{
+    io::{self, Error as IoError, ErrorKind, Read as _, Write as _},
+    os::{
+        fd::AsFd as _,
+        unix::net::{UnixListener, UnixStream},
+    },
+    path::Path,
+    time::Duration,
+};
 
-use unixd_os::activity::ActivityTransaction;
-use unixd_os::events::{Event, EventKind, Interest, Poller, Token};
-use unixd_os::identity::{PeerPolicy, authorize_peer, peer_uid, trusted_listener};
-use unixd_os::shutdown::Shutdown;
-use unixd_os::socket::connect_with_timeout;
+use unixd_os::{
+    activity::ActivityTransaction,
+    events::{Event, EventKind, Interest, Poller, Token},
+    identity::{PeerPolicy, authorize_peer, peer_uid, trusted_listener},
+    shutdown::Shutdown,
+    socket::connect_with_timeout,
+};
 use unixd_secrets::Zeroize as _;
 
 use super::{BearerToken, TokenError, TokenStore};
@@ -82,8 +88,8 @@ impl<'a> TokenExportServer<'a> {
         loop {
             match listener.accept() {
                 Ok((stream, _)) => self.handle_peer(stream),
-                Err(error) if error.kind() == io::ErrorKind::WouldBlock => return,
-                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(error) if error.kind() == ErrorKind::WouldBlock => return,
+                Err(error) if error.kind() == ErrorKind::Interrupted => {}
                 Err(_) => return,
             }
         }
@@ -123,8 +129,8 @@ pub fn export_token_from_socket(
     let stream = connect_with_timeout(socket_path, deadline)?;
     let uid = peer_uid(&stream)?;
     if !trusted_listener(uid) {
-        return Err(TokenError::Io(io::Error::new(
-            io::ErrorKind::PermissionDenied,
+        return Err(TokenError::Io(IoError::new(
+            ErrorKind::PermissionDenied,
             "token export socket peer is not trusted",
         )));
     }
@@ -135,12 +141,23 @@ pub fn export_token_from_socket(
         .read_to_end(&mut raw)?;
     if raw.len() > MAX_EXPORT_BYTES {
         raw.zeroize();
-        return Err(TokenError::InvalidToken);
+        Err(TokenError::InvalidToken)
+    } else {
+        match String::from_utf8(raw) {
+            Ok(mut text) => {
+                let trimmed = text.trim().to_owned();
+                text.zeroize();
+                BearerToken::try_new(trimmed)
+            }
+            Err(error) => {
+                #[expect(
+                    clippy::collection_is_never_read,
+                    reason = "buffer is zeroized in place before drop to scrub secret bytes"
+                )]
+                let mut invalid = error.into_bytes();
+                invalid.zeroize();
+                Err(TokenError::InvalidToken)
+            }
+        }
     }
-    let Ok(mut text) = String::from_utf8(raw) else {
-        return Err(TokenError::InvalidToken);
-    };
-    let trimmed = text.trim().to_owned();
-    text.zeroize();
-    BearerToken::try_new(trimmed)
 }

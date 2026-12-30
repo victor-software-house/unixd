@@ -2,14 +2,20 @@
 //! [`unixd_secrets::keystore::macos`] plus `LocalAuthentication` user-presence
 //! confirmation.
 
-use std::ffi::{CStr, CString, c_char};
-use std::time::Duration;
-
-use unixd_secrets::ExposeSecret as _;
-use unixd_secrets::keystore::macos::{
-    KeychainOptions, KeychainSync, MacosKeychain, is_developer_id_signed as secrets_signed,
+use std::{
+    ffi::{CStr, CString, c_char},
+    time::Duration,
 };
-use unixd_secrets::keystore::{Keystore as _, KeystoreError};
+
+use unixd_secrets::{
+    ExposeSecret as _,
+    keystore::{
+        Keystore as _, KeystoreError,
+        macos::{
+            KeychainOptions, KeychainSync, MacosKeychain, is_developer_id_signed as secrets_signed,
+        },
+    },
+};
 
 use super::TokenError;
 

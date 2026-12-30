@@ -1,12 +1,16 @@
 //! Verified `(dev, ino)` kernel `flock` locks for daemons, self-spawn
 //! serialization, and per-key cache exclusion.
 
-use std::fs::{self, File, TryLockError};
-use std::os::unix::fs::MetadataExt as _;
-use std::os::unix::net::UnixStream;
-use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
-use std::{error, fmt, io, thread};
+use std::{
+    error::Error,
+    fmt,
+    fs::{self, File, TryLockError},
+    io::{self, ErrorKind},
+    os::unix::{fs::MetadataExt as _, net::UnixStream},
+    path::{Path, PathBuf},
+    thread,
+    time::{Duration, Instant},
+};
 
 use crate::private::{PathError, ensure_private_dir, open_private_lock};
 
@@ -33,8 +37,8 @@ impl fmt::Display for LockError {
     }
 }
 
-impl error::Error for LockError {
-    fn source(&self) -> Option<&(dyn error::Error + 'static)> {
+impl Error for LockError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
             Self::Io(error) => Some(error),
             Self::AlreadyHeld | Self::UnsafePath => None,
@@ -202,7 +206,7 @@ pub fn wait_for_release(lock_path: &Path, deadline: Instant) -> Result<bool, Loc
     loop {
         let file = match open_private_lock(lock_path) {
             Ok(file) => file,
-            Err(PathError::Io(error)) if error.kind() == io::ErrorKind::NotFound => {
+            Err(PathError::Io(error)) if error.kind() == ErrorKind::NotFound => {
                 return Ok(true);
             }
             Err(error) => return Err(error.into()),
@@ -212,12 +216,9 @@ pub fn wait_for_release(lock_path: &Path, deadline: Instant) -> Result<bool, Loc
             Err(TryLockError::WouldBlock) => {}
             Err(TryLockError::Error(error)) => return Err(LockError::Io(error)),
         }
-        let Some(left) = deadline.checked_duration_since(Instant::now()) else {
+        let Some(left) = remaining_until(deadline) else {
             return Ok(false);
         };
-        if left.is_zero() {
-            return Ok(false);
-        }
         thread::sleep(left.min(backoff));
         backoff = backoff.saturating_mul(2).min(max_backoff);
     }
@@ -228,26 +229,27 @@ pub fn wait_for_release(lock_path: &Path, deadline: Instant) -> Result<bool, Loc
 pub fn wait_for_socket_closed(socket_path: &Path, deadline: Instant) -> bool {
     let mut backoff = Duration::from_millis(2);
     let max_backoff = Duration::from_millis(25);
-    loop {
-        if UnixStream::connect(socket_path).is_err() {
-            return true;
-        }
-        let Some(left) = deadline.checked_duration_since(Instant::now()) else {
+    while UnixStream::connect(socket_path).is_ok() {
+        let Some(left) = remaining_until(deadline) else {
             return false;
         };
-        if left.is_zero() {
-            return false;
-        }
         thread::sleep(left.min(backoff));
         backoff = backoff.saturating_mul(2).min(max_backoff);
     }
+    true
+}
+
+fn remaining_until(deadline: Instant) -> Option<Duration> {
+    deadline
+        .checked_duration_since(Instant::now())
+        .filter(|left| !left.is_zero())
 }
 
 fn matches_path(path: &Path, file: &File) -> io::Result<bool> {
     let held = file.metadata()?;
     match fs::symlink_metadata(path) {
         Ok(named) => Ok(named.dev() == held.dev() && named.ino() == held.ino()),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
         Err(error) => Err(error),
     }
 }

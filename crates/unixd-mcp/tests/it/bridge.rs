@@ -2,11 +2,13 @@
 //! sharing of one daemon PID, SSE translation, slow in-flight drain on stdin
 //! EOF, and oversized line rejection.
 
-use std::io::{self, BufReader, Cursor, Read, Write};
-use std::sync::atomic::Ordering;
-use std::sync::{Arc, Mutex, PoisonError, mpsc};
-use std::time::{Duration, Instant};
-use std::{process, thread};
+use std::{
+    io::{self, BufReader, Cursor, Read, Write},
+    process,
+    sync::{Arc, Mutex, PoisonError, atomic::Ordering, mpsc},
+    thread,
+    time::{Duration, Instant},
+};
 
 use serde_json::{Value, json};
 use unixd_mcp::{BridgeConfig, BridgeError, HttpLimits, McpServerConfig, run_stdio_bridge};

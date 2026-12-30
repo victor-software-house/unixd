@@ -1,20 +1,21 @@
 //! Shared client queue state and thread-safe, deadlock-free [`HubHandle`] for
 //! [`super::Mux`].
 
-use std::collections::HashMap;
-use std::collections::hash_map::DefaultHasher;
-use std::fmt;
-use std::hash::{Hash, Hasher as _};
-use std::io::Write as _;
-use std::os::unix::net::UnixStream;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::{
+    collections::{BTreeMap, hash_map::DefaultHasher},
+    fmt,
+    hash::{Hash, Hasher as _},
+    io::Write as _,
+    os::unix::net::UnixStream,
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
+};
 
 use unixd_os::shutdown::Shutdown;
 
 use super::conn::{ClientId, OutboundQueue};
 
 pub(crate) struct SharedState<M> {
-    pub(crate) clients: HashMap<ClientId, OutboundQueue<M>>,
+    pub(crate) clients: BTreeMap<ClientId, OutboundQueue<M>>,
     next_id: u64,
     queue_cap: usize,
 }
@@ -22,7 +23,7 @@ pub(crate) struct SharedState<M> {
 impl<M> SharedState<M> {
     pub(crate) fn new(queue_cap: usize) -> Self {
         Self {
-            clients: HashMap::new(),
+            clients: BTreeMap::new(),
             next_id: 1,
             queue_cap,
         }

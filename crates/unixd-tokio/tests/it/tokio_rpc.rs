@@ -1,16 +1,22 @@
-use std::fmt;
-use std::os::unix::net::UnixListener as StdUnixListener;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Duration;
+use std::{
+    fmt,
+    os::unix::net::UnixListener as StdUnixListener,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::Duration,
+};
 
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-use tokio::net::UnixStream;
-use tokio::sync::oneshot;
-use tokio::task::yield_now;
-use tokio::time;
-use unixd_os::identity::PeerPolicy;
-use unixd_os::shutdown::Shutdown;
+use tempfile::Builder;
+use tokio::{
+    io::{AsyncReadExt as _, AsyncWriteExt as _},
+    net::UnixStream,
+    sync::oneshot,
+    task::yield_now,
+    time,
+};
+use unixd_os::{identity::PeerPolicy, shutdown::Shutdown};
 use unixd_protocol::{Failure, LengthPrefixedCodec, Lifecycle, Limits, Protocol, ProtocolRange};
 use unixd_tokio::{
     AsyncFrameStream, AsyncRpcClient, AsyncRpcError, AsyncRpcHandler, AsyncRpcServer,
@@ -62,10 +68,7 @@ impl AsyncRpcHandler for BoundedEcho {
 
 #[tokio::test]
 async fn async_rpc_range_semaphore_bound_and_unified_shutdown() {
-    let dir = tempfile::Builder::new()
-        .prefix("uxt-")
-        .tempdir_in("/tmp")
-        .unwrap();
+    let dir = Builder::new().prefix("uxt-").tempdir_in("/tmp").unwrap();
     let sock = dir.path().join("rpc.sock");
     let listener = StdUnixListener::bind(&sock).unwrap();
 
@@ -234,10 +237,7 @@ async fn async_frame_stream_supports_length_prefixed_codec() {
 
 #[tokio::test]
 async fn async_rpc_peer_policy_closes_unauthorized_client_with_zero_bytes_written() {
-    let dir = tempfile::Builder::new()
-        .prefix("uxtp-")
-        .tempdir_in("/tmp")
-        .unwrap();
+    let dir = Builder::new().prefix("uxtp-").tempdir_in("/tmp").unwrap();
     let sock = dir.path().join("policy.sock");
     let listener = StdUnixListener::bind(&sock).unwrap();
 

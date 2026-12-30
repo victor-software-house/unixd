@@ -30,6 +30,7 @@ workspace = true
 default = []
 
 [dependencies]
+bok = { workspace = true, features = ["enum-str", "with"] }
 document-features.workspace = true
 unixd-os.workspace = true
 unixd-protocol.workspace = true

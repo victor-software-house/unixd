@@ -1,10 +1,7 @@
 //! Regression tests for content-addressed blob GC locking, over-eviction,
 //! and cross-kind lookups.
 
-use std::fs::OpenOptions;
-use std::sync::Arc;
-use std::thread;
-use std::time::Duration;
+use std::{fs::OpenOptions, sync::Arc, thread, time::Duration};
 
 use unixd_cache::{BlobOptions, Cache, Compression, Limits, Lookup, Maintenance, Policy, Stored};
 

@@ -3,19 +3,24 @@
 //! capture on early exit, and child reaping with zero leaked threads or
 //! zombies.
 
-use std::collections::BTreeMap;
-use std::ffi::OsString;
-use std::io::{self, ErrorKind};
-use std::os::fd::AsFd;
-use std::os::unix::process::ExitStatusExt as _;
-use std::path::PathBuf;
-use std::process::{Child, Command, ExitStatus, Stdio};
-use std::time::{Duration, Instant};
-use std::{error, fmt, thread};
+use std::{
+    collections::BTreeMap,
+    error::Error,
+    ffi::OsString,
+    fmt,
+    io::{self, Error as IoError, ErrorKind},
+    os::{fd::AsFd, unix::process::ExitStatusExt as _},
+    path::PathBuf,
+    process::{Child, Command, ExitStatus, Stdio},
+    thread,
+    time::{Duration, Instant},
+};
 
-use rustix::event::{PollFd, PollFlags, Timespec, poll};
-use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
-use rustix::io::Errno;
+use rustix::{
+    event::{PollFd, PollFlags, Timespec, poll},
+    fs::{OFlags, fcntl_getfl, fcntl_setfl},
+    io::Errno,
+};
 
 /// Maximum stderr bytes retained for diagnostic errors when a spawned daemon
 /// fails before signaling readiness.
@@ -193,8 +198,8 @@ impl fmt::Display for SpawnError {
     }
 }
 
-impl error::Error for SpawnError {
-    fn source(&self) -> Option<&(dyn error::Error + 'static)> {
+impl Error for SpawnError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
             Self::Launch { argv: _, source } => Some(source),
             Self::Io(error) => Some(error),
@@ -234,15 +239,11 @@ pub fn spawn_and_wait_ready(
     let deadline = outer_deadline.map_or(spec_deadline, |outer| outer.min(spec_deadline));
     let Some(mut stdout) = child.stdout.take() else {
         terminate_and_reap(&mut child);
-        return Err(SpawnError::Io(io::Error::other(
-            "missing child stdout pipe",
-        )));
+        return Err(SpawnError::Io(IoError::other("missing child stdout pipe")));
     };
     let Some(mut stderr) = child.stderr.take() else {
         terminate_and_reap(&mut child);
-        return Err(SpawnError::Io(io::Error::other(
-            "missing child stderr pipe",
-        )));
+        return Err(SpawnError::Io(IoError::other("missing child stderr pipe")));
     };
     set_nonblocking(&stdout)?;
     set_nonblocking(&stderr)?;
@@ -380,8 +381,10 @@ fn drain_nonblocking(reader: &mut impl io::Read, buf: &mut Vec<u8>, cap: usize) 
             Ok(0) => return true,
             Ok(read) => {
                 let remaining = cap.saturating_sub(buf.len());
-                if remaining > 0 {
-                    buf.extend_from_slice(&scratch[..read.min(remaining)]);
+                if remaining > 0
+                    && let Some(chunk) = scratch.get(..read.min(remaining))
+                {
+                    buf.extend_from_slice(chunk);
                 }
             }
             Err(error) if error.kind() == ErrorKind::WouldBlock => return false,

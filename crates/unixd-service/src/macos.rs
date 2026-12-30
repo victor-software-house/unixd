@@ -1,18 +1,23 @@
-use std::collections::BTreeMap;
-use std::ffi::OsString;
-use std::os::unix::fs::{FileTypeExt as _, MetadataExt as _};
-use std::path::{Path, PathBuf};
-use std::process::Command;
-use std::time::Duration;
-use std::{fs, iter, thread};
+use std::{
+    collections::BTreeMap,
+    ffi::OsString,
+    fs, iter,
+    os::unix::fs::{FileTypeExt as _, MetadataExt as _},
+    path::{Path, PathBuf},
+    process::Command,
+    thread,
+    time::Duration,
+};
 
 use serde::Serialize;
-use unixd_os::identity::own_uid;
-use unixd_os::private::{ensure_private_dir, remove_if_present};
+use unixd_os::{
+    identity::own_uid,
+    private::{ensure_private_dir, remove_if_present},
+};
 
-use crate::sm_app_service::{ServiceStatus, legacy_plist_status};
 use crate::{
     InstallError, InstallOptions, ProcessType, Service, absolute_env, check_socket_name, run,
+    sm_app_service::{ServiceStatus, legacy_plist_status},
 };
 
 #[derive(Serialize)]

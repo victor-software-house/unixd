@@ -42,8 +42,10 @@
 //! - [`limits`]: [`Limits`] and [`Lifecycle`] configuration structs.
 //!
 //! ## Cargo features
-#![doc = document_features::document_features!()]
+#![doc = document_features!()]
 #![cfg_attr(docsrs, feature(doc_cfg))]
+
+use document_features::document_features;
 
 pub mod buffer;
 pub mod codec;

@@ -1,10 +1,13 @@
 //! `sun_path`-safe per-user runtime directories, keyed multi-instance socket
 //! paths, and default cache roots.
 
-use std::collections::BTreeMap;
-use std::os::unix::fs::FileTypeExt as _;
-use std::path::{Path, PathBuf};
-use std::{env, fmt, fs, io};
+use std::{
+    collections::BTreeMap,
+    env, fmt, fs,
+    io::{self, ErrorKind},
+    os::unix::fs::FileTypeExt as _,
+    path::{Path, PathBuf},
+};
 
 use crate::identity::own_uid;
 
@@ -172,8 +175,8 @@ impl RuntimeDir {
         }
         let mut hasher = Fnv1a64::new();
         hasher.write_field(preferred.as_os_str().as_encoded_bytes());
-        let short = format!("{:016x}", hasher.finish());
-        let fallback = PathBuf::from("/tmp").join(format!("{app}-{}-{}", env.euid, &short[..8]));
+        let short = format!("{:08x}", hasher.finish() >> 32);
+        let fallback = PathBuf::from("/tmp").join(format!("{app}-{}-{short}", env.euid));
         Self { path: fallback }
     }
 
@@ -208,7 +211,7 @@ impl RuntimeDir {
     pub fn list_sockets(&self, suffix: &str) -> io::Result<Vec<PathBuf>> {
         let entries = match fs::read_dir(&self.path) {
             Ok(entries) => entries,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
             Err(error) => return Err(error),
         };
         let mut sockets = Vec::new();
@@ -275,8 +278,10 @@ fn default_tmpdir() -> PathBuf {
     reason = "macOS exposes the per-user temp dir without reading TMPDIR via confstr(_CS_DARWIN_USER_TEMP_DIR)"
 )]
 fn darwin_user_temp_dir() -> Option<PathBuf> {
-    use std::ffi::{OsString, c_char, c_int};
-    use std::os::unix::ffi::OsStringExt as _;
+    use std::{
+        ffi::{OsString, c_char, c_int},
+        os::unix::ffi::OsStringExt as _,
+    };
 
     const CS_DARWIN_USER_TEMP_DIR: c_int = 65_537;
 

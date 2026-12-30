@@ -2,23 +2,22 @@
 //! readiness and early hangup, atomic-rename file watching, child process exit
 //! watching, kernel signal delivery, and macOS memory-pressure registration.
 
-use std::fs;
-use std::io::{Read as _, Write as _};
-use std::os::fd::AsFd as _;
-use std::os::unix::net::UnixStream;
-use std::process::{self, Command};
-use std::time::{Duration, Instant};
+use std::{
+    fs,
+    io::{Read as _, Write as _},
+    os::{fd::AsFd as _, unix::net::UnixStream},
+    process::{self, Command},
+    time::{Duration, Instant},
+};
 
 use rustix::process::{Pid, Signal, kill_process};
+use tempfile::{Builder, TempDir};
 use unixd_os::events::{Event, EventKind, Interest, KernelSignal, Poller, Token, WatchOptions};
 
 use crate::common::write_bytes;
 
-fn short_tempdir() -> tempfile::TempDir {
-    tempfile::Builder::new()
-        .prefix("uxe-")
-        .tempdir_in("/tmp")
-        .unwrap()
+fn short_tempdir() -> TempDir {
+    Builder::new().prefix("uxe-").tempdir_in("/tmp").unwrap()
 }
 
 #[test]

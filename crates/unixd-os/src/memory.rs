@@ -15,8 +15,7 @@ pub fn reclaim() {
     reason = "macOS exposes allocator page reclamation only through libmalloc's C symbol"
 )]
 fn reclaim_platform() {
-    use std::ffi::c_void;
-    use std::ptr;
+    use std::{ffi::c_void, ptr};
 
     unsafe extern "C" {
         fn malloc_zone_pressure_relief(zone: *mut c_void, goal: usize) -> usize;

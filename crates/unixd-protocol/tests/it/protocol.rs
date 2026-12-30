@@ -1,6 +1,8 @@
-use std::io::Write as _;
-use std::os::unix::net::UnixStream;
-use std::time::{Duration, Instant};
+use std::{
+    io::Write as _,
+    os::unix::net::UnixStream,
+    time::{Duration, Instant},
+};
 
 use serde_json::value::RawValue;
 use unixd_protocol::{

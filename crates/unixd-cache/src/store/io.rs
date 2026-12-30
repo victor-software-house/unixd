@@ -1,18 +1,25 @@
-use std::fs::{self, Metadata};
-use std::io::Write as _;
-use std::path::{Path, PathBuf};
-use std::time::UNIX_EPOCH;
-
-use serde::de::DeserializeOwned;
-use unixd_os::clock::{duration_to_millis, system_time_from_ms};
-use unixd_os::private::{
-    ensure_private_dir, read_private_file, remove_if_present, sync_dir, sync_file_barrier,
-    touch_nofollow,
+use std::{
+    fs::{self, Metadata},
+    io::Write as _,
+    path::{Path, PathBuf},
+    time::UNIX_EPOCH,
 };
 
-use crate::entry::{BLOB_ENTRY_MAX_BYTES, RawBlobEntry, RawEntry};
-use crate::store::{BLOBS, ENTRIES, Inner, LOCKS, TEMPORARY_SUFFIX};
-use crate::{Cached, Error, Key, Lookup, Validated};
+use serde::de::DeserializeOwned;
+use tempfile::Builder;
+use unixd_os::{
+    clock::{duration_to_millis, system_time_from_ms},
+    private::{
+        ensure_private_dir, read_private_file, remove_if_present, sync_dir, sync_file_barrier,
+        touch_nofollow,
+    },
+};
+
+use crate::{
+    Cached, Error, Key, Lookup, Validated, Validator,
+    entry::{BLOB_ENTRY_MAX_BYTES, RawBlobEntry, RawEntry},
+    store::{BLOBS, ENTRIES, Inner, LOCKS, TEMPORARY_SUFFIX},
+};
 
 #[derive(Clone, Copy)]
 pub(crate) enum ReadMode {
@@ -20,26 +27,24 @@ pub(crate) enum ReadMode {
     Locked,
 }
 
+enum EntryCheck {
+    Valid,
+    Miss,
+    Discard,
+}
+
+enum EntryOutcome<T> {
+    Hit(Lookup<T>),
+    Miss,
+    Discard,
+}
+
 pub(crate) fn read<T: DeserializeOwned>(
     inner: &Inner,
     key: &Key,
     mode: ReadMode,
 ) -> Result<Lookup<T>, Error> {
-    match read_validated::<T>(inner, key, mode)? {
-        Lookup::Miss => Ok(Lookup::Miss),
-        Lookup::Fresh(cached) => Ok(Lookup::Fresh(Cached {
-            value: cached.value.value,
-            stored_at_ms: cached.stored_at_ms,
-            age_ms: cached.age_ms,
-            source: cached.source,
-        })),
-        Lookup::Stale(cached) => Ok(Lookup::Stale(Cached {
-            value: cached.value.value,
-            stored_at_ms: cached.stored_at_ms,
-            age_ms: cached.age_ms,
-            source: cached.source,
-        })),
-    }
+    read_entry(inner, key, mode, |value, _| value)
 }
 
 pub(crate) fn read_validated<T: DeserializeOwned>(
@@ -47,56 +52,100 @@ pub(crate) fn read_validated<T: DeserializeOwned>(
     key: &Key,
     mode: ReadMode,
 ) -> Result<Lookup<Validated<T>>, Error> {
+    read_entry(inner, key, mode, |value, validator| Validated {
+        value,
+        validator,
+    })
+}
+
+fn read_entry<T: DeserializeOwned, U>(
+    inner: &Inner,
+    key: &Key,
+    mode: ReadMode,
+    wrap: impl FnOnce(T, Option<Validator>) -> U,
+) -> Result<Lookup<U>, Error> {
     ensure_private_dir(&inner.root.join(ENTRIES))?;
     let path = entry_path(inner, key.digest());
     let read_limit = inner.limits.max_entry_bytes.max(BLOB_ENTRY_MAX_BYTES);
     let Some((bytes, metadata)) = read_private_file(&path, read_limit)? else {
         return Ok(discard(&path, mode));
     };
-    let Ok(entry) = serde_json::from_slice::<RawEntry<'_>>(&bytes) else {
-        // Blob sidecars and JSON entries share `entries/<digest>.json`; probing
-        // one record type with the other reader must return Miss without
-        // deleting it.
-        if serde_json::from_slice::<RawBlobEntry<'_>>(&bytes).is_ok() {
-            return Ok(Lookup::Miss);
+    match decode_entry(inner, key, &bytes, &metadata, &path, wrap) {
+        EntryOutcome::Hit(lookup) => Ok(lookup),
+        EntryOutcome::Miss => Ok(Lookup::Miss),
+        EntryOutcome::Discard => Ok(discard(&path, mode)),
+    }
+}
+
+fn decode_entry<T: DeserializeOwned, U>(
+    inner: &Inner,
+    key: &Key,
+    bytes: &[u8],
+    metadata: &Metadata,
+    path: &Path,
+    wrap: impl FnOnce(T, Option<Validator>) -> U,
+) -> EntryOutcome<U> {
+    let entry = match serde_json::from_slice::<RawEntry<'_>>(bytes) {
+        Ok(entry) => entry,
+        Err(_) if serde_json::from_slice::<RawBlobEntry<'_>>(bytes).is_ok() => {
+            // Blob sidecars and JSON entries share `entries/<digest>.json`;
+            // probing one record type with the other reader must return Miss
+            // without deleting it.
+            return EntryOutcome::Miss;
         }
-        return Ok(discard(&path, mode));
+        Err(_) => return EntryOutcome::Discard,
     };
-    if metadata.len() > inner.limits.max_entry_bytes {
-        return Ok(discard(&path, mode));
-    }
-    if entry.schema > inner.schema {
-        return Ok(Lookup::Miss);
-    }
-    if !entry.consistent() || entry.digest != key.digest() || entry.namespace != key.namespace() {
-        return Ok(discard(&path, mode));
-    }
     let now = inner.clock.now_ms();
-    if now > entry.stale_until_ms {
-        return Ok(discard(&path, mode));
+    match validate_raw_entry(&entry, inner, key, metadata.len(), now) {
+        EntryCheck::Miss => EntryOutcome::Miss,
+        EntryCheck::Discard => EntryOutcome::Discard,
+        EntryCheck::Valid => {
+            serde_json::from_str::<T>(entry.value.get()).map_or(EntryOutcome::Discard, |value| {
+                if now.saturating_sub(modified_ms(metadata))
+                    > duration_to_millis(inner.limits.touch_after)
+                {
+                    let _ = touch_nofollow(path, system_time_from_ms(now));
+                }
+                let cached = Cached {
+                    value: wrap(value, entry.validator),
+                    stored_at_ms: entry.stored_at_ms,
+                    age_ms: now.saturating_sub(entry.stored_at_ms),
+                    source: entry.source,
+                };
+                EntryOutcome::Hit(
+                    if entry.schema == inner.schema && now <= entry.fresh_until_ms {
+                        Lookup::Fresh(cached)
+                    } else {
+                        Lookup::Stale(cached)
+                    },
+                )
+            })
+        }
     }
-    let Ok(value) = serde_json::from_str::<T>(entry.value.get()) else {
-        return Ok(discard(&path, mode));
-    };
-    if now.saturating_sub(modified_ms(&metadata)) > duration_to_millis(inner.limits.touch_after) {
-        let _ = touch_nofollow(&path, system_time_from_ms(now));
+}
+
+fn validate_raw_entry(
+    entry: &RawEntry<'_>,
+    inner: &Inner,
+    key: &Key,
+    file_len: u64,
+    now: u64,
+) -> EntryCheck {
+    match (
+        file_len > inner.limits.max_entry_bytes,
+        entry.schema > inner.schema,
+    ) {
+        (false, true) => EntryCheck::Miss,
+        (false, false)
+            if entry.consistent()
+                && entry.digest == key.digest()
+                && entry.namespace == key.namespace()
+                && now <= entry.stale_until_ms =>
+        {
+            EntryCheck::Valid
+        }
+        (true, _) | (false, false) => EntryCheck::Discard,
     }
-    let cached = Cached {
-        value: Validated {
-            value,
-            validator: entry.validator,
-        },
-        stored_at_ms: entry.stored_at_ms,
-        age_ms: now.saturating_sub(entry.stored_at_ms),
-        source: entry.source,
-    };
-    Ok(
-        if entry.schema == inner.schema && now <= entry.fresh_until_ms {
-            Lookup::Fresh(cached)
-        } else {
-            Lookup::Stale(cached)
-        },
-    )
 }
 
 pub(crate) fn discard<T>(path: &Path, mode: ReadMode) -> Lookup<T> {
@@ -109,7 +158,7 @@ pub(crate) fn discard<T>(path: &Path, mode: ReadMode) -> Lookup<T> {
 pub(crate) fn write_atomic(inner: &Inner, digest: &str, bytes: &[u8]) -> Result<(), Error> {
     let entries = inner.root.join(ENTRIES);
     ensure_private_dir(&entries)?;
-    let mut file = tempfile::Builder::new()
+    let mut file = Builder::new()
         .prefix(&format!(".{digest}."))
         .suffix(TEMPORARY_SUFFIX)
         .tempfile_in(&entries)

@@ -26,15 +26,20 @@
 //! ```
 //!
 //! ## Cargo features
+// Inner attribute cannot follow a `use` import.
+// ast-grep-ignore: no-stuttering-call
 #![doc = document_features::document_features!()]
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
 pub mod keystore;
 
-use std::collections::HashMap;
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
-use std::{fmt, io, thread};
+use std::{
+    collections::HashMap,
+    fmt, io,
+    sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError},
+    thread,
+    time::Duration,
+};
 
 pub use keystore::{CredentialsDir, DEFAULT_MAX_SECRET_BYTES, Keystore, KeystoreError};
 #[doc(no_inline)]
@@ -43,10 +48,9 @@ pub use secrecy::ExposeSecret;
 pub use secrecy::SecretBox;
 #[doc(no_inline)]
 pub use secrecy::zeroize::Zeroize;
-use unixd_os::clock::duration_to_millis;
 #[doc(no_inline)]
 pub use unixd_os::clock::{Clock, ManualClock, SystemClock};
-use unixd_os::hardening::harden_process;
+use unixd_os::{clock::duration_to_millis, hardening::harden_process};
 
 /// Monotonic invalidation epoch returned by [`SecretStore::epoch`] and passed
 /// to [`SecretStore::put_if_current`] to prevent stale foreground writes from
@@ -274,6 +278,7 @@ impl<S: Zeroize, C: Clock> SecretStore<S, C> {
                 max_age_ms: duration_to_millis(max_age),
             },
         );
+        drop(state);
         if was_empty {
             self.inner.changed.notify_one();
         }
@@ -326,6 +331,7 @@ impl<S: Zeroize, C: Clock> SecretStore<S, C> {
                 max_age_ms: duration_to_millis(max_age),
             },
         );
+        drop(state);
         if was_empty {
             self.inner.changed.notify_one();
         }
@@ -342,11 +348,14 @@ impl<S: Zeroize, C: Clock> SecretStore<S, C> {
                 let epoch = state.bump_epoch();
                 state.secrets.remove(key);
                 state.record_key_clear(key.to_owned(), epoch);
+                drop(state);
                 return None;
             }
             let held = state.secrets.get_mut(key)?;
             held.read_ms = now_ms;
-            Arc::clone(&held.secret)
+            let secret = Arc::clone(&held.secret);
+            drop(state);
+            secret
         };
         Some(read(secret.expose_secret()))
     }
@@ -422,12 +431,12 @@ impl<S: Zeroize, C: Clock> Drop for SecretStore<S, C> {
             state.secrets.clear();
         }
         self.inner.changed.notify_all();
-        if let Some(handle) = self
+        let handle = self
             .sweeper
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .take()
-        {
+            .take();
+        if let Some(handle) = handle {
             let _ = handle.join();
         }
     }

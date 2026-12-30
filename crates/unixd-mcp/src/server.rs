@@ -3,25 +3,37 @@
 
 mod dispatch;
 
-use std::collections::HashMap;
-use std::mem::DropGuard;
-use std::os::fd::AsFd as _;
-use std::os::unix::net::UnixListener;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex, PoisonError};
-use std::time::{Duration, Instant};
-use std::{fmt, io, thread};
+use std::{
+    collections::HashMap,
+    fmt,
+    io::{self, ErrorKind},
+    mem::DropGuard,
+    os::{fd::AsFd as _, unix::net::UnixListener},
+    sync::{Arc, Mutex, PoisonError},
+    thread::Builder as ThreadBuilder,
+    time::{Duration, Instant},
+};
 
+use bok::With;
 use dispatch::handle_connection;
 use serde_json::Value;
-use unixd_os::activity::ActivityTransaction;
-use unixd_os::events::{Event, EventKind, Interest, Poller, Token};
-use unixd_os::identity::{PeerIdentity, PeerPolicy, authorize_peer};
-use unixd_os::shutdown::Shutdown;
+use unixd_os::{
+    activity::ActivityTransaction,
+    events::{Event, EventKind, Interest, Poller, Token},
+    identity::{PeerIdentity, PeerPolicy, authorize_peer},
+    shutdown::Shutdown,
+};
 
-use crate::http::io_util::{attach_shutdown_poller, compute_idle_wait};
-use crate::http::{HttpResponse, SseEvent, write_http_response_timed};
-use crate::limits::HttpLimits;
+use crate::{
+    http::{
+        HttpResponse, SseEvent,
+        io_util::{
+            ActiveRequests, attach_active_requests, attach_shutdown_poller, compute_idle_wait,
+        },
+        write_http_response_timed,
+    },
+    limits::HttpLimits,
+};
 
 /// HTTP header carrying the MCP session identifier across Streamable HTTP
 /// requests.
@@ -38,6 +50,7 @@ pub const DEFAULT_SESSION_TTL: Duration = Duration::from_secs(3600);
 const LISTENER_TOKEN: Token = Token::new(1);
 const SHUTDOWN_TOKEN: Token = Token::new(2);
 const PRESSURE_TOKEN: Token = Token::new(3);
+const DRAIN_WAKE_TOKEN: Token = Token::new(4);
 
 /// Reply returned by [`McpHandler::handle_message`] for one JSON-RPC message.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -81,14 +94,17 @@ pub trait McpHandler: Send + Sync + 'static {
 }
 
 /// Configuration for [`McpUdsServer`].
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, With)]
+#[bok(const)]
 pub struct McpServerConfig {
     /// Peer authorization policy verified before reading a single byte.
+    #[bok(with(no_const))]
     pub peer_policy: PeerPolicy,
     /// HTTP header/body caps, phase deadlines, idle exit, and drain bounds.
     pub limits: HttpLimits,
     /// Whether macOS `EVFILT_MEMORYSTATUS` pressure notifications trigger
     /// [`unixd_os::memory::reclaim`]. Defaults to `true`.
+    #[bok(with(rename = "pressure_reclaim"))]
     pub reclaim_on_pressure: bool,
     /// Maximum tracked MCP sessions before evicting the stalest entry
     /// (defaults to `1024`; `0` disables the cap).
@@ -118,41 +134,6 @@ impl McpServerConfig {
             session_ttl: DEFAULT_SESSION_TTL,
         }
     }
-
-    /// Overrides the Unix socket [`PeerPolicy`].
-    #[must_use]
-    pub fn with_peer_policy(mut self, policy: PeerPolicy) -> Self {
-        self.peer_policy = policy;
-        self
-    }
-
-    /// Overrides [`HttpLimits`].
-    #[must_use]
-    pub const fn with_limits(mut self, limits: HttpLimits) -> Self {
-        self.limits = limits;
-        self
-    }
-
-    /// Disables macOS memory-pressure reclamation registration.
-    #[must_use]
-    pub const fn without_pressure_reclaim(mut self) -> Self {
-        self.reclaim_on_pressure = false;
-        self
-    }
-
-    /// Overrides the maximum tracked MCP sessions (`0` disables the cap).
-    #[must_use]
-    pub const fn with_max_sessions(mut self, max: usize) -> Self {
-        self.max_sessions = max;
-        self
-    }
-
-    /// Overrides the idle session TTL (`Duration::ZERO` disables expiry).
-    #[must_use]
-    pub const fn with_session_ttl(mut self, ttl: Duration) -> Self {
-        self.session_ttl = ttl;
-        self
-    }
 }
 
 /// Zero-Tokio Streamable HTTP/1.1 + SSE MCP server over a private `0600` Unix
@@ -174,9 +155,7 @@ pub(super) struct ServerShared<H: McpHandler> {
     pub(super) handler: Arc<H>,
     pub(super) config: McpServerConfig,
     sessions: Mutex<HashMap<String, Instant>>,
-    in_flight: AtomicUsize,
-    drain_mu: Mutex<()>,
-    drain_cv: Condvar,
+    active: ActiveRequests,
 }
 
 impl<H: McpHandler> ServerShared<H> {
@@ -186,15 +165,18 @@ impl<H: McpHandler> ServerShared<H> {
         let expired = {
             let mut map = self.sessions.lock().unwrap_or_else(PoisonError::into_inner);
             let Some(last_seen) = map.get_mut(sid) else {
+                drop(map);
                 return false;
             };
-            if !ttl.is_zero() && now.saturating_duration_since(*last_seen) >= ttl {
+            let is_expired = if !ttl.is_zero() && now.saturating_duration_since(*last_seen) >= ttl {
                 map.remove(sid);
                 true
             } else {
                 *last_seen = now;
                 false
-            }
+            };
+            drop(map);
+            is_expired
         };
         if expired {
             self.handler.on_session_closed(sid);
@@ -247,49 +229,16 @@ impl<H: McpHandler> ServerShared<H> {
     }
 
     fn enter_request(&self) -> bool {
-        let cap = self.config.limits.max_concurrent_connections;
-        loop {
-            let current = self.in_flight.load(Ordering::Acquire);
-            if cap > 0 && current >= cap {
-                return false;
-            }
-            if self
-                .in_flight
-                .compare_exchange(current, current + 1, Ordering::AcqRel, Ordering::Acquire)
-                .is_ok()
-            {
-                return true;
-            }
-        }
+        self.active
+            .enter(self.config.limits.max_concurrent_connections)
     }
 
     fn leave_request(&self) {
-        let prev = self.in_flight.fetch_sub(1, Ordering::AcqRel);
-        if prev == 1 {
-            let _guard = self.drain_mu.lock().unwrap_or_else(PoisonError::into_inner);
-            self.drain_cv.notify_all();
-        }
+        self.active.leave();
     }
 
     fn wait_drained(&self, timeout: Duration) {
-        if timeout.is_zero() || self.in_flight.load(Ordering::Acquire) == 0 {
-            return;
-        }
-        let deadline = Instant::now() + timeout;
-        let mut guard = self.drain_mu.lock().unwrap_or_else(PoisonError::into_inner);
-        while self.in_flight.load(Ordering::Acquire) > 0 {
-            let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
-                break;
-            };
-            if remaining.is_zero() {
-                break;
-            }
-            let (next, _) = self
-                .drain_cv
-                .wait_timeout(guard, remaining)
-                .unwrap_or_else(PoisonError::into_inner);
-            guard = next;
-        }
+        self.active.wait_drained(timeout);
     }
 }
 
@@ -321,6 +270,7 @@ impl<H: McpHandler> McpUdsServer<H> {
         let mut poller = Poller::new()?;
         poller.register(listener.as_fd(), LISTENER_TOKEN, Interest::READ)?;
         let _shutdown_watcher = attach_shutdown_poller(&mut poller, shutdown, SHUTDOWN_TOKEN)?;
+        let (active, mut drain_watcher) = attach_active_requests(&mut poller, DRAIN_WAKE_TOKEN)?;
         if self.config.reclaim_on_pressure {
             let _ = poller.watch_memory_pressure(PRESSURE_TOKEN);
         }
@@ -331,9 +281,7 @@ impl<H: McpHandler> McpUdsServer<H> {
             handler: Arc::clone(&self.handler),
             config: self.config.clone(),
             sessions: Mutex::new(HashMap::new()),
-            in_flight: AtomicUsize::new(0),
-            drain_mu: Mutex::new(()),
-            drain_cv: Condvar::new(),
+            active,
         });
 
         let mut events: Vec<Event> = Vec::with_capacity(32);
@@ -341,7 +289,7 @@ impl<H: McpHandler> McpUdsServer<H> {
         let idle = self.config.limits.idle_timeout;
 
         while !shutdown.is_requested() {
-            let wait_for = compute_idle_wait(idle, last_activity, &shared.in_flight);
+            let wait_for = compute_idle_wait(idle, last_activity, &shared.active);
             if wait_for == Some(Duration::ZERO) {
                 break;
             }
@@ -352,14 +300,17 @@ impl<H: McpHandler> McpUdsServer<H> {
                     shared.wait_drained(self.config.limits.drain_timeout);
                     return Ok(());
                 }
-                if event.token == LISTENER_TOKEN
+                if event.token == DRAIN_WAKE_TOKEN {
+                    drain_watcher.drain();
+                    last_activity = Instant::now();
+                } else if event.token == LISTENER_TOKEN
                     && matches!(event.kind, EventKind::Io(_))
                     && accept_ready(listener, &shared)
                 {
                     last_activity = Instant::now();
                 }
             }
-            if shared.in_flight.load(Ordering::Acquire) > 0 {
+            if shared.active.in_flight() > 0 {
                 last_activity = Instant::now();
             }
         }
@@ -390,7 +341,7 @@ fn accept_ready<H: McpHandler>(listener: &UnixListener, shared: &Arc<ServerShare
                     continue;
                 }
                 let state = Arc::clone(shared);
-                if thread::Builder::new()
+                if ThreadBuilder::new()
                     .name("unixd-mcp-req".to_owned())
                     .spawn(move || {
                         let _activity = ActivityTransaction::begin();
@@ -404,8 +355,8 @@ fn accept_ready<H: McpHandler>(listener: &UnixListener, shared: &Arc<ServerShare
                     shared.leave_request();
                 }
             }
-            Err(error) if error.kind() == io::ErrorKind::WouldBlock => return accepted_any,
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) if error.kind() == ErrorKind::WouldBlock => return accepted_any,
+            Err(error) if error.kind() == ErrorKind::Interrupted => {}
             Err(_) => return accepted_any,
         }
     }

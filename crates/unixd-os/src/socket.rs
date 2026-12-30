@@ -2,27 +2,35 @@
 //! without process-wide `umask` mutation, plus host listen backlog,
 //! activated-socket verification, stale-socket probing, and timed connect.
 
-use std::ffi::OsStr;
-use std::fs;
-use std::io::{self, ErrorKind};
-use std::os::fd::OwnedFd;
-use std::os::unix::fs::{FileTypeExt as _, MetadataExt as _, PermissionsExt as _};
-use std::os::unix::net::{UnixListener, UnixStream};
-use std::path::Path;
-use std::time::Duration;
+use std::{
+    ffi::OsStr,
+    fs,
+    io::{self, Error as IoError, ErrorKind},
+    os::{
+        fd::OwnedFd,
+        unix::{
+            fs::{FileTypeExt as _, MetadataExt as _, PermissionsExt as _},
+            net::{UnixListener, UnixStream},
+        },
+    },
+    path::Path,
+    time::Duration,
+};
 
 #[cfg(target_os = "macos")]
 use rustix::fs::chmodat;
 #[cfg(target_os = "linux")]
 use rustix::fs::fchmod;
-use rustix::fs::{AtFlags, FileType, Mode, OFlags, fstat, lstat, open, statat, unlinkat};
-use rustix::io::Errno;
-use rustix::net::sockopt::{self, Timeout};
-use rustix::net::{self, AddressFamily, SocketAddrUnix, SocketType};
+use rustix::{
+    fs::{AtFlags, FileType, Mode, OFlags, fstat, lstat, open, statat, unlinkat},
+    io::Errno,
+    net::{
+        self, AddressFamily, SocketAddrUnix, SocketType,
+        sockopt::{self, Timeout},
+    },
+};
 
-use crate::identity::own_uid;
-use crate::private::PathError;
-use crate::runtime::MAX_SOCKET_PATH;
+use crate::{identity::own_uid, private::PathError, runtime::MAX_SOCKET_PATH};
 
 /// Validates that `path` fits inside the platform `sun_path` limit
 /// ([`MAX_SOCKET_PATH`]).
@@ -32,7 +40,7 @@ use crate::runtime::MAX_SOCKET_PATH;
 /// Returns `io::ErrorKind::InvalidInput` if `path` exceeds [`MAX_SOCKET_PATH`].
 pub fn check_socket_path(path: &Path) -> io::Result<()> {
     if path.as_os_str().len() > MAX_SOCKET_PATH {
-        return Err(io::Error::new(
+        return Err(IoError::new(
             ErrorKind::InvalidInput,
             format!("socket path exceeds the {MAX_SOCKET_PATH}-byte platform limit"),
         ));
@@ -67,8 +75,10 @@ fn read_host_somaxconn() -> Option<i32> {
     reason = "macOS exposes kern.ipc.somaxconn only via sysctlbyname(3)"
 )]
 fn read_host_somaxconn() -> Option<i32> {
-    use std::ffi::{c_char, c_int, c_void};
-    use std::ptr;
+    use std::{
+        ffi::{c_char, c_int, c_void},
+        ptr,
+    };
 
     unsafe extern "C" {
         fn sysctlbyname(
@@ -156,12 +166,12 @@ pub fn bind_private_socket(path: &Path) -> Result<UnixListener, PathError> {
     check_socket_path(path)?;
     let (dir_fd, file_name) = open_private_parent(path)?;
     ensure_entry_absent(&dir_fd, file_name)?;
-    let addr = SocketAddrUnix::new(path).map_err(io::Error::from)?;
+    let addr = SocketAddrUnix::new(path).map_err(IoError::from)?;
     let socket = stream_socket()?;
     bind_socket_private(&socket, &addr, &dir_fd, file_name, path)?;
     verify_bound_socket(&dir_fd, file_name, path)?;
     drop(dir_fd);
-    net::listen(&socket, host_listen_backlog()).map_err(io::Error::from)?;
+    net::listen(&socket, host_listen_backlog()).map_err(IoError::from)?;
     let listener = UnixListener::from(socket);
     listener.set_nonblocking(true)?;
     #[cfg(feature = "tracing")]
@@ -172,7 +182,7 @@ pub fn bind_private_socket(path: &Path) -> Result<UnixListener, PathError> {
 fn ensure_entry_absent(dir_fd: &OwnedFd, file_name: &OsStr) -> Result<(), PathError> {
     match statat(dir_fd, file_name, AtFlags::SYMLINK_NOFOLLOW) {
         Err(Errno::NOENT) => Ok(()),
-        Ok(_) => Err(PathError::Io(io::Error::from(Errno::ADDRINUSE))),
+        Ok(_) => Err(PathError::Io(IoError::from(Errno::ADDRINUSE))),
         Err(other) => Err(map_path_errno(other)),
     }
 }
@@ -201,13 +211,13 @@ fn verify_bound_socket(dir_fd: &OwnedFd, file_name: &OsStr, path: &Path) -> Resu
 fn map_path_errno(errno: Errno) -> PathError {
     match errno {
         Errno::NOENT | Errno::NOTDIR | Errno::LOOP => PathError::UnsafePath,
-        other => PathError::Io(io::Error::from(other)),
+        other => PathError::Io(IoError::from(other)),
     }
 }
 
 fn open_private_parent(path: &Path) -> Result<(OwnedFd, &OsStr), PathError> {
     let file_name = path.file_name().ok_or_else(|| {
-        PathError::Io(io::Error::new(
+        PathError::Io(IoError::new(
             ErrorKind::InvalidInput,
             "socket path must name a file",
         ))
@@ -219,9 +229,9 @@ fn open_private_parent(path: &Path) -> Result<(OwnedFd, &OsStr), PathError> {
     let dir_flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
     let dir_fd = open(parent, dir_flags, Mode::empty()).map_err(|errno| match errno {
         Errno::LOOP | Errno::NOTDIR => PathError::UnsafePath,
-        other => PathError::Io(io::Error::from(other)),
+        other => PathError::Io(IoError::from(other)),
     })?;
-    let stat = fstat(&dir_fd).map_err(io::Error::from)?;
+    let stat = fstat(&dir_fd).map_err(IoError::from)?;
     let is_private = stat.st_uid == own_uid()
         && !Mode::from_raw_mode(stat.st_mode).intersects(Mode::RWXG | Mode::RWXO);
     is_private
@@ -237,8 +247,8 @@ fn bind_socket_private(
     _file_name: &OsStr,
     _path: &Path,
 ) -> Result<(), PathError> {
-    fchmod(socket, Mode::RUSR | Mode::WUSR).map_err(io::Error::from)?;
-    net::bind(socket, addr).map_err(io::Error::from)?;
+    fchmod(socket, Mode::RUSR | Mode::WUSR).map_err(IoError::from)?;
+    net::bind(socket, addr).map_err(IoError::from)?;
     Ok(())
 }
 
@@ -250,7 +260,7 @@ fn bind_socket_private(
     file_name: &OsStr,
     path: &Path,
 ) -> Result<(), PathError> {
-    net::bind(socket, addr).map_err(io::Error::from)?;
+    net::bind(socket, addr).map_err(IoError::from)?;
     verify_bound_entry(dir_fd, file_name, path)?;
     if let Err(err) = chmodat(
         dir_fd,

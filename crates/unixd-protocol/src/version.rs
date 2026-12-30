@@ -1,6 +1,6 @@
 //! Monotonic protocol versions and inclusive compatibility ranges.
 
-use std::{error, fmt};
+use std::{error::Error, fmt};
 
 use serde::{Deserialize, Serialize};
 
@@ -48,7 +48,7 @@ impl fmt::Display for InvalidRangeError {
     }
 }
 
-impl error::Error for InvalidRangeError {}
+impl Error for InvalidRangeError {}
 
 /// Inclusive range of protocol versions a daemon accepts (`min..=max`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]

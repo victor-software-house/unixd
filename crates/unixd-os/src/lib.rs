@@ -8,8 +8,10 @@
 //! ## Quick start
 //!
 //! ```no_run
-//! use unixd_os::runtime::{RuntimeDir, SocketKey};
-//! use unixd_os::shutdown::Shutdown;
+//! use unixd_os::{
+//!     runtime::{RuntimeDir, SocketKey},
+//!     shutdown::Shutdown,
+//! };
 //!
 //! let dir = RuntimeDir::from_process("my-daemon");
 //! let key = SocketKey::builder().part("profile", "work").build();
@@ -51,6 +53,8 @@
 //!   activated-socket verification, stale probing, and timed connect.
 //!
 //! ## Cargo features
+// Inner attribute cannot follow a `use` import.
+// ast-grep-ignore: no-stuttering-call
 #![doc = document_features::document_features!()]
 #![cfg_attr(docsrs, feature(doc_cfg))]
 

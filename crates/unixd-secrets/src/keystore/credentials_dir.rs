@@ -1,15 +1,18 @@
 //! Read-only credential store backed by a `systemd` `$CREDENTIALS_DIRECTORY`
 //! folder with `O_NOFOLLOW` symlink rejection and bounded reads.
 
-use std::env;
-use std::fs::File;
-use std::io::{self, Read as _};
-use std::path::{Path, PathBuf};
+use std::{
+    env,
+    fs::File,
+    io::{Error as IoError, Read as _},
+    path::{Path, PathBuf},
+};
 
-use rustix::fs::{Mode, OFlags, open};
-use rustix::io::Errno;
-use secrecy::SecretBox;
-use secrecy::zeroize::Zeroize as _;
+use rustix::{
+    fs::{Mode, OFlags, open},
+    io::Errno,
+};
+use secrecy::{SecretBox, zeroize::Zeroize as _};
 
 use super::{DEFAULT_MAX_SECRET_BYTES, Keystore, KeystoreError, validate_service_account};
 
@@ -86,7 +89,7 @@ impl Keystore for CredentialsDir {
                     "credential entry must not be a symlink",
                 ));
             }
-            Err(err) => return Err(KeystoreError::Io(io::Error::from(err))),
+            Err(err) => return Err(KeystoreError::Io(IoError::from(err))),
         };
         let mut file = File::from(fd);
         let meta = file.metadata()?;
@@ -108,11 +111,19 @@ impl Keystore for CredentialsDir {
                 });
             }
         } else {
+            #[expect(
+                clippy::verbose_file_reads,
+                reason = "reads from already-opened O_NOFOLLOW handle to avoid TOCTOU path reopen"
+            )]
             file.read_to_end(&mut buf)?;
         }
         let mut text = match String::from_utf8(buf) {
             Ok(text) => text,
             Err(err) => {
+                #[expect(
+                    clippy::collection_is_never_read,
+                    reason = "buffer is zeroized in place before drop to scrub invalid UTF-8 secret bytes"
+                )]
                 let mut raw = err.into_bytes();
                 raw.zeroize();
                 return Err(KeystoreError::InvalidUtf8);

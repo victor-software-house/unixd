@@ -1,9 +1,11 @@
 //! Content-addressed binary blobs, adaptive compression, zero-rewrite
 //! revalidation, and unified blob garbage collection.
 
-use std::io::{Cursor, Read as _};
-use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::{
+    io::{Cursor, Read as _},
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 use rstest::rstest;
 use unixd_cache::{

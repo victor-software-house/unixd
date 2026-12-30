@@ -2,10 +2,12 @@
 //! addresses, strict `Host` and `Origin` checks, constant-time bearer header
 //! parsing, percent-decoded tool names, and symlink-safe runtime containment.
 
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-use std::path::{Path, PathBuf};
-use std::str::FromStr;
-use std::{env, fmt, fs};
+use std::{
+    env, fmt, fs,
+    net::{IpAddr, Ipv4Addr, SocketAddr},
+    path::{Path, PathBuf},
+    str::FromStr,
+};
 
 use super::RouterError;
 
@@ -52,17 +54,14 @@ impl TryFrom<&str> for ToolName {
 /// Validates whether `value` satisfies `^[a-z0-9][a-z0-9_-]{0,63}$`.
 #[must_use]
 pub fn is_valid_tool_name(value: &str) -> bool {
-    let bytes = value.as_bytes();
-    if bytes.is_empty() || bytes.len() > 64 {
+    let Some((&first, rest)) = value.as_bytes().split_first() else {
         return false;
-    }
-    let first = bytes[0];
-    if !matches!(first, b'a'..=b'z' | b'0'..=b'9') {
-        return false;
-    }
-    bytes[1..]
-        .iter()
-        .all(|byte| matches!(byte, b'a'..=b'z' | b'0'..=b'9' | b'_' | b'-'))
+    };
+    value.len() <= 64
+        && matches!(first, b'a'..=b'z' | b'0'..=b'9')
+        && rest
+            .iter()
+            .all(|byte| matches!(byte, b'a'..=b'z' | b'0'..=b'9' | b'_' | b'-'))
 }
 
 /// Parses a `--listen` / `UNIXD_MCP_LISTEN` bind address and rejects any
@@ -100,23 +99,17 @@ pub fn listen_addr_from_env() -> Result<SocketAddr, RouterError> {
 /// socket address (`127.0.0.1:<port>` or `[::1]:<port>`) or `localhost:<port>`.
 #[must_use]
 pub fn validate_host_header(host: Option<&str>, bound: SocketAddr) -> bool {
-    let Some(raw) = host else {
-        return false;
-    };
-    let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed.bytes().any(|b| b.is_ascii_whitespace()) {
-        return false;
-    }
-    let port = bound.port();
-    let expected_literal = match bound.ip() {
-        IpAddr::V4(v4) => format!("{v4}:{port}"),
-        IpAddr::V6(v6) => format!("[{v6}]:{port}"),
-    };
-    if trimmed.eq_ignore_ascii_case(&expected_literal) {
-        return true;
-    }
-    let expected_localhost = format!("localhost:{port}");
-    trimmed.eq_ignore_ascii_case(&expected_localhost)
+    host.map(str::trim)
+        .filter(|trimmed| !trimmed.is_empty() && !trimmed.bytes().any(|b| b.is_ascii_whitespace()))
+        .is_some_and(|trimmed| {
+            let port = bound.port();
+            let expected_literal = match bound.ip() {
+                IpAddr::V4(v4) => format!("{v4}:{port}"),
+                IpAddr::V6(v6) => format!("[{v6}]:{port}"),
+            };
+            trimmed.eq_ignore_ascii_case(&expected_literal)
+                || trimmed.eq_ignore_ascii_case(&format!("localhost:{port}"))
+        })
 }
 
 /// Validates the optional HTTP `Origin` header against `allowed_origins`.
@@ -165,31 +158,26 @@ pub fn decode_mcp_tool_path(target: &str) -> Result<ToolName, RouterError> {
 }
 
 fn percent_decode(input: &str) -> Result<String, RouterError> {
-    let bytes = input.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut idx = 0_usize;
-    while idx < bytes.len() {
-        if bytes[idx] == b'%' {
-            if idx + 2 >= bytes.len() {
-                return Err(RouterError::InvalidToolName(input.to_owned()));
-            }
-            let Some(hi) = hex_digit(bytes[idx + 1]) else {
-                return Err(RouterError::InvalidToolName(input.to_owned()));
+    let invalid = || RouterError::InvalidToolName(input.to_owned());
+    let mut rest = input.as_bytes();
+    let mut out = Vec::with_capacity(rest.len());
+    while let Some((&byte, tail)) = rest.split_first() {
+        if byte == b'%' {
+            let decoded = match tail {
+                [hi_byte, lo_byte, after @ ..] => hex_digit(*hi_byte)
+                    .zip(hex_digit(*lo_byte))
+                    .map(|(hi, lo)| ((hi << 4) | lo, after)),
+                _ => None,
             };
-            let Some(lo) = hex_digit(bytes[idx + 2]) else {
-                return Err(RouterError::InvalidToolName(input.to_owned()));
-            };
-            out.push((hi << 4) | lo);
-            idx += 3;
+            let (value, after) = decoded.ok_or_else(invalid)?;
+            out.push(value);
+            rest = after;
         } else {
-            out.push(bytes[idx]);
-            idx += 1;
+            out.push(byte);
+            rest = tail;
         }
     }
-    let Ok(text) = String::from_utf8(out) else {
-        return Err(RouterError::InvalidToolName(input.to_owned()));
-    };
-    Ok(text)
+    String::from_utf8(out).ok().ok_or_else(invalid)
 }
 
 const fn hex_digit(byte: u8) -> Option<u8> {
@@ -216,22 +204,15 @@ pub(crate) fn resolve_tool_socket_path(
     let Ok(dir_meta) = fs::symlink_metadata(&tool_dir) else {
         return Ok(None);
     };
-    if dir_meta.file_type().is_symlink() || !dir_meta.file_type().is_dir() {
-        return Err(RouterError::PathEscape);
+    let canonical_dir = (!dir_meta.file_type().is_symlink() && dir_meta.file_type().is_dir())
+        .then(|| fs::canonicalize(&tool_dir).ok())
+        .flatten()
+        .filter(|dir| dir.starts_with(canonical_root))
+        .ok_or(RouterError::PathEscape)?;
+    let socket_path = canonical_dir.join(format!("{}{socket_suffix}", tool.as_str()));
+    match fs::symlink_metadata(&socket_path) {
+        Ok(sock_meta) if sock_meta.file_type().is_symlink() => Err(RouterError::PathEscape),
+        Ok(_) => Ok(Some(socket_path)),
+        Err(_) => Ok(None),
     }
-    let Ok(canonical_dir) = fs::canonicalize(&tool_dir) else {
-        return Err(RouterError::PathEscape);
-    };
-    if !canonical_dir.starts_with(canonical_root) {
-        return Err(RouterError::PathEscape);
-    }
-    let socket_name = format!("{}{socket_suffix}", tool.as_str());
-    let socket_path = canonical_dir.join(socket_name);
-    let Ok(sock_meta) = fs::symlink_metadata(&socket_path) else {
-        return Ok(None);
-    };
-    if sock_meta.file_type().is_symlink() {
-        return Err(RouterError::PathEscape);
-    }
-    Ok(Some(socket_path))
 }

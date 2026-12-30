@@ -2,8 +2,7 @@
 //! (`launch_activate_socket` on macOS, `LISTEN_PID` / `LISTEN_FDS` /
 //! `LISTEN_FDNAMES` on Linux).
 
-use std::os::unix::net::UnixListener;
-use std::{error, fmt, io};
+use std::{error::Error, fmt, io, os::unix::net::UnixListener};
 
 use crate::private::PathError;
 
@@ -52,8 +51,8 @@ impl fmt::Display for ActivationError {
     }
 }
 
-impl error::Error for ActivationError {
-    fn source(&self) -> Option<&(dyn error::Error + 'static)> {
+impl Error for ActivationError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
             Self::Io(error) => Some(error),
             Self::NotActivated | Self::SocketNotFound(_) | Self::UnsafePath => None,
@@ -118,9 +117,9 @@ pub fn activate_named_sockets(names: &[&str]) -> Result<Vec<ActivatedSocket>, Ac
 ///
 /// Returns the same errors as [`activate_named_sockets`].
 pub fn activate_named_socket(name: &str) -> Result<UnixListener, ActivationError> {
-    let mut sockets = activate_named_sockets(&[name])?;
+    let sockets = activate_named_sockets(&[name])?;
     sockets
-        .drain(..)
+        .into_iter()
         .next()
         .map(|entry| entry.listener)
         .ok_or_else(|| ActivationError::SocketNotFound(name.to_owned()))
@@ -128,10 +127,15 @@ pub fn activate_named_socket(name: &str) -> Result<UnixListener, ActivationError
 
 #[cfg(target_os = "macos")]
 mod macos {
-    use std::ffi::{CString, c_char, c_int, c_void};
-    use std::os::fd::{FromRawFd as _, OwnedFd};
-    use std::os::unix::net::UnixListener;
-    use std::{io, ptr, slice};
+    use std::{
+        ffi::{CString, c_char, c_int, c_void},
+        io::{Error as IoError, ErrorKind},
+        os::{
+            fd::{FromRawFd as _, OwnedFd},
+            unix::net::UnixListener,
+        },
+        ptr, slice,
+    };
 
     use rustix::io::{Errno, FdFlags, fcntl_setfd};
 
@@ -177,7 +181,7 @@ mod macos {
                 return Err(ActivationError::SocketNotFound(name.to_owned()));
             }
             for fd in raw_fds {
-                fcntl_setfd(&fd, FdFlags::CLOEXEC).map_err(io::Error::from)?;
+                fcntl_setfd(&fd, FdFlags::CLOEXEC).map_err(IoError::from)?;
                 let listener = UnixListener::from(fd);
                 verify_activated_socket(&listener)?;
                 listener.set_nonblocking(true)?;
@@ -190,14 +194,25 @@ mod macos {
         Ok(adopted)
     }
 
+    fn check_launchd_status(rc: c_int, name: &str) -> Result<(), ActivationError> {
+        match rc {
+            0 => Ok(()),
+            code if code == Errno::SRCH.raw_os_error() => Err(ActivationError::NotActivated),
+            code if code == Errno::NOENT.raw_os_error() => {
+                Err(ActivationError::SocketNotFound(name.to_owned()))
+            }
+            code => Err(ActivationError::Io(IoError::from_raw_os_error(code))),
+        }
+    }
+
     #[expect(
         unsafe_code,
         reason = "macOS named socket activation uses libSystem launch_activate_socket(3)"
     )]
     fn fetch_launchd_fds(name: &str) -> Result<Vec<OwnedFd>, ActivationError> {
         let Ok(c_name) = CString::new(name) else {
-            return Err(ActivationError::Io(io::Error::new(
-                io::ErrorKind::InvalidInput,
+            return Err(ActivationError::Io(IoError::new(
+                ErrorKind::InvalidInput,
                 "socket name contains NUL byte",
             )));
         };
@@ -208,38 +223,38 @@ mod macos {
         let rc =
             unsafe { launch_activate_socket(c_name.as_ptr(), &raw mut fds_ptr, &raw mut count) };
         let _free_guard = MallocGuard(fds_ptr);
-        if rc != 0 {
-            if rc == Errno::SRCH.raw_os_error() {
-                return Err(ActivationError::NotActivated);
-            }
-            if rc == Errno::NOENT.raw_os_error() {
-                return Err(ActivationError::SocketNotFound(name.to_owned()));
-            }
-            return Err(ActivationError::Io(io::Error::from_raw_os_error(rc)));
-        }
+        check_launchd_status(rc, name)?;
         if count == 0 || fds_ptr.is_null() {
-            return Ok(Vec::new());
+            Ok(Vec::new())
+        } else {
+            // SAFETY: `launch_activate_socket` returned 0 and populated `count`
+            // readable `c_int` descriptors in `fds_ptr`.
+            let slice_fds = unsafe { slice::from_raw_parts(fds_ptr, count) };
+            let mut owned = Vec::with_capacity(slice_fds.len());
+            for &raw_fd in slice_fds {
+                // SAFETY: each descriptor returned by `launch_activate_socket`
+                // is newly owned by this process and not duplicated in the
+                // array.
+                let fd = unsafe { OwnedFd::from_raw_fd(raw_fd) };
+                owned.push(fd);
+            }
+            Ok(owned)
         }
-        // SAFETY: `launch_activate_socket` returned 0 and populated `count`
-        // readable `c_int` descriptors in `fds_ptr`.
-        let slice_fds = unsafe { slice::from_raw_parts(fds_ptr, count) };
-        let mut owned = Vec::with_capacity(slice_fds.len());
-        for &raw_fd in slice_fds {
-            // SAFETY: each descriptor returned by `launch_activate_socket` is
-            // newly owned by this process and not duplicated in the array.
-            let fd = unsafe { OwnedFd::from_raw_fd(raw_fd) };
-            owned.push(fd);
-        }
-        Ok(owned)
     }
 }
 
 #[cfg(target_os = "linux")]
 mod linux {
-    use std::os::fd::{FromRawFd as _, IntoRawFd as _, OwnedFd};
-    use std::os::unix::net::UnixListener;
-    use std::sync::{Mutex, PoisonError};
-    use std::{env, io, process};
+    use std::{
+        env,
+        io::{Error as IoError, ErrorKind},
+        os::{
+            fd::{FromRawFd as _, IntoRawFd as _, OwnedFd},
+            unix::net::UnixListener,
+        },
+        process,
+        sync::{Mutex, PoisonError},
+    };
 
     use rustix::io::{Errno, FdFlags, fcntl_setfd};
 
@@ -287,15 +302,12 @@ mod linux {
         }
         let mut adopted = Vec::with_capacity(names.len());
         for &wanted in names {
-            let mut index = 0;
-            while index < state.entries.len() {
-                if state.entries[index].0 == wanted {
-                    let (name, listener) = state.entries.remove(index);
-                    adopted.push(ActivatedSocket { name, listener });
-                } else {
-                    index += 1;
-                }
-            }
+            adopted.extend(
+                state
+                    .entries
+                    .extract_if(.., |(name, _)| name == wanted)
+                    .map(|(name, listener)| ActivatedSocket { name, listener }),
+            );
         }
         drop(guard);
         Ok(adopted)
@@ -330,32 +342,23 @@ mod linux {
             activated: false,
             entries: Vec::new(),
         };
-        let Some(pid_text) = raw_pid else {
+        let Some(count) = raw_pid
+            .and_then(|text| text.parse::<u32>().ok())
+            .filter(|&listen_pid| listen_pid == process::id())
+            .and(raw_fds)
+            .and_then(|text| text.parse::<usize>().ok())
+            .filter(|&count| count > 0)
+        else {
             return (empty(), None);
         };
-        let Ok(listen_pid) = pid_text.parse::<u32>() else {
-            return (empty(), None);
-        };
-        if listen_pid != process::id() {
-            return (empty(), None);
-        }
-        let Some(fds_text) = raw_fds else {
-            return (empty(), None);
-        };
-        let Ok(count) = fds_text.parse::<usize>() else {
-            return (empty(), None);
-        };
-        if count == 0 {
-            return (empty(), None);
-        }
 
         let mut raw_fds_list = Vec::with_capacity(count);
         for offset in 0..count {
             let Ok(offset_i32) = i32::try_from(offset) else {
                 return (
                     empty(),
-                    Some(ActivationError::Io(io::Error::new(
-                        io::ErrorKind::InvalidInput,
+                    Some(ActivationError::Io(IoError::new(
+                        ErrorKind::InvalidInput,
                         "LISTEN_FDS exceeds supported file descriptor range",
                     ))),
                 );
@@ -363,8 +366,8 @@ mod linux {
             let Some(raw_fd) = SD_LISTEN_FDS_START.checked_add(offset_i32) else {
                 return (
                     empty(),
-                    Some(ActivationError::Io(io::Error::new(
-                        io::ErrorKind::InvalidInput,
+                    Some(ActivationError::Io(IoError::new(
+                        ErrorKind::InvalidInput,
                         "LISTEN_FDS overflows file descriptor range",
                     ))),
                 );
@@ -390,7 +393,7 @@ mod linux {
             let owned = unsafe { OwnedFd::from_raw_fd(raw_fd) };
             if let Err(error) = fcntl_setfd(&owned, FdFlags::CLOEXEC) {
                 if first_error.is_none() {
-                    first_error = Some(ActivationError::Io(io::Error::from(error)));
+                    first_error = Some(ActivationError::Io(IoError::from(error)));
                 }
                 if error == Errno::BADF {
                     // Never drop an invalid fd number so we cannot later close

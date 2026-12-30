@@ -2,19 +2,24 @@
 //! (`launchd` / `systemd --user`) and hardened self-spawn behind verified
 //! kernel flocks.
 
-use std::io::Write as _;
-use std::os::fd::AsFd as _;
-use std::os::unix::net::UnixListener;
-use std::path::{Path, PathBuf};
-use std::{env, error, fmt, fs, io, path};
-
-use unixd_os::activation::{
-    ActivationError, DEFAULT_SOCKET_NAME, activate_named_socket, activate_named_sockets,
+use std::{
+    env,
+    error::Error,
+    fmt, fs,
+    io::{self, Error as IoError, ErrorKind, Write as _},
+    os::{fd::AsFd as _, unix::net::UnixListener},
+    path::{self, Path, PathBuf},
 };
-use unixd_os::hardening::{detach_session, raise_nofile_limit};
-use unixd_os::lock::{InstanceLock, LockError};
-use unixd_os::private::{PathError, ensure_private_dir};
-use unixd_os::socket::{SocketProbe, bind_private_socket, probe_socket, verify_activated_socket};
+
+use unixd_os::{
+    activation::{
+        ActivationError, DEFAULT_SOCKET_NAME, activate_named_socket, activate_named_sockets,
+    },
+    hardening::{detach_session, raise_nofile_limit},
+    lock::{InstanceLock, LockError},
+    private::{PathError, ensure_private_dir},
+    socket::{SocketProbe, bind_private_socket, probe_socket, verify_activated_socket},
+};
 
 /// Readiness line written by a managed daemon once its socket is bound.
 pub(crate) const READY_LINE: &str = "ready";
@@ -210,7 +215,7 @@ fn bind_managed(cfg: &ManagedConfig<'_>) -> Result<BoundListener, StartupError> 
         SocketProbe::Absent => {}
         SocketProbe::Stale => {
             if let Err(error) = fs::remove_file(&socket_path)
-                && error.kind() != io::ErrorKind::NotFound
+                && error.kind() != ErrorKind::NotFound
             {
                 return Err(StartupError::Io(error));
             }
@@ -291,7 +296,7 @@ pub enum StartupError {
     /// the current user.
     UnsafePath,
     /// An underlying OS error.
-    Io(io::Error),
+    Io(IoError),
 }
 
 impl fmt::Display for StartupError {
@@ -308,8 +313,8 @@ impl fmt::Display for StartupError {
     }
 }
 
-impl error::Error for StartupError {
-    fn source(&self) -> Option<&(dyn error::Error + 'static)> {
+impl Error for StartupError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
             Self::Io(error) => Some(error),
             Self::AlreadyRunning
@@ -320,8 +325,8 @@ impl error::Error for StartupError {
     }
 }
 
-impl From<io::Error> for StartupError {
-    fn from(error: io::Error) -> Self {
+impl From<IoError> for StartupError {
+    fn from(error: IoError) -> Self {
         Self::Io(error)
     }
 }
@@ -352,7 +357,7 @@ impl From<ActivationError> for StartupError {
             ActivationError::SocketNotFound(name) => Self::SocketNotFound(name),
             ActivationError::UnsafePath => Self::UnsafePath,
             ActivationError::Io(io_error) => Self::Io(io_error),
-            _ => Self::Io(io::Error::other(error.to_string())),
+            _ => Self::Io(IoError::other(error.to_string())),
         }
     }
 }

@@ -1,0 +1,21 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/ast-grep/ast-grep/main/schemas/rust_rule.json
+id: no-imperative-text-builder
+language: rust
+severity: warning
+message: 'Mutable Text/Document/List builder; prefer declarative text! or doc!'
+note: >-
+  Replace imperative `let mut buf = Text::new()...;` or
+  `let mut doc = Document::new()...;` mutation chains with declarative `text! { ... }`
+  or `doc! { ... }` blocks using `@if`, `@for`, `@match`, and `#(expr)`.
+ignores:
+  - "tests/fixtures/**"
+  - "crates/*/tests/fixtures/**"
+  - "crates/*/tests/it/fixtures/**"
+rule:
+  kind: let_declaration
+  all:
+    - has:
+        kind: mutable_specifier
+    - has:
+        field: value
+        regex: '^(?:[A-Za-z0-9_]+::)*(?:Text::new|Document::new|List::bullets|List::numbered)\s*\('

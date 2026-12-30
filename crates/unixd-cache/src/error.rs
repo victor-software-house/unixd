@@ -1,7 +1,10 @@
-use std::{error, fmt, io};
+use std::{
+    error::Error as StdError,
+    fmt,
+    io::{self, ErrorKind},
+};
 
-use unixd_os::lock::LockError;
-use unixd_os::private::PathError;
+use unixd_os::{lock::LockError, private::PathError};
 
 /// Why a cache operation failed.
 ///
@@ -14,7 +17,7 @@ pub enum Error {
     /// kind of file, or owned by another user.
     UnsafeRoot,
     /// A filesystem call failed.
-    Io(io::ErrorKind),
+    Io(ErrorKind),
     /// A file lock could not be taken.
     Lock,
     /// The same key part name was given twice.
@@ -40,7 +43,7 @@ impl From<PathError> for Error {
         match error {
             PathError::UnsafePath => Self::UnsafeRoot,
             PathError::Io(io_error) => Self::io(&io_error),
-            _ => Self::Io(io::ErrorKind::Other),
+            _ => Self::Io(ErrorKind::Other),
         }
     }
 }
@@ -72,4 +75,4 @@ impl fmt::Display for Error {
     }
 }
 
-impl error::Error for Error {}
+impl StdError for Error {}
