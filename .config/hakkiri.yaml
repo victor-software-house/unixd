@@ -10,16 +10,19 @@ on_unmatched: ignore
 packages:
   - url: https://github.com/victor-software-house/prose-style/releases/download/v0.0.24/ProseStyle.zip
     sha256: 851718a08ab89df7b887e1e443861f4207d37b878b0f64933012f4d591ff4e5e
-files:
-  # Copier writes this file; nobody edits it by hand.
-  .copier-answers.yml: {styles: []}
-  # A tool writes target/**; nobody edits it by hand.
-  "target/**": {styles: []}
-  # A tool writes CHANGELOG.md; nobody edits it by hand.
-  "CHANGELOG.md": {styles: []}
-  # Test fixtures live under tests/fixtures/**; skip prose lint.
-  "tests/fixtures/**": {styles: []}
-  # Test fixtures live under crates/*/tests/fixtures/**; skip prose lint.
-  "crates/*/tests/fixtures/**": {styles: []}
-  # Test fixtures live under crates/*/tests/it/fixtures/**; skip prose lint.
-  "crates/*/tests/it/fixtures/**": {styles: []}
+# The files no rule reads, as gitignore patterns, each with its reason.
+# hakkiri already leaves out what git ignores, and each file whose header
+# comment has the @generated marker.
+on_unused_ignore: warn
+on_missing_reason: error
+ignore:
+  - paths: .copier-answers.yml
+    reason: Copier writes it.
+  - paths:
+      - "CHANGELOG.md"
+    reason: A tool writes it, and nobody edits it by hand.
+  - paths:
+      - "tests/fixtures/**"
+      - "crates/*/tests/fixtures/**"
+      - "crates/*/tests/it/fixtures/**"
+    reason: A test fixture keeps the text its test needs.

@@ -1,11 +1,16 @@
 //! Zero-downtime dual-slot (`slot-a` / `slot-b`) upgrade handoff with atomic
 //! symlink `rename(2)`, graceful drain, and slot retirement.
 
-use std::os::unix::fs::symlink;
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, Instant};
-use std::{fs, io, process, thread};
+use std::{
+    fs,
+    io::{self, Error as IoError, ErrorKind},
+    os::unix::fs::symlink,
+    path::{Path, PathBuf},
+    process,
+    sync::atomic::{AtomicU64, Ordering},
+    thread,
+    time::{Duration, Instant},
+};
 
 use crate::InstallError;
 
@@ -154,7 +159,7 @@ pub trait SlotController {
 pub fn active_slot(symlink_path: &Path) -> io::Result<Option<Slot>> {
     match fs::read_link(symlink_path) {
         Ok(target) => Ok(Slot::from_path(&target)),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error),
     }
 }
@@ -171,8 +176,8 @@ pub fn active_slot(symlink_path: &Path) -> io::Result<Option<Slot>> {
 /// renaming the temporary symlink fails.
 pub fn atomic_swap_symlink(link_path: &Path, target: &Path) -> io::Result<()> {
     let parent = link_path.parent().ok_or_else(|| {
-        io::Error::new(
-            io::ErrorKind::InvalidInput,
+        IoError::new(
+            ErrorKind::InvalidInput,
             "symlink path has no parent directory",
         )
     })?;
@@ -235,16 +240,14 @@ fn wait_for_drain(
 ) -> Result<bool, InstallError> {
     let deadline = Instant::now() + options.drain_timeout;
     let poll_step = options.poll_interval.max(Duration::from_millis(1));
-    loop {
-        if controller.is_drained(slot)? {
-            return Ok(true);
-        }
-        let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+    while !controller.is_drained(slot)? {
+        let Some(remaining) = deadline
+            .checked_duration_since(Instant::now())
+            .filter(|dur| !dur.is_zero())
+        else {
             return Ok(false);
         };
-        if remaining.is_zero() {
-            return Ok(false);
-        }
         thread::sleep(poll_step.min(remaining));
     }
+    Ok(true)
 }

@@ -32,7 +32,7 @@ workspace = true
 default = ["mux", "rpc"]
 ## Blocking session connector, `AutoStart`, `SessionClient`, `ReconnectingLink`,
 ## and `RpcClient` with zero server threads.
-client = ["dep:serde", "dep:serde_json"]
+client = ["dep:bok", "dep:serde", "dep:serde_json"]
 ## Single-threaded native kernel `Poller` (`kqueue` / `epoll`) multiplexer
 ## (`Mux`, `HubHandle`, `SessionHandler`, `ListenerSource`).
 mux = ["client"]
@@ -65,6 +65,7 @@ tracing = [
 ]
 
 [dependencies]
+bok = { workspace = true, optional = true, features = ["with"] }
 document-features.workspace = true
 serde = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true, features = ["raw_value"] }

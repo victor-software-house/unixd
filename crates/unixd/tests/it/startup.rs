@@ -1,12 +1,15 @@
 //! Managed socket binding, atomic permissions, stale socket cleanup,
 //! verified instance locks, and child-process `AutoStart` convergence.
 
-use std::os::unix::fs::PermissionsExt as _;
-use std::os::unix::net::UnixListener;
-use std::path::PathBuf;
-use std::time::{Duration, Instant};
-use std::{env, fmt, fs, thread};
+use std::{
+    env, fmt, fs,
+    os::unix::{fs::PermissionsExt as _, net::UnixListener},
+    path::PathBuf,
+    thread,
+    time::{Duration, Instant},
+};
 
+use tempfile::{Builder, TempDir};
 use unixd::{
     AutoStart, ConnectError, ConnectOutcome, Connector, Failure, Lifecycle, Limits, ListenerSource,
     Protocol, ReadyNotify, RpcClient, RpcHandler, RpcServer, Shutdown, StartupError,
@@ -16,11 +19,8 @@ use crate::common::create_symlinked_dir;
 
 const CHILD_SOCKET_ENV: &str = "UNIXD_TEST_MANAGED_DIR";
 
-fn short_tempdir() -> tempfile::TempDir {
-    tempfile::Builder::new()
-        .prefix("uxs-")
-        .tempdir_in("/tmp")
-        .unwrap()
+fn short_tempdir() -> TempDir {
+    Builder::new().prefix("uxs-").tempdir_in("/tmp").unwrap()
 }
 
 struct Echo;

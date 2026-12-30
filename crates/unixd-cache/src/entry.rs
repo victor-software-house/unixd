@@ -1,20 +1,22 @@
-use std::borrow::Cow;
-use std::fs::File;
-use std::io::{BufRead as _, BufReader, Read as _};
-use std::path::Path;
+use std::{
+    borrow::Cow,
+    fs::File,
+    io::{BufRead as _, BufReader, Read as _},
+    path::Path,
+};
 
+use bok::With;
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
+use unixd_os::clock::duration_to_millis;
 
-use crate::blob::codec::Encoding;
-use crate::key::FORMAT;
-use crate::{Maintenance, Source};
+use crate::{Key, Maintenance, Policy, Source, blob::codec::Encoding, key::FORMAT};
 
 /// Maximum metadata file size accepted for a blob entry sidecar.
 pub(crate) const BLOB_ENTRY_MAX_BYTES: u64 = 16 * 1024;
 
 /// Optional HTTP validator and media type stored alongside a cache entry.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, With)]
 pub struct Validator {
     /// Upstream `ETag` sent back via `If-None-Match`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -36,27 +38,6 @@ impl Validator {
             last_modified: None,
             content_type: None,
         }
-    }
-
-    /// Sets the `ETag` header value.
-    #[must_use]
-    pub fn with_etag(mut self, etag: impl Into<String>) -> Self {
-        self.etag = Some(etag.into());
-        self
-    }
-
-    /// Sets the `Last-Modified` header value.
-    #[must_use]
-    pub fn with_last_modified(mut self, last_modified: impl Into<String>) -> Self {
-        self.last_modified = Some(last_modified.into());
-        self
-    }
-
-    /// Sets the `Content-Type` media type value.
-    #[must_use]
-    pub fn with_content_type(mut self, content_type: impl Into<String>) -> Self {
-        self.content_type = Some(content_type.into());
-        self
     }
 
     /// Returns `true` when every validator field is `None`.
@@ -147,9 +128,9 @@ impl BlobRef {
     }
 }
 
-/// JSON entry as written. The value is borrowed, so storing never clones it.
+/// Shared serialized metadata header for JSON and blob entries.
 #[derive(Serialize)]
-pub(crate) struct Written<'a, T: ?Sized> {
+pub(crate) struct WrittenMeta<'a> {
     pub(crate) format: u8,
     pub(crate) schema: u32,
     pub(crate) namespace: &'a str,
@@ -158,24 +139,49 @@ pub(crate) struct Written<'a, T: ?Sized> {
     pub(crate) fresh_until_ms: u64,
     pub(crate) stale_until_ms: u64,
     pub(crate) source: Source,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) validator: Option<Validator>,
+}
+
+impl<'a> WrittenMeta<'a> {
+    pub(crate) fn new(
+        schema: u32,
+        key: &'a Key,
+        now: u64,
+        policy: Policy,
+        validator: Option<Validator>,
+    ) -> Self {
+        let fresh_until_ms = now.saturating_add(duration_to_millis(policy.fresh));
+        let namespace = key.namespace();
+        let digest = key.digest();
+        Self {
+            format: FORMAT,
+            schema,
+            namespace,
+            digest,
+            stored_at_ms: now,
+            fresh_until_ms,
+            stale_until_ms: fresh_until_ms
+                .saturating_add(duration_to_millis(policy.stale_if_error)),
+            source: policy.source,
+            validator: validator.filter(|val| !val.is_empty()),
+        }
+    }
+}
+
+/// JSON entry as written. The value is borrowed, so storing never clones it.
+#[derive(Serialize)]
+pub(crate) struct Written<'a, T: ?Sized> {
+    #[serde(flatten)]
+    pub(crate) meta: WrittenMeta<'a>,
     pub(crate) value: &'a T,
 }
 
 /// Blob sidecar entry as written into `entries/<digest>.json`.
 #[derive(Serialize)]
 pub(crate) struct WrittenBlob<'a> {
-    pub(crate) format: u8,
-    pub(crate) schema: u32,
-    pub(crate) namespace: &'a str,
-    pub(crate) digest: &'a str,
-    pub(crate) stored_at_ms: u64,
-    pub(crate) fresh_until_ms: u64,
-    pub(crate) stale_until_ms: u64,
-    pub(crate) source: Source,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) validator: Option<Validator>,
+    #[serde(flatten)]
+    pub(crate) meta: WrittenMeta<'a>,
     pub(crate) blob: &'a BlobRef,
 }
 
@@ -274,10 +280,10 @@ pub(crate) fn read_header(path: &Path, limit: u64) -> Option<Header> {
         let start = prefix.len().saturating_sub(VALUE_KEY.len() - 1);
         prefix.extend_from_slice(chunk);
         reader.consume(read);
-        if let Some(end) = prefix[start..]
-            .windows(VALUE_KEY.len())
-            .position(|window| window == VALUE_KEY)
-        {
+        if let Some(end) = prefix.get(start..).and_then(|tail| {
+            tail.windows(VALUE_KEY.len())
+                .position(|window| window == VALUE_KEY)
+        }) {
             prefix.truncate(start + end);
             prefix.push(b'}');
             return serde_json::from_slice(&prefix).ok();

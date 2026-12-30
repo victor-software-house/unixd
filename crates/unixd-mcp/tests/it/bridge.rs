@@ -2,11 +2,13 @@
 //! sharing of one daemon PID, SSE translation, slow in-flight drain on stdin
 //! EOF, and oversized line rejection.
 
-use std::io::{self, BufReader, Cursor, Read, Write};
-use std::sync::atomic::Ordering;
-use std::sync::{Arc, Mutex, PoisonError, mpsc};
-use std::time::{Duration, Instant};
-use std::{process, thread};
+use std::{
+    io::{self, BufReader, Cursor, Read, Write},
+    process,
+    sync::{Arc, Mutex, PoisonError, atomic::Ordering, mpsc},
+    thread,
+    time::{Duration, Instant},
+};
 
 use serde_json::{Value, json};
 use unixd_mcp::{BridgeConfig, BridgeError, HttpLimits, McpServerConfig, run_stdio_bridge};
@@ -337,4 +339,37 @@ fn stdio_bridge_waits_past_header_timeout_for_slow_tool_handler() {
     .expect("handler slower than header_timeout must still succeed under body_timeout");
     let reply: Value = serde_json::from_str(out.snapshot().trim()).expect("decode slow tool reply");
     assert_eq!(reply["id"], 7, "slow handler reply forwarded intact");
+}
+
+#[test]
+fn stdio_bridge_reports_404_when_daemon_rejects_without_session() {
+    use std::io::{Read as _, Write as _};
+
+    use unixd_os::socket::bind_private_socket;
+
+    let dir = short_private_dir();
+    let sock = dir.path().join("notfound-mcp.sock");
+    let listener = bind_private_socket(&sock).expect("bind 404 backend");
+    listener.set_nonblocking(false).expect("blocking");
+    let server = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().expect("accept 404");
+        let mut req = [0_u8; 512];
+        let _ = stream.read(&mut req);
+        let _ = stream.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 7\r\n\r\nmissing");
+    });
+
+    let err = run_stdio_bridge(
+        &BridgeConfig::new(sock),
+        Cursor::new(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}\n"),
+        SharedBuffer::default(),
+    )
+    .expect_err("404 without session must surface DaemonStatus");
+    server.join().expect("join 404 server");
+    assert!(matches!(
+        err,
+        BridgeError::DaemonStatus {
+            status: 404,
+            detail: _
+        }
+    ));
 }

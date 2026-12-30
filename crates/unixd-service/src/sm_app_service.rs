@@ -1,9 +1,11 @@
 //! Thin safe wrapper around the Objective-C `SMAppService` shim for macOS
 //! bundled `LaunchAgents` and Login Items approval status checks.
 
-use std::ffi::{CString, c_char};
-use std::io;
-use std::path::Path;
+use std::{
+    ffi::{CString, c_char},
+    io::{Error as IoError, ErrorKind},
+    path::Path,
+};
 
 use crate::InstallError;
 
@@ -56,7 +58,9 @@ const fn decode_status(code: i32) -> ServiceStatus {
 
 fn c_error_message(buf: &[c_char]) -> String {
     let nul_pos = buf.iter().position(|&byte| byte == 0).unwrap_or(buf.len());
-    let bytes: Vec<u8> = buf[..nul_pos]
+    let bytes: Vec<u8> = buf
+        .get(..nul_pos)
+        .unwrap_or_default()
         .iter()
         .map(|&ch| u8::from_ne_bytes(ch.to_ne_bytes()))
         .collect();
@@ -86,9 +90,7 @@ pub fn register_bundled_agent(plist_name: &str) -> Result<ServiceStatus, Install
     let code =
         unsafe { unixd_sm_register_agent(c_name.as_ptr(), err_buf.as_mut_ptr(), err_buf.len()) };
     if code == -2 {
-        return Err(InstallError::Io(io::Error::other(c_error_message(
-            &err_buf,
-        ))));
+        return Err(InstallError::Io(IoError::other(c_error_message(&err_buf))));
     }
     Ok(decode_status(code))
 }
@@ -116,14 +118,12 @@ pub fn unregister_bundled_agent(plist_name: &str) -> Result<(), InstallError> {
     if code == 0 {
         Ok(())
     } else if code == -1 {
-        Err(InstallError::Io(io::Error::new(
-            io::ErrorKind::Unsupported,
+        Err(InstallError::Io(IoError::new(
+            ErrorKind::Unsupported,
             "SMAppService is unavailable on this macOS version",
         )))
     } else {
-        Err(InstallError::Io(io::Error::other(c_error_message(
-            &err_buf,
-        ))))
+        Err(InstallError::Io(IoError::other(c_error_message(&err_buf))))
     }
 }
 

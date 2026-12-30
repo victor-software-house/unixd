@@ -12,5 +12,5 @@ wrap_comments = true
 format_macro_bodies = true
 format_macro_matchers = true
 single_line_if_else_max_width = 80
-imports_granularity = "Module"
+imports_granularity = "Crate"
 group_imports = "StdExternalCrate"

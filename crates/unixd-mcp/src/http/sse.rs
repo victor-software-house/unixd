@@ -1,8 +1,10 @@
 //! Server-Sent Events (SSE) formatting and incremental sans-IO parsing for
 //! Streamable HTTP MCP.
 
-use std::io::{self, Write};
-use std::{mem, str};
+use std::{
+    io::{self, ErrorKind, Write},
+    mem, str,
+};
 
 use memchr::memchr;
 use serde_json::Value;
@@ -158,11 +160,13 @@ impl SseParser {
         let mut cursor = bytes;
         while !cursor.is_empty() {
             if let Some(pos) = memchr(b'\n', cursor) {
-                let segment = &cursor[..pos];
+                let Some((segment, rest)) = cursor.split_at_checked(pos) else {
+                    break;
+                };
                 self.append_line_bytes(segment)?;
                 let line_bytes = mem::take(&mut self.line_buf);
                 self.process_line(&line_bytes, out)?;
-                cursor = &cursor[pos + 1..];
+                cursor = rest.get(1..).unwrap_or_default();
             } else {
                 self.append_line_bytes(cursor)?;
                 break;
@@ -210,25 +214,23 @@ impl SseParser {
             }
             return Ok(());
         }
-        let Ok(line) = str::from_utf8(stripped) else {
-            return Err(HttpError::MalformedResponse("SSE frame is not valid UTF-8"));
-        };
-        if line.starts_with(':') {
-            return Ok(());
-        }
-        let (field, value) = match line.split_once(':') {
-            Some((name, rest)) => (name, rest.strip_prefix(' ').unwrap_or(rest)),
-            None => (line, ""),
-        };
-        self.buffered_event_bytes = self.buffered_event_bytes.saturating_add(line.len());
-        if self.max_event_bytes > 0 && self.buffered_event_bytes > self.max_event_bytes {
-            return Err(HttpError::BodyTooLarge);
-        }
-        match field {
-            "data" => self.data_lines.push(value.to_owned()),
-            "event" => self.event = Some(value.to_owned()),
-            "id" if !value.contains('\0') => self.id = Some(value.to_owned()),
-            _ => {}
+        let line = str::from_utf8(stripped)
+            .ok()
+            .ok_or(HttpError::MalformedResponse("SSE frame is not valid UTF-8"))?;
+        if !line.starts_with(':') {
+            let (field, value) = line.split_once(':').map_or((line, ""), |(name, rest)| {
+                (name, rest.strip_prefix(' ').unwrap_or(rest))
+            });
+            self.buffered_event_bytes = self.buffered_event_bytes.saturating_add(line.len());
+            if self.max_event_bytes > 0 && self.buffered_event_bytes > self.max_event_bytes {
+                return Err(HttpError::BodyTooLarge);
+            }
+            match field {
+                "data" => self.data_lines.push(value.to_owned()),
+                "event" => self.event = Some(value.to_owned()),
+                "id" if !value.contains('\0') => self.id = Some(value.to_owned()),
+                _ => {}
+            }
         }
         Ok(())
     }
@@ -277,7 +279,7 @@ where
     let mut events = Vec::new();
     if !initial.is_empty() {
         parser.push(initial, &mut events)?;
-        for event in events.drain(..) {
+        for event in mem::take(&mut events) {
             on_event(event)?;
         }
     }
@@ -286,13 +288,15 @@ where
         let count = read_some_retry(&mut reader, &mut scratch)?;
         if count == 0 {
             parser.finish(&mut events)?;
-            for event in events.drain(..) {
+            for event in events {
                 on_event(event)?;
             }
             return Ok(());
         }
-        parser.push(&scratch[..count], &mut events)?;
-        for event in events.drain(..) {
+        if let Some(chunk) = scratch.get(..count) {
+            parser.push(chunk, &mut events)?;
+        }
+        for event in mem::take(&mut events) {
             on_event(event)?;
         }
     }
@@ -302,8 +306,8 @@ fn write_all_retry<W: Write>(writer: &mut W, mut buf: &[u8]) -> Result<(), HttpE
     while !buf.is_empty() {
         match writer.write(buf) {
             Ok(0) => return Err(HttpError::Closed),
-            Ok(written) => buf = &buf[written..],
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Ok(written) => buf = buf.get(written..).unwrap_or_default(),
+            Err(error) if error.kind() == ErrorKind::Interrupted => {}
             Err(error) => return Err(HttpError::from_io(error)),
         }
     }
@@ -314,7 +318,7 @@ fn flush_retry<W: Write>(writer: &mut W) -> Result<(), HttpError> {
     loop {
         match writer.flush() {
             Ok(()) => return Ok(()),
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) if error.kind() == ErrorKind::Interrupted => {}
             Err(error) => return Err(HttpError::from_io(error)),
         }
     }

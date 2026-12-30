@@ -21,7 +21,7 @@ pub mod macos;
 #[cfg(target_os = "macos")]
 mod macos_cf;
 
-use std::{error, fmt, io};
+use std::{error::Error as StdError, fmt, io};
 
 pub use credentials_dir::CredentialsDir;
 use secrecy::SecretBox;
@@ -79,8 +79,8 @@ impl fmt::Display for KeystoreError {
     }
 }
 
-impl error::Error for KeystoreError {
-    fn source(&self) -> Option<&(dyn error::Error + 'static)> {
+impl StdError for KeystoreError {
+    fn source(&self) -> Option<&(dyn StdError + 'static)> {
         match self {
             Self::Io(err) => Some(err),
             Self::InvalidInput(_)

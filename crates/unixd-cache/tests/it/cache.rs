@@ -1,11 +1,16 @@
 //! Behaviour of the cache on a real filesystem.
 
-use std::os::unix::fs::{PermissionsExt as _, symlink};
-use std::os::unix::net::UnixListener;
-use std::path::{Path, PathBuf};
-use std::process::Command;
-use std::time::Duration;
-use std::{env, fs, io, thread};
+use std::{
+    env, fs, io,
+    os::unix::{
+        fs::{PermissionsExt as _, symlink},
+        net::UnixListener,
+    },
+    path::{Path, PathBuf},
+    process::Command,
+    thread,
+    time::Duration,
+};
 
 use rstest::rstest;
 use unixd_cache::{

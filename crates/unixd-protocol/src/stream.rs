@@ -1,14 +1,16 @@
 //! 64 KiB buffered blocking Unix stream framing with per-syscall deadline
 //! refresh, `EINTR` retries, and preserved trailing bytes across handshakes.
 
-use std::io::{self, ErrorKind, Read as _, Write as _};
-use std::net::Shutdown;
-use std::os::unix::net::UnixStream;
-use std::time::{Duration, Instant};
-use std::{error, fmt};
+use std::{
+    error::Error,
+    fmt,
+    io::{self, ErrorKind, Read as _, Write as _},
+    net::Shutdown,
+    os::unix::net::UnixStream,
+    time::{Duration, Instant},
+};
 
-use serde::Serialize;
-use serde::de::DeserializeOwned;
+use serde::{Serialize, de::DeserializeOwned};
 
 use crate::codec::{CodecError, DecodeStep, FrameCodec, NdjsonCodec};
 
@@ -46,8 +48,8 @@ impl fmt::Display for FrameIoError {
     }
 }
 
-impl error::Error for FrameIoError {
-    fn source(&self) -> Option<&(dyn error::Error + 'static)> {
+impl Error for FrameIoError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
             Self::Io(error) => Some(error),
             Self::Timeout
@@ -67,6 +69,13 @@ impl From<CodecError> for FrameIoError {
     }
 }
 
+#[derive(Clone, Debug)]
+struct FrameConfig<C> {
+    codec: C,
+    max_frame_bytes: usize,
+    retained_buffer_bytes: usize,
+}
+
 /// Buffered blocking Unix stream reader and writer.
 ///
 /// Reads in 64 KiB chunks and retains unread trailing bytes between calls, so
@@ -74,12 +83,8 @@ impl From<CodecError> for FrameIoError {
 /// packet are both delivered with zero byte loss and minimal syscalls.
 #[derive(Debug)]
 pub struct FrameStream<C = NdjsonCodec> {
-    stream: UnixStream,
-    codec: C,
+    writer: FrameWriter<C>,
     read_buf: Vec<u8>,
-    write_buf: Vec<u8>,
-    max_frame_bytes: usize,
-    retained_buffer_bytes: usize,
 }
 
 impl FrameStream<NdjsonCodec> {
@@ -104,19 +109,23 @@ impl<C: FrameCodec> FrameStream<C> {
         retained_buffer_bytes: usize,
     ) -> Self {
         Self {
-            stream,
-            codec,
+            writer: FrameWriter {
+                stream,
+                config: FrameConfig {
+                    codec,
+                    max_frame_bytes,
+                    retained_buffer_bytes,
+                },
+                write_buf: Vec::new(),
+            },
             read_buf: Vec::new(),
-            write_buf: Vec::new(),
-            max_frame_bytes,
-            retained_buffer_bytes,
         }
     }
 
     /// Borrows the underlying `UnixStream`.
     #[must_use]
     pub const fn stream(&self) -> &UnixStream {
-        &self.stream
+        &self.writer.stream
     }
 
     /// Writes raw `payload` framed by `C` under an optional `deadline`,
@@ -131,16 +140,7 @@ impl<C: FrameCodec> FrameStream<C> {
         payload: &[u8],
         deadline: Option<Instant>,
     ) -> Result<(), FrameIoError> {
-        self.write_buf.clear();
-        self.codec
-            .encode(payload, &mut self.write_buf, self.max_frame_bytes)?;
-        let result = write_all_blocking(&self.stream, deadline, &self.write_buf);
-        if self.write_buf.capacity() > self.retained_buffer_bytes {
-            self.write_buf = Vec::new();
-        } else {
-            self.write_buf.clear();
-        }
-        result
+        self.writer.write_frame(payload, deadline)
     }
 
     /// Serializes `value` as JSON and writes it as one frame.
@@ -153,12 +153,7 @@ impl<C: FrameCodec> FrameStream<C> {
         value: &T,
         deadline: Option<Instant>,
     ) -> Result<(), FrameIoError> {
-        #[expect(
-            clippy::map_err_ignore,
-            reason = "serializer errors can quote caller secrets, which transport errors must not echo"
-        )]
-        let payload = serde_json::to_vec(value).map_err(|_| FrameIoError::Encode)?;
-        self.write_frame(&payload, deadline)
+        self.writer.write_json(value, deadline)
     }
 
     /// Reads the next complete frame payload under an optional `deadline`,
@@ -172,12 +167,15 @@ impl<C: FrameCodec> FrameStream<C> {
     /// [`FrameIoError::Io`].
     pub fn read_frame(&mut self, deadline: Option<Instant>) -> Result<Vec<u8>, FrameIoError> {
         let mut scan_from = 0;
-        let wire_cap = self.codec.max_wire_bytes(self.max_frame_bytes);
+        let max_frame_bytes = self.writer.config.max_frame_bytes;
+        let wire_cap = self.writer.config.codec.max_wire_bytes(max_frame_bytes);
 
         loop {
             match self
+                .writer
+                .config
                 .codec
-                .decode(&mut self.read_buf, scan_from, self.max_frame_bytes)
+                .decode(&mut self.read_buf, scan_from, max_frame_bytes)
             {
                 DecodeStep::Frame(frame) => {
                     self.maybe_shrink_read_buf();
@@ -194,13 +192,18 @@ impl<C: FrameCodec> FrameStream<C> {
                 return Err(FrameIoError::FrameTooLarge);
             }
             let timeout = remaining(deadline)?;
-            self.stream
+            self.writer
+                .stream
                 .set_read_timeout(timeout)
                 .map_err(map_io_timeout)?;
             let start = self.read_buf.len();
             let to_read = READ_CHUNK_BYTES.min(room);
             self.read_buf.resize(start + to_read, 0);
-            let read_result = (&self.stream).read(&mut self.read_buf[start..]);
+            let Some(dst) = self.read_buf.get_mut(start..) else {
+                self.read_buf.truncate(start);
+                return Err(FrameIoError::FrameTooLarge);
+            };
+            let read_result = (&self.writer.stream).read(dst);
             match read_result {
                 Ok(0) => {
                     self.read_buf.truncate(start);
@@ -245,8 +248,8 @@ impl<C: FrameCodec> FrameStream<C> {
 
     /// Clears socket read and write timeouts on the underlying descriptor.
     pub fn clear_timeouts(&self) {
-        let _ = self.stream.set_read_timeout(None);
-        let _ = self.stream.set_write_timeout(None);
+        let _ = self.writer.stream.set_read_timeout(None);
+        let _ = self.writer.stream.set_write_timeout(None);
     }
 
     /// Shuts down the write half of the socket (used by one-shot RPC clients
@@ -256,13 +259,13 @@ impl<C: FrameCodec> FrameStream<C> {
     ///
     /// Returns an OS I/O error if `shutdown(SHUT_WR)` fails.
     pub fn shutdown_write(&self) -> io::Result<()> {
-        self.stream.shutdown(Shutdown::Write)
+        self.writer.stream.shutdown(Shutdown::Write)
     }
 
     /// Shuts down both directions of the socket, waking any blocked reader or
     /// writer immediately.
     pub fn shutdown_both(&self) {
-        let _ = self.stream.shutdown(Shutdown::Both);
+        self.writer.shutdown_both();
     }
 
     /// Clones the write half into an independent [`FrameWriter`] so a reader
@@ -274,16 +277,16 @@ impl<C: FrameCodec> FrameStream<C> {
     /// Returns an OS I/O error if cloning the descriptor fails.
     pub fn clone_writer(&self) -> io::Result<FrameWriter<C>> {
         Ok(FrameWriter {
-            stream: self.stream.try_clone()?,
-            codec: self.codec.clone(),
+            stream: self.writer.stream.try_clone()?,
+            config: self.writer.config.clone(),
             write_buf: Vec::new(),
-            max_frame_bytes: self.max_frame_bytes,
-            retained_buffer_bytes: self.retained_buffer_bytes,
         })
     }
 
     fn maybe_shrink_read_buf(&mut self) {
-        if self.read_buf.is_empty() && self.read_buf.capacity() > self.retained_buffer_bytes {
+        if self.read_buf.is_empty()
+            && self.read_buf.capacity() > self.writer.config.retained_buffer_bytes
+        {
             self.read_buf = Vec::new();
         }
     }
@@ -293,10 +296,8 @@ impl<C: FrameCodec> FrameStream<C> {
 #[derive(Debug)]
 pub struct FrameWriter<C = NdjsonCodec> {
     stream: UnixStream,
-    codec: C,
+    config: FrameConfig<C>,
     write_buf: Vec<u8>,
-    max_frame_bytes: usize,
-    retained_buffer_bytes: usize,
 }
 
 impl<C: FrameCodec> FrameWriter<C> {
@@ -312,10 +313,11 @@ impl<C: FrameCodec> FrameWriter<C> {
         deadline: Option<Instant>,
     ) -> Result<(), FrameIoError> {
         self.write_buf.clear();
-        self.codec
-            .encode(payload, &mut self.write_buf, self.max_frame_bytes)?;
+        self.config
+            .codec
+            .encode(payload, &mut self.write_buf, self.config.max_frame_bytes)?;
         let result = write_all_blocking(&self.stream, deadline, &self.write_buf);
-        if self.write_buf.capacity() > self.retained_buffer_bytes {
+        if self.write_buf.capacity() > self.config.retained_buffer_bytes {
             self.write_buf = Vec::new();
         } else {
             self.write_buf.clear();
@@ -381,7 +383,7 @@ fn write_all_blocking(
         if written == 0 {
             return Err(FrameIoError::Closed);
         }
-        rest = &rest[written..];
+        rest = rest.get(written..).unwrap_or_default();
     }
     Ok(())
 }

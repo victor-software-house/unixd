@@ -1,30 +1,36 @@
 //! Shared MCP test handler, UDS server harness, and TCP client helpers.
 
-use std::fs::{self, Permissions};
-use std::io::{Read as _, Write as _};
-use std::net::{Shutdown as NetShutdown, SocketAddr, TcpStream};
-use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
-use std::os::unix::net::UnixStream;
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
-use std::{process, thread};
+use std::{
+    fs::{self, DirBuilder, Permissions},
+    io::{Read as _, Write as _},
+    net::{Shutdown as NetShutdown, SocketAddr, TcpStream},
+    os::unix::{
+        fs::{DirBuilderExt as _, PermissionsExt as _},
+        net::UnixStream,
+    },
+    path::{Path, PathBuf},
+    process,
+    sync::{
+        Arc, Mutex, PoisonError,
+        atomic::{AtomicUsize, Ordering},
+    },
+    thread,
+    time::Duration,
+};
 
 use serde_json::{Value, json};
-use tempfile::TempDir;
+use tempfile::{Builder as TempBuilder, TempDir};
 use unixd_mcp::{
     HttpLimits, HttpResponseHead, MCP_SESSION_HEADER, McpHandler, McpReply, McpRequestContext,
     McpServerConfig, McpUdsServer, SseEvent, read_http_response, read_http_response_head,
     write_http_request,
 };
-use unixd_os::shutdown::Shutdown;
-use unixd_os::socket::bind_private_socket;
+use unixd_os::{shutdown::Shutdown, socket::bind_private_socket};
 
 /// Creates a short `0700` temporary directory inside `/tmp` so Unix socket
 /// paths stay well below macOS's 104-byte `sun_path` limit.
 pub(crate) fn short_private_dir() -> TempDir {
-    let dir = tempfile::Builder::new()
+    let dir = TempBuilder::new()
         .prefix("umcp-")
         .tempdir_in("/tmp")
         .expect("create short tempdir in /tmp");
@@ -35,7 +41,7 @@ pub(crate) fn short_private_dir() -> TempDir {
 /// Ensures `path` exists as a `0700` private directory.
 pub(crate) fn create_private_subdir(parent: &Path, name: &str) -> PathBuf {
     let sub = parent.join(name);
-    fs::DirBuilder::new()
+    DirBuilder::new()
         .recursive(true)
         .mode(0o700)
         .create(&sub)

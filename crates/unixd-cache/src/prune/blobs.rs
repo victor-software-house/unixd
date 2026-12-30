@@ -1,5 +1,7 @@
-use std::collections::{HashMap, HashSet};
-use std::fs::{self, TryLockError};
+use std::{
+    collections::{BTreeSet, HashMap, HashSet},
+    fs::{self, TryLockError},
+};
 
 use unixd_os::private::{
     open_private_lock, regular_or_remove, remove_if_present, sync_dir, validate_private_dir,
@@ -8,9 +10,11 @@ use unixd_os::private::{
 use super::{
     Wait, blob_file_name, entry_digest, is_temporary, read_entry_blob, temporary_digest, try_key,
 };
-use crate::entry::BLOB_ENTRY_MAX_BYTES;
-use crate::store::{BLOBS, BLOBS_LOCK, ENTRIES, Inner, blob_path, modified_ms};
-use crate::{Error, Prune};
+use crate::{
+    Error, Prune,
+    entry::BLOB_ENTRY_MAX_BYTES,
+    store::{BLOBS, BLOBS_LOCK, ENTRIES, Inner, blob_path, modified_ms},
+};
 
 const BLOB_GC_GRACE_MS: u64 = 60_000;
 
@@ -31,7 +35,7 @@ pub(super) fn gc_blobs(
     scope: GcScope,
     live_counts: &HashMap<String, usize>,
     locked_live_blobs: &HashSet<String>,
-    evicted_blobs: &HashSet<String>,
+    evicted_blobs: &BTreeSet<String>,
     outcome: &mut Prune,
 ) -> Result<u64, Error> {
     let blobs = inner.root.join(BLOBS);

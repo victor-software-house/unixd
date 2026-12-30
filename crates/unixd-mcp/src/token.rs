@@ -7,10 +7,7 @@ pub(crate) mod file;
 #[cfg(target_os = "macos")]
 mod macos;
 
-use std::hint::black_box;
-use std::path::PathBuf;
-use std::time::Duration;
-use std::{error, fmt, io};
+use std::{error::Error, fmt, hint::black_box, io, path::PathBuf, time::Duration};
 
 pub use export::{TokenExportServer, export_token_from_socket};
 use file::{generate_random_hex, load_or_create_private_file};
@@ -119,6 +116,10 @@ impl BearerToken {
                 .bytes()
                 .all(|byte| byte.is_ascii_graphic() && byte != b' ')
         {
+            #[expect(
+                clippy::collection_is_never_read,
+                reason = "buffer is zeroized in place before drop to scrub invalid token bytes"
+            )]
             let mut doomed = value;
             doomed.zeroize();
             return Err(TokenError::InvalidToken);
@@ -211,8 +212,8 @@ impl fmt::Display for TokenError {
     }
 }
 
-impl error::Error for TokenError {
-    fn source(&self) -> Option<&(dyn error::Error + 'static)> {
+impl Error for TokenError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
             Self::Io(error) => Some(error),
             Self::InvalidToken

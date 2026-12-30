@@ -1,26 +1,29 @@
 //! Synchronous one-shot RPC, `ProtocolRange` negotiation, fault propagation,
 //! and daemon versus direct `unixd-cache` equivalence.
 
-use std::io::{Read as _, Write as _};
-use std::os::unix::net::{UnixListener, UnixStream};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Duration;
-use std::{fmt, thread};
+use std::{
+    fmt,
+    io::{Read as _, Write as _},
+    os::unix::net::{UnixListener, UnixStream},
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+    thread,
+    time::Duration,
+};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use tempfile::{Builder, TempDir};
 use unixd::{
     Failure, Lifecycle, Limits, ListenerSource, PeerPolicy, Protocol, ProtocolRange, RpcClient,
     RpcError, RpcHandler, RpcServer, Shutdown, SingleFlight,
 };
 use unixd_cache::{Cache, Key, Limits as CacheLimits, Lookup, Policy};
 
-fn short_tempdir() -> tempfile::TempDir {
-    tempfile::Builder::new()
-        .prefix("uxr-")
-        .tempdir_in("/tmp")
-        .unwrap()
+fn short_tempdir() -> TempDir {
+    Builder::new().prefix("uxr-").tempdir_in("/tmp").unwrap()
 }
 
 #[derive(Debug, Serialize, Deserialize)]

@@ -1,15 +1,20 @@
 //! Symlink-safe, user-owned `0700` directory and `0600` file primitives
 //! shared by daemon startup, service installation, and on-disk caches.
 
-use std::fs::{self, File, Metadata, Permissions};
-use std::io::{self, Read as _, Write as _};
-use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _, PermissionsExt as _};
-use std::path::Path;
-use std::time::SystemTime;
-use std::{error, fmt};
+use std::{
+    error::Error,
+    fmt,
+    fs::{self, DirBuilder, File, Metadata, Permissions},
+    io::{self, ErrorKind, Read as _, Write as _},
+    os::unix::fs::{DirBuilderExt as _, MetadataExt as _, PermissionsExt as _},
+    path::Path,
+    time::SystemTime,
+};
 
-use rustix::fs::{Mode, OFlags, fchmod, open};
-use rustix::io::Errno;
+use rustix::{
+    fs::{Mode, OFlags, fchmod, open},
+    io::Errno,
+};
 
 use crate::identity::own_uid;
 
@@ -33,8 +38,8 @@ impl fmt::Display for PathError {
     }
 }
 
-impl error::Error for PathError {
-    fn source(&self) -> Option<&(dyn error::Error + 'static)> {
+impl Error for PathError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
             Self::Io(error) => Some(error),
             Self::UnsafePath => None,
@@ -63,14 +68,10 @@ pub fn ensure_private_dir(dir: &Path) -> Result<(), PathError> {
             }
             set_mode(dir, 0o700)
         }
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            match fs::DirBuilder::new()
-                .recursive(true)
-                .mode(0o700)
-                .create(dir)
-            {
+        Err(error) if error.kind() == ErrorKind::NotFound => {
+            match DirBuilder::new().recursive(true).mode(0o700).create(dir) {
                 Ok(()) => {}
-                Err(create_err) if create_err.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(create_err) if create_err.kind() == ErrorKind::AlreadyExists => {}
                 Err(create_err) => return Err(PathError::Io(create_err)),
             }
             validate_private_dir(dir)
@@ -144,7 +145,7 @@ pub fn open_private_file(
         Err(errno) => {
             return match fs::symlink_metadata(path) {
                 Ok(meta) if !meta.file_type().is_file() => Ok(None),
-                Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+                Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
                 _ => Err(PathError::Io(errno.into())),
             };
         }
@@ -220,7 +221,7 @@ pub fn regular_or_remove(path: &Path) -> io::Result<Option<Metadata>> {
             remove_if_present(path)?;
             Ok(None)
         }
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error),
     }
 }
@@ -249,7 +250,7 @@ pub fn remove_if_present(path: &Path) -> io::Result<()> {
         Err(error) => Err(error),
     };
     match result {
-        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+        Err(error) if error.kind() != ErrorKind::NotFound => Err(error),
         _ => Ok(()),
     }
 }
@@ -287,8 +288,7 @@ pub fn sync_file_barrier(file: &File) -> io::Result<()> {
     reason = "macOS exposes F_BARRIERFSYNC only through fcntl(2)"
 )]
 fn macos_barrier_fsync(file: &File) -> io::Result<()> {
-    use std::ffi::c_int;
-    use std::os::fd::AsRawFd as _;
+    use std::{ffi::c_int, io::Error as IoError, os::fd::AsRawFd as _};
 
     // `F_BARRIERFSYNC` from macOS `<sys/fcntl.h>`.
     const F_BARRIERFSYNC: c_int = 85;
@@ -300,7 +300,7 @@ fn macos_barrier_fsync(file: &File) -> io::Result<()> {
     // SAFETY: `file.as_raw_fd()` is an open descriptor owned by `file`, and
     // `F_BARRIERFSYNC` takes no additional arguments.
     let rc = unsafe { fcntl(file.as_raw_fd(), F_BARRIERFSYNC) };
-    if rc == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
+    if rc == 0 { Ok(()) } else { Err(IoError::last_os_error()) }
 }
 
 fn owned(meta: &Metadata) -> bool {

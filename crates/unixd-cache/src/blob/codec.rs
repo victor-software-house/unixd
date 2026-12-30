@@ -101,8 +101,9 @@ mod precompressed {
         if signatures.iter().any(|magic| probe.starts_with(magic)) {
             return true;
         }
-        let is_webp = probe.len() >= 12 && &probe[0..4] == b"RIFF" && &probe[8..12] == b"WEBP";
-        let is_isobmff = probe.len() >= 8 && &probe[4..8] == b"ftyp";
+        let is_webp = probe.get(0..4) == Some(b"RIFF".as_slice())
+            && probe.get(8..12) == Some(b"WEBP".as_slice());
+        let is_isobmff = probe.get(4..8) == Some(b"ftyp".as_slice());
         is_webp || is_isobmff
     }
 }
@@ -163,16 +164,10 @@ pub(crate) fn decide_encoding(
             Compression::None => Encoding::Identity,
             Compression::Force => Encoding::Lz4,
             Compression::Auto => {
-                if total_known_len.is_some_and(|len| len < AUTO_MIN_BYTES) {
-                    return Encoding::Identity;
-                }
-                if precompressed::is_precompressed(content_type, probe) {
-                    return Encoding::Identity;
-                }
-                if probe.len() < AUTO_MIN_BYTES && total_known_len.is_none() {
-                    return Encoding::Identity;
-                }
-                if lz4_probe_saves_enough(probe) { Encoding::Lz4 } else { Encoding::Identity }
+                let compressible = total_known_len.unwrap_or(probe.len()) >= AUTO_MIN_BYTES
+                    && !precompressed::is_precompressed(content_type, probe)
+                    && lz4_probe_saves_enough(probe);
+                if compressible { Encoding::Lz4 } else { Encoding::Identity }
             }
         }
     }

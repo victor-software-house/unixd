@@ -1,25 +1,13 @@
-use std::fs;
-use std::path::Path;
-use std::sync::Arc;
+use std::{path::Path, sync::Arc};
 
-use unixd_os::clock::duration_to_millis;
-use unixd_os::private::{
-    ensure_private_dir, read_private_file, remove_if_present, validate_private_dir,
+use unixd_os::private::{ensure_private_dir, read_private_file, remove_if_present};
+
+use crate::{
+    Error, Policy, Stored, Validator,
+    blob::verify_backing_blob,
+    entry::{BLOB_ENTRY_MAX_BYTES, RawBlobEntry, RawEntry, Written, WrittenBlob, WrittenMeta},
+    store::{ENTRIES, KeyLock, entry_path, run_maintenance, write_atomic},
 };
-
-use crate::blob::verify_backing_blob;
-use crate::entry::{BLOB_ENTRY_MAX_BYTES, RawBlobEntry, RawEntry, Written, WrittenBlob};
-use crate::key::FORMAT;
-use crate::store::{BLOBS, ENTRIES, KeyLock, entry_path, run_maintenance, write_atomic};
-use crate::{Error, Policy, Stored, Validator};
-
-struct HorizonUpdate {
-    now: u64,
-    fresh_until_ms: u64,
-    stale_until_ms: u64,
-    policy: Policy,
-    validator: Option<Validator>,
-}
 
 pub(crate) fn revalidate_entry(
     lock: KeyLock,
@@ -34,18 +22,8 @@ pub(crate) fn revalidate_entry(
     };
 
     let now = lock.inner.clock.now_ms();
-    let fresh_until_ms = now.saturating_add(duration_to_millis(policy.fresh));
-    let stale_until_ms = fresh_until_ms.saturating_add(duration_to_millis(policy.stale_if_error));
-    let horizon = HorizonUpdate {
-        now,
-        fresh_until_ms,
-        stale_until_ms,
-        policy,
-        validator,
-    };
-
     let serialized = if let Ok(entry) = serde_json::from_slice::<RawEntry<'_>>(&bytes) {
-        match revalidate_json(&lock, &entry, horizon)? {
+        match revalidate_json(&lock, &entry, now, policy, validator)? {
             Ok(bytes) => bytes,
             Err(too_large_bytes) => {
                 return Ok(Stored::TooLarge {
@@ -54,7 +32,7 @@ pub(crate) fn revalidate_entry(
             }
         }
     } else if let Ok(entry) = serde_json::from_slice::<RawBlobEntry<'_>>(&bytes) {
-        revalidate_blob(&lock, &path, &entry, horizon)?
+        revalidate_blob(&lock, &path, &entry, now, policy, validator)?
     } else {
         return Err(Error::NotFound);
     };
@@ -70,7 +48,9 @@ pub(crate) fn revalidate_entry(
 fn revalidate_json(
     lock: &KeyLock,
     entry: &RawEntry<'_>,
-    horizon: HorizonUpdate,
+    now: u64,
+    policy: Policy,
+    validator: Option<Validator>,
 ) -> Result<Result<Vec<u8>, u64>, Error> {
     if entry.schema != lock.inner.schema
         || !entry.consistent()
@@ -80,15 +60,13 @@ fn revalidate_json(
         return Err(Error::NotFound);
     }
     let rewritten = Written {
-        format: FORMAT,
-        schema: lock.inner.schema,
-        namespace: lock.key.namespace(),
-        digest: lock.key.digest(),
-        stored_at_ms: horizon.now,
-        fresh_until_ms: horizon.fresh_until_ms,
-        stale_until_ms: horizon.stale_until_ms,
-        source: horizon.policy.source,
-        validator: merge_validator(entry.validator.clone(), horizon.validator),
+        meta: WrittenMeta::new(
+            lock.inner.schema,
+            &lock.key,
+            now,
+            policy,
+            merge_validator(entry.validator.clone(), validator),
+        ),
         value: entry.value,
     };
     #[expect(
@@ -97,17 +75,16 @@ fn revalidate_json(
     )]
     let out = serde_json::to_vec(&rewritten).map_err(|_| Error::Encode)?;
     let out_len = u64::try_from(out.len()).unwrap_or(u64::MAX);
-    if out_len > lock.inner.limits.max_entry_bytes {
-        return Ok(Err(out_len));
-    }
-    Ok(Ok(out))
+    Ok(if out_len > lock.inner.limits.max_entry_bytes { Err(out_len) } else { Ok(out) })
 }
 
 fn revalidate_blob(
     lock: &KeyLock,
     entry_path_ref: &Path,
     entry: &RawBlobEntry<'_>,
-    horizon: HorizonUpdate,
+    now: u64,
+    policy: Policy,
+    validator: Option<Validator>,
 ) -> Result<Vec<u8>, Error> {
     if entry.schema != lock.inner.schema
         || !entry.consistent()
@@ -116,37 +93,30 @@ fn revalidate_blob(
     {
         return Err(Error::NotFound);
     }
-    let blobs_dir = lock.inner.root.join(BLOBS);
-    if fs::symlink_metadata(&blobs_dir).is_err() {
-        let _ = remove_if_present(entry_path_ref);
-        return Err(Error::NotFound);
-    }
-    validate_private_dir(&blobs_dir)?;
-    if !verify_backing_blob(
+    if verify_backing_blob(
         &lock.inner,
         &entry.blob.file_name(),
         entry.blob.stored_bytes,
     )? {
+        let rewritten = WrittenBlob {
+            meta: WrittenMeta::new(
+                lock.inner.schema,
+                &lock.key,
+                now,
+                policy,
+                merge_validator(entry.validator.clone(), validator),
+            ),
+            blob: &entry.blob,
+        };
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "the serializer error can quote the entry, which an error never carries"
+        )]
+        serde_json::to_vec(&rewritten).map_err(|_| Error::Encode)
+    } else {
         let _ = remove_if_present(entry_path_ref);
-        return Err(Error::NotFound);
+        Err(Error::NotFound)
     }
-    let rewritten = WrittenBlob {
-        format: FORMAT,
-        schema: lock.inner.schema,
-        namespace: lock.key.namespace(),
-        digest: lock.key.digest(),
-        stored_at_ms: horizon.now,
-        fresh_until_ms: horizon.fresh_until_ms,
-        stale_until_ms: horizon.stale_until_ms,
-        source: horizon.policy.source,
-        validator: merge_validator(entry.validator.clone(), horizon.validator),
-        blob: &entry.blob,
-    };
-    #[expect(
-        clippy::map_err_ignore,
-        reason = "the serializer error can quote the entry, which an error never carries"
-    )]
-    serde_json::to_vec(&rewritten).map_err(|_| Error::Encode)
 }
 
 fn merge_validator(existing: Option<Validator>, updated: Option<Validator>) -> Option<Validator> {

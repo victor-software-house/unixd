@@ -4,19 +4,24 @@
 
 mod forward;
 
-use std::io::{self, BufRead, Write};
-use std::mem::DropGuard;
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex, PoisonError, RwLock};
-use std::time::{Duration, Instant};
-use std::{error, fmt, thread};
+use std::{
+    error::Error,
+    fmt,
+    io::{self, BufRead, Write},
+    mem::DropGuard,
+    path::PathBuf,
+    sync::{
+        Arc, Condvar, Mutex, PoisonError, RwLock,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    },
+    thread::Builder as ThreadBuilder,
+    time::{Duration, Instant},
+};
 
 use forward::{close_session_best_effort, forward_one};
 use memchr::memchr;
 
-use crate::http::HttpError;
-use crate::limits::HttpLimits;
+use crate::{http::HttpError, limits::HttpLimits};
 
 /// Default maximum in-flight JSON-RPC requests bridged concurrently per stdio
 /// session.
@@ -109,8 +114,8 @@ impl fmt::Display for BridgeError {
     }
 }
 
-impl error::Error for BridgeError {
-    fn source(&self) -> Option<&(dyn error::Error + 'static)> {
+impl Error for BridgeError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
             Self::Http(error) => Some(error),
             Self::Io(error) => Some(error),
@@ -221,7 +226,7 @@ where
         shared.acquire_slot();
         let state = Arc::clone(&shared);
         let payload = trimmed.to_vec();
-        if thread::Builder::new()
+        if ThreadBuilder::new()
             .name("unixd-mcp-brg".to_owned())
             .spawn(move || {
                 let _release = DropGuard::new(Arc::clone(&state), |s| s.release_slot());
@@ -248,12 +253,12 @@ where
 
     shared.wait_drained(config.limits.drain_timeout);
     close_session_best_effort(&shared);
-    if let Some(error) = shared
+    let first_error = shared
         .first_error
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
-        .take()
-    {
+        .take();
+    if let Some(error) = first_error {
         return Err(error);
     }
     Ok(())
@@ -311,6 +316,7 @@ impl<W: Write + Send + 'static> BridgeShared<W> {
                 .unwrap_or_else(PoisonError::into_inner);
             guard = next;
         }
+        drop(guard);
     }
 
     pub(super) fn write_json_line(&self, line: &[u8]) -> Result<(), BridgeError> {
@@ -336,20 +342,23 @@ fn read_bounded_line<R: BufRead>(
     loop {
         let available = reader.fill_buf()?;
         if available.is_empty() {
-            return Ok(total);
+            break;
         }
         let (consume, done) =
             memchr(b'\n', available).map_or((available.len(), false), |pos| (pos + 1, true));
         if max_bytes > 0 && total.saturating_add(consume) > max_bytes {
             return Err(BridgeError::LineTooLarge);
         }
-        out.extend_from_slice(&available[..consume]);
+        if let Some(chunk) = available.get(..consume) {
+            out.extend_from_slice(chunk);
+        }
         reader.consume(consume);
         total = total.saturating_add(consume);
         if done {
-            return Ok(total);
+            break;
         }
     }
+    Ok(total)
 }
 
 fn trim_ascii_whitespace(mut slice: &[u8]) -> &[u8] {

@@ -4,11 +4,16 @@
 mod body;
 pub(crate) mod io_util;
 pub mod sse;
+#[cfg(test)]
+mod tests;
 mod wire;
 
-use std::io::{self, Read, Write};
-use std::time::{Duration, Instant};
-use std::{error, fmt};
+use std::{
+    error::Error,
+    fmt,
+    io::{self, Read, Write},
+    time::{Duration, Instant},
+};
 
 use body::{determine_request_framing, determine_response_framing, read_body_with, read_head_with};
 use io_util::{
@@ -18,8 +23,8 @@ use io_util::{
 use serde_json::Value;
 pub use sse::{SseEvent, SseParser, read_sse_stream, write_sse_event};
 use wire::{
-    ParsedRequestHead, encode_request, encode_response, encode_sse_headers, parse_request_head,
-    parse_response_head, write_all_plain,
+    encode_request, encode_response, encode_sse_headers, parse_request_head, parse_response_head,
+    write_all_plain,
 };
 
 use crate::limits::HttpLimits;
@@ -106,8 +111,8 @@ impl fmt::Display for HttpError {
     }
 }
 
-impl error::Error for HttpError {
-    fn source(&self) -> Option<&(dyn error::Error + 'static)> {
+impl Error for HttpError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
             Self::Io(error) => Some(error),
             Self::Closed
@@ -275,21 +280,12 @@ pub fn read_http_request<R: Read>(
     let (head_bytes, leftover) = read_head_with(limits.max_header_bytes, |buf| {
         read_some_retry(&mut reader, buf)
     })?;
-    let ParsedRequestHead {
-        method,
-        target,
-        headers,
-    } = parse_request_head(&head_bytes, limits.max_header_count)?;
-    let framing = determine_request_framing(&headers)?;
-    let body = read_body_with(leftover, framing, limits.max_body_bytes, |buf| {
+    let mut request = parse_request_head(&head_bytes, limits.max_header_count)?;
+    let framing = determine_request_framing(&request.headers)?;
+    request.body = read_body_with(leftover, framing, limits.max_body_bytes, |buf| {
         read_some_retry(&mut reader, buf)
     })?;
-    Ok(HttpRequest {
-        method,
-        target,
-        headers,
-        body,
-    })
+    Ok(request)
 }
 
 /// Reads one bounded HTTP/1.1 request from a socket while enforcing separate
@@ -304,23 +300,14 @@ pub(crate) fn read_http_request_timed<S: DeadlineStream>(
         refresh_read_deadline(stream, header_deadline)?;
         read_some_retry(stream, buf)
     })?;
-    let ParsedRequestHead {
-        method,
-        target,
-        headers,
-    } = parse_request_head(&head_bytes, limits.max_header_count)?;
-    let framing = determine_request_framing(&headers)?;
+    let mut request = parse_request_head(&head_bytes, limits.max_header_count)?;
+    let framing = determine_request_framing(&request.headers)?;
     let body_deadline = non_zero_timeout(limits.body_timeout).map(|span| Instant::now() + span);
-    let body = read_body_with(leftover, framing, limits.max_body_bytes, |buf| {
+    request.body = read_body_with(leftover, framing, limits.max_body_bytes, |buf| {
         refresh_read_deadline(stream, body_deadline)?;
         read_some_retry(stream, buf)
     })?;
-    Ok(HttpRequest {
-        method,
-        target,
-        headers,
-        body,
-    })
+    Ok(request)
 }
 
 /// Reads the HTTP/1.1 response status line and headers, returning the parsed

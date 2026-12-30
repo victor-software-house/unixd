@@ -1,24 +1,34 @@
 //! Integration tests for `McpUdsServer` and `McpRouter` security defenses,
 //! routing, SSE streaming, IPv6 Host checks, and discovery cleanup.
 
-use std::io::Read as _;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener};
-use std::os::unix::fs::{PermissionsExt as _, symlink};
-use std::os::unix::net::UnixStream;
-use std::time::Duration;
-use std::{fs, slice, thread};
+use std::{
+    fs,
+    io::Read as _,
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener},
+    os::unix::{
+        fs::{PermissionsExt as _, symlink},
+        net::UnixStream,
+    },
+    slice,
+    sync::mpsc,
+    thread,
+    time::{Duration, Instant},
+};
 
 use serde_json::{Value, json};
 use unixd_mcp::{
-    HttpLimits, MCP_SESSION_HEADER, McpRouter, McpServerConfig, RouterDiscovery, RouterError,
-    RouterPolicy, ToolName, parse_listen_addr, read_sse_stream, write_http_request,
+    HttpLimits, MCP_SESSION_HEADER, McpRouter, McpServerConfig, McpUdsServer, RouterDiscovery,
+    RouterError, RouterPolicy, ToolName, parse_listen_addr, read_sse_stream, write_http_request,
 };
-use unixd_os::identity::{PeerPolicy, own_uid};
-use unixd_os::shutdown::Shutdown;
+use unixd_os::{
+    identity::{PeerPolicy, own_uid},
+    shutdown::Shutdown,
+    socket::bind_private_socket,
+};
 
 use crate::common::{
-    RunningUdsServer, bearer_header, create_private_subdir, host_header, session_header,
-    short_private_dir, tcp_raw, tcp_request, tcp_request_stream, uds_request,
+    RunningUdsServer, TestMcpHandler, bearer_header, create_private_subdir, host_header,
+    session_header, short_private_dir, tcp_raw, tcp_request, tcp_request_stream, uds_request,
 };
 
 struct RunningRouter {
@@ -397,4 +407,86 @@ fn router_exits_cleanly_after_idle_timeout() {
     let shutdown = Shutdown::new();
     router.serve(&shutdown).expect("router exits on idle");
     assert!(!discovery_path.exists(), "discovery cleaned on idle exit");
+}
+
+#[test]
+fn uds_server_exits_after_idle_timeout_following_completed_requests() {
+    let dir = short_private_dir();
+    let sock = dir.path().join("idle-mcp.sock");
+    let listener = bind_private_socket(&sock).expect("bind private idle MCP socket");
+    let config = McpServerConfig::new()
+        .with_limits(HttpLimits::default().with_idle_timeout(Duration::from_millis(80)));
+    let server = McpUdsServer::new(TestMcpHandler::default(), config);
+    let shutdown = Shutdown::new();
+    let stop = shutdown.clone();
+    let (done_tx, done_rx) = mpsc::channel();
+    let handle = thread::spawn(move || {
+        let res = server.serve(&listener, &stop);
+        let _ = done_tx.send(res);
+    });
+
+    // A request slower than idle_timeout must finish cleanly without early
+    // exit.
+    let slow = br#"{"jsonrpc":"2.0","id":1,"method":"tools/slow","params":{"delay_ms":180}}"#;
+    let started = Instant::now();
+    let (head, _) = uds_request(&sock, "POST", &[], slow);
+    assert_eq!(head.status, 200, "in-flight slow request completes");
+    assert!(
+        started.elapsed() >= Duration::from_millis(150),
+        "slow request ran past idle_timeout without aborting server"
+    );
+
+    // Once in_flight drops 1 -> 0, the drain wake pipe arms idle_timeout
+    // promptly.
+    match done_rx.recv_timeout(Duration::from_secs(3)) {
+        Ok(res) => res.expect("UDS server exited cleanly after idle"),
+        Err(err) => {
+            shutdown.request();
+            let _ = handle.join();
+            panic!("UDS server hung after request completed instead of exiting on idle: {err}");
+        }
+    }
+    handle.join().expect("join idle UDS server thread");
+}
+
+#[test]
+fn router_exits_after_idle_timeout_following_proxied_requests() {
+    let dir = short_private_dir();
+    let kiban_dir = create_private_subdir(dir.path(), "kiban");
+    let _backend =
+        RunningUdsServer::spawn(kiban_dir.join("kiban-mcp.sock"), McpServerConfig::new());
+
+    let discovery_path = dir.path().join("router.json");
+    let policy = RouterPolicy::new(dir.path())
+        .without_bearer_auth()
+        .with_limits(HttpLimits::default().with_idle_timeout(Duration::from_millis(80)));
+    let router = McpRouter::bind(policy).expect("bind idle router");
+    let addr = router.local_addr();
+    let shutdown = Shutdown::new();
+    let stop = shutdown.clone();
+    let (done_tx, done_rx) = mpsc::channel();
+    let handle = thread::spawn(move || {
+        let res = router.serve(&stop);
+        let _ = done_tx.send(res);
+    });
+
+    // Proxied request exceeding idle_timeout must succeed before idle exit
+    // fires.
+    let slow = br#"{"jsonrpc":"2.0","id":2,"method":"tools/slow","params":{"delay_ms":180}}"#;
+    let (head, _) = tcp_request(addr, "POST", "/mcp/kiban", &[host_header(addr)], slow);
+    assert_eq!(head.status, 200, "proxied slow request completes");
+
+    match done_rx.recv_timeout(Duration::from_secs(3)) {
+        Ok(res) => res.expect("router exited cleanly after idle"),
+        Err(err) => {
+            shutdown.request();
+            let _ = handle.join();
+            panic!("router hung after proxied request completed instead of exiting on idle: {err}");
+        }
+    }
+    handle.join().expect("join idle router thread");
+    assert!(
+        !discovery_path.exists(),
+        "discovery cleaned after idle exit following proxied request"
+    );
 }

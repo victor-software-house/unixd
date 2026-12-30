@@ -1,20 +1,26 @@
 //! Blocking one-shot RPC client over 64 KiB buffered [`FrameStream`], with
 //! peer-UID validation, single deadline, and optional hardened [`AutoStart`].
 
-use std::os::unix::net::UnixStream;
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, Instant};
-use std::{error, fmt, io, process};
+use std::{
+    error::Error,
+    fmt, io,
+    os::unix::net::UnixStream,
+    path::PathBuf,
+    process,
+    sync::atomic::{AtomicU64, Ordering},
+    time::{Duration, Instant},
+};
 
-use serde::Serialize;
-use serde::de::DeserializeOwned;
-use unixd_os::identity::{peer_uid, trusted_listener};
-use unixd_os::lock::{LockError, StartLock};
-use unixd_os::socket::connect_with_timeout;
-use unixd_protocol::stream::remaining;
+use bok::With;
+use serde::{Serialize, de::DeserializeOwned};
+use unixd_os::{
+    identity::{peer_uid, trusted_listener},
+    lock::{LockError, StartLock},
+    socket::connect_with_timeout,
+};
 use unixd_protocol::{
     Fault, FrameIoError, FrameStream, Limits, Outcome, Protocol, RpcRequest, RpcResponse,
+    stream::remaining,
 };
 
 use crate::client::{AutoStart, ConnectError};
@@ -22,12 +28,18 @@ use crate::client::{AutoStart, ConnectError};
 const START_LOCK_NAME: &str = "start.lock";
 
 /// Blocking client for one-shot RPC calls over a Unix socket.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, With)]
+#[bok(with(only(limits, deadline, auto_start)))]
 pub struct RpcClient {
     socket: PathBuf,
     protocol: Protocol,
+    /// Framing limits.
+    #[bok(with(const))]
     limits: Limits,
+    /// Single deadline covering connect, auto-start, write, and read.
+    #[bok(with(const))]
     deadline: Duration,
+    /// Hardened self-spawn behind `start.lock` when no daemon answers.
     auto_start: Option<AutoStart>,
 }
 
@@ -42,27 +54,6 @@ impl RpcClient {
             deadline: Duration::from_secs(5),
             auto_start: None,
         }
-    }
-
-    /// Sets the single deadline covering connect, auto-start, write, and read.
-    #[must_use]
-    pub const fn with_deadline(mut self, deadline: Duration) -> Self {
-        self.deadline = deadline;
-        self
-    }
-
-    /// Sets framing limits.
-    #[must_use]
-    pub const fn with_limits(mut self, limits: Limits) -> Self {
-        self.limits = limits;
-        self
-    }
-
-    /// Enables hardened self-spawn behind `start.lock` when no daemon answers.
-    #[must_use]
-    pub fn with_auto_start(mut self, auto_start: AutoStart) -> Self {
-        self.auto_start = Some(auto_start);
-        self
     }
 
     /// Sends `body` and returns the handler's decoded response.
@@ -88,17 +79,7 @@ impl RpcClient {
         if payload.len().saturating_add(1) > self.limits.max_frame_bytes {
             return Err(RpcError::FrameTooLarge);
         }
-        let stream = match self.connect_once(deadline) {
-            Ok(stream) => stream,
-            Err(RpcError::Unavailable) if self.auto_start.is_some() => {
-                self.spawn_and_connect(deadline)?
-            }
-            Err(error) => return Err(error),
-        };
-        let uid = peer_uid(&stream).map_err(map_io_err)?;
-        if !trusted_listener(uid) {
-            return Err(RpcError::PeerMismatch);
-        }
+        let stream = self.connect_verified(deadline)?;
         let mut framed = FrameStream::new(
             stream,
             self.limits.max_frame_bytes,
@@ -109,14 +90,27 @@ impl RpcClient {
             .map_err(map_frame_err)?;
         framed.shutdown_write().map_err(map_io_err)?;
         let response: RpcResponse<R> = framed.read_json(Some(deadline)).map_err(map_frame_err)?;
-        if response.id != id {
-            return Err(RpcError::InvalidFrame);
+        if response.id == id {
+            match response.outcome {
+                Outcome::Ok(_) if response.protocol != self.protocol => Err(RpcError::InvalidFrame),
+                Outcome::Ok(value) => Ok(value),
+                Outcome::Err(fault) => Err(RpcError::Remote(fault)),
+            }
+        } else {
+            Err(RpcError::InvalidFrame)
         }
-        match response.outcome {
-            Outcome::Ok(_) if response.protocol != self.protocol => Err(RpcError::InvalidFrame),
-            Outcome::Ok(value) => Ok(value),
-            Outcome::Err(fault) => Err(RpcError::Remote(fault)),
-        }
+    }
+
+    fn connect_verified(&self, deadline: Instant) -> Result<UnixStream, RpcError> {
+        let stream = match self.connect_once(deadline) {
+            Ok(stream) => stream,
+            Err(RpcError::Unavailable) if self.auto_start.is_some() => {
+                self.spawn_and_connect(deadline)?
+            }
+            Err(error) => return Err(error),
+        };
+        let uid = peer_uid(&stream).map_err(map_io_err)?;
+        if trusted_listener(uid) { Ok(stream) } else { Err(RpcError::PeerMismatch) }
     }
 
     fn connect_once(&self, deadline: Instant) -> Result<UnixStream, RpcError> {
@@ -189,8 +183,8 @@ impl fmt::Display for RpcError {
     }
 }
 
-impl error::Error for RpcError {
-    fn source(&self) -> Option<&(dyn error::Error + 'static)> {
+impl Error for RpcError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
             Self::Spawn(error) => Some(error),
             Self::Lock(error) => Some(error),

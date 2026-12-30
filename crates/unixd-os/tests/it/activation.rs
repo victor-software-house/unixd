@@ -1,11 +1,12 @@
 //! Named socket activation, activity transactions, and stale-binary detection.
 
-use std::path::Path;
-use std::{env, process};
+use std::{env, path::Path, process};
 
-use unixd_os::activation::{ActivationError, activate_named_sockets};
-use unixd_os::activity::ActivityTransaction;
-use unixd_os::identity::{BinaryStatus, check_process_binary};
+use unixd_os::{
+    activation::{ActivationError, activate_named_sockets},
+    activity::ActivityTransaction,
+    identity::{BinaryStatus, check_process_binary},
+};
 
 #[test]
 fn activity_transaction_balances_active_count_on_drop() {
@@ -57,8 +58,7 @@ fn activate_named_sockets_handles_empty_and_non_activated_process() {
     reason = "child process sets LISTEN_PID to its own PID before calling activate_named_sockets"
 )]
 fn run_linux_named_activation_child() {
-    use std::io::ErrorKind;
-    use std::os::unix::net::UnixStream;
+    use std::{io::ErrorKind, os::unix::net::UnixStream};
 
     // SAFETY: single-threaded child test process setting LISTEN_PID before
     // adopting descriptors via `activate_named_sockets`.
@@ -131,14 +131,15 @@ fn run_linux_named_activation_child() {
     reason = "simulates systemd sd_listen_fds descriptor inheritance on fds 3 and 4 in a subprocess"
 )]
 fn linux_named_activation_adopts_multiple_fds_clears_env_and_preserves_stdin() {
-    use std::ffi::c_int;
-    use std::io;
-    use std::os::fd::AsRawFd as _;
-    use std::os::unix::process::CommandExt as _;
-    use std::process::{Command, Stdio};
+    use std::{
+        ffi::c_int,
+        io::{self, Error as IoError},
+        os::{fd::AsRawFd as _, unix::process::CommandExt as _},
+        process::{Command, Stdio},
+    };
 
-    use unixd_os::private::ensure_private_dir;
-    use unixd_os::socket::bind_private_socket;
+    use tempfile::Builder;
+    use unixd_os::{private::ensure_private_dir, socket::bind_private_socket};
 
     const CHILD_MARKER: &str = "UNIXD_TEST_NAMED_ACTIVATE_CHILD";
     const F_DUPFD: c_int = 0;
@@ -149,15 +150,16 @@ fn linux_named_activation_adopts_multiple_fds_clears_env_and_preserves_stdin() {
         fn fcntl(fd: c_int, cmd: c_int, ...) -> c_int;
     }
 
+    fn check_rc(rc: c_int) -> io::Result<c_int> {
+        if rc < 0 { Err(IoError::last_os_error()) } else { Ok(rc) }
+    }
+
     if env::var_os(CHILD_MARKER).is_some() {
         run_linux_named_activation_child();
         return;
     }
 
-    let dir = tempfile::Builder::new()
-        .prefix("uxa-")
-        .tempdir_in("/tmp")
-        .unwrap();
+    let dir = Builder::new().prefix("uxa-").tempdir_in("/tmp").unwrap();
     let run_dir = dir.path().join("run");
     ensure_private_dir(&run_dir).unwrap();
     let rpc_listener = bind_private_socket(&run_dir.join("rpc.sock")).unwrap();
@@ -179,34 +181,20 @@ fn linux_named_activation_adopts_multiple_fds_clears_env_and_preserves_stdin() {
     let place_fds = move || -> io::Result<()> {
         // SAFETY: async-signal-safe `fcntl(F_DUPFD)` duplicates the open rpc
         // listener fd.
-        let safe_rpc = unsafe { fcntl(rpc_raw, F_DUPFD, 10) };
-        if safe_rpc < 0 {
-            return Err(io::Error::last_os_error());
-        }
+        let safe_rpc = check_rc(unsafe { fcntl(rpc_raw, F_DUPFD, 10) })?;
         // SAFETY: async-signal-safe `fcntl(F_DUPFD)` duplicates the open mcp
         // listener fd.
-        let safe_mcp = unsafe { fcntl(mcp_raw, F_DUPFD, 11) };
-        if safe_mcp < 0 {
-            return Err(io::Error::last_os_error());
-        }
+        let safe_mcp = check_rc(unsafe { fcntl(mcp_raw, F_DUPFD, 11) })?;
         // SAFETY: async-signal-safe `dup2` places the rpc listener on fd 3.
-        if unsafe { dup2(safe_rpc, 3) } < 0 {
-            return Err(io::Error::last_os_error());
-        }
+        check_rc(unsafe { dup2(safe_rpc, 3) })?;
         // SAFETY: async-signal-safe `dup2` places the mcp listener on fd 4.
-        if unsafe { dup2(safe_mcp, 4) } < 0 {
-            return Err(io::Error::last_os_error());
-        }
+        check_rc(unsafe { dup2(safe_mcp, 4) })?;
         // SAFETY: async-signal-safe `fcntl(F_SETFD)` clears `FD_CLOEXEC` on fd
         // 3.
-        if unsafe { fcntl(3, F_SETFD, 0) } < 0 {
-            return Err(io::Error::last_os_error());
-        }
+        check_rc(unsafe { fcntl(3, F_SETFD, 0) })?;
         // SAFETY: async-signal-safe `fcntl(F_SETFD)` clears `FD_CLOEXEC` on fd
         // 4.
-        if unsafe { fcntl(4, F_SETFD, 0) } < 0 {
-            return Err(io::Error::last_os_error());
-        }
+        check_rc(unsafe { fcntl(4, F_SETFD, 0) })?;
         Ok(())
     };
     // SAFETY: `place_fds` calls only async-signal-safe POSIX fcntl/dup2

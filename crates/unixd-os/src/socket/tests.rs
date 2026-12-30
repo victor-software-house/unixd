@@ -1,6 +1,8 @@
-use std::fs::{self, Permissions};
-use std::io::ErrorKind;
-use std::os::unix::fs::PermissionsExt as _;
+use std::{
+    fs::{self, Permissions},
+    io::ErrorKind,
+    os::unix::fs::PermissionsExt as _,
+};
 
 use rstest::rstest;
 use tempfile::Builder;

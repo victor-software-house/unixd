@@ -1,14 +1,14 @@
 //! Regression tests for content-addressed blob GC locking, over-eviction,
 //! and cross-kind lookups.
 
-use std::fs::OpenOptions;
-use std::sync::Arc;
-use std::thread;
-use std::time::Duration;
+use std::{fs::OpenOptions, io::Cursor, sync::Arc, thread, time::Duration};
 
-use unixd_cache::{BlobOptions, Cache, Compression, Limits, Lookup, Maintenance, Policy, Stored};
+use rstest::rstest;
+use unixd_cache::{
+    BlobOptions, Cache, Compression, Encoding, Error, Limits, Lookup, Maintenance, Policy, Stored,
+};
 
-use crate::common::{fixture_bytes, key, open, store, store_blob, temp_root};
+use crate::common::{fixture_bytes, key, open, store, store_blob, temp_root, write_bytes};
 
 fn deterministic_payload(len: usize) -> Vec<u8> {
     let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
@@ -219,5 +219,123 @@ fn background_prune_evicts_entries_when_blobs_lock_is_shared() {
     assert!(matches!(
         cache.lookup_blob(&key("new-entry")).unwrap(),
         Lookup::Fresh(_)
+    ));
+}
+
+#[rstest]
+#[case::zero_limit(0, 1)]
+#[case::over_limit(4, 11)]
+#[case::streaming_over_probe(66_000, 70_000)]
+fn blob_put_rejects_entries_over_max_bytes(#[case] max_bytes: u64, #[case] body_len: usize) {
+    let root = temp_root();
+    let limits = Limits {
+        max_entry_bytes: max_bytes,
+        ..Limits::default()
+    };
+    let body = vec![b'z'; body_len];
+    let (cache, _clock) = open(root.path(), 1, limits);
+    let outcome = cache
+        .lock(&key("oversize"))
+        .unwrap()
+        .store_reader(
+            Cursor::new(body),
+            Policy::new(Duration::from_secs(60), Duration::ZERO),
+            BlobOptions::default(),
+        )
+        .unwrap();
+    assert!(matches!(outcome, Stored::TooLarge { bytes: _ }));
+}
+
+#[cfg(feature = "lz4")]
+#[test]
+fn blob_put_rejects_lz4_entry_when_framed_size_exceeds_limit() {
+    let root = temp_root();
+    let limits = Limits {
+        max_entry_bytes: 16,
+        ..Limits::default()
+    };
+    let (cache, _clock) = open(root.path(), 1, limits);
+    let body = b"0123456789abcdef";
+    let outcome = cache
+        .lock(&key("lz4-oversize"))
+        .unwrap()
+        .store_reader(
+            Cursor::new(body.as_slice()),
+            Policy::new(Duration::from_secs(60), Duration::ZERO),
+            BlobOptions::default().with_compression(Compression::Force),
+        )
+        .unwrap();
+    assert!(matches!(outcome, Stored::TooLarge { bytes: _ }));
+}
+
+#[rstest]
+#[case::bad_hex("not-hex")]
+#[case::wrong_digest("0000000000000000000000000000000000000000000000000000000000000000")]
+fn blob_put_rejects_mismatched_or_invalid_sha256(#[case] expected: &str) {
+    let root = temp_root();
+    let (cache, _clock) = open(root.path(), 1, Limits::default());
+    let err = cache
+        .lock(&key("digest"))
+        .unwrap()
+        .store_reader(
+            Cursor::new(b"payload"),
+            Policy::new(Duration::from_secs(60), Duration::ZERO),
+            BlobOptions::default().with_expected_sha256(expected),
+        )
+        .expect_err("digest mismatch must fail");
+    assert!(matches!(err, Error::DigestMismatch));
+    assert_ne!(err.to_string(), "");
+}
+
+#[rstest]
+#[case::webp(b"RIFF\x00\x00\x00\x00WEBP12345678".as_slice())]
+#[case::isobmff(b"\x00\x00\x00\x18ftypisom12345678".as_slice())]
+fn auto_compression_skips_incompressible_container_headers(#[case] payload: &[u8]) {
+    let root = temp_root();
+    let (cache, _clock) = open(root.path(), 1, Limits::default());
+    let mut wide = payload.to_vec();
+    wide.resize(8192, 0);
+    let stored = store_blob(&cache, &key("media"), &wide, BlobOptions::default());
+    assert!(matches!(stored, Stored::Written { maintenance: _ }));
+    let Lookup::Fresh(cached) = cache.lookup_blob(&key("media")).unwrap() else {
+        panic!("expected fresh blob");
+    };
+    assert_eq!(cached.value.encoding(), Encoding::Identity);
+}
+
+#[test]
+fn lookup_blob_handles_json_corrupt_and_future_schema_entries() {
+    let root = temp_root();
+    let (cache_v1, _clock_v1) = open(root.path(), 1, Limits::default());
+    let (cache_v2, _clock_v2) = open(root.path(), 2, Limits::default());
+
+    let json_key = key("json-not-blob");
+    store(&cache_v1, &json_key, "hello");
+    assert!(matches!(
+        cache_v1.lookup_blob(&json_key).unwrap(),
+        Lookup::Miss
+    ));
+
+    let future_key = key("future-schema");
+    assert!(matches!(
+        store_blob(&cache_v2, &future_key, b"v2-blob", BlobOptions::default()),
+        Stored::Written { maintenance: _ }
+    ));
+    assert!(matches!(
+        cache_v1.lookup_blob(&future_key).unwrap(),
+        Lookup::Miss
+    ));
+
+    let corrupt_key = key("corrupt-blob");
+    write_bytes(
+        &root
+            .path()
+            .join("entries")
+            .join(format!("{}.json", corrupt_key.digest())),
+        b"{not valid json",
+    );
+    assert!(matches!(
+        cache_v1.lookup_blob(&corrupt_key).unwrap(),
+        Lookup::Miss
     ));
 }

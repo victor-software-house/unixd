@@ -1,7 +1,7 @@
-use std::env;
-use std::ffi::OsString;
-use std::path::Path;
+use std::{env, ffi::OsString, path::Path};
 
+#[cfg(target_os = "macos")]
+use plist::Value;
 #[cfg(target_os = "linux")]
 use rstest::rstest;
 #[cfg(target_os = "macos")]
@@ -296,7 +296,7 @@ fn launchd_plist_renders_named_sockets_qos_and_transactions() {
         &options,
     )
     .unwrap();
-    let dict = plist::Value::from_reader_xml(xml.as_bytes())
+    let dict = Value::from_reader_xml(xml.as_bytes())
         .unwrap()
         .into_dictionary()
         .unwrap();
@@ -363,7 +363,7 @@ fn launchd_plist_renders_custom_qos_multi_sockets_and_sm_status() {
         &custom,
     )
     .unwrap();
-    let custom_dict = plist::Value::from_reader_xml(custom_xml.as_bytes())
+    let custom_dict = Value::from_reader_xml(custom_xml.as_bytes())
         .unwrap()
         .into_dictionary()
         .unwrap();
@@ -380,7 +380,7 @@ fn launchd_plist_renders_custom_qos_multi_sockets_and_sm_status() {
         .unwrap();
     assert_eq!(
         bundle_ids,
-        &[plist::Value::String("com.example.tether".to_owned())]
+        &[Value::String("com.example.tether".to_owned())]
     );
     let custom_sockets = custom_dict.get("Sockets").unwrap().as_dictionary().unwrap();
     assert!(custom_sockets.contains_key("rpc"));
@@ -396,7 +396,7 @@ fn launchd_plist_renders_custom_qos_multi_sockets_and_sm_status() {
         &no_qos,
     )
     .unwrap();
-    let no_qos_dict = plist::Value::from_reader_xml(no_qos_xml.as_bytes())
+    let no_qos_dict = Value::from_reader_xml(no_qos_xml.as_bytes())
         .unwrap()
         .into_dictionary()
         .unwrap();

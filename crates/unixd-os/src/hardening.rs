@@ -2,11 +2,12 @@
 //! denial, raising `RLIMIT_NOFILE`, and detaching a daemon into its own
 //! session.
 
-use std::ffi::OsStr;
-use std::{env, io};
+use std::{env, ffi::OsStr, io};
 
-use rustix::io::Errno;
-use rustix::process::{Resource, Rlimit, getrlimit, setrlimit, setsid};
+use rustix::{
+    io::Errno,
+    process::{Resource, Rlimit, getrlimit, setrlimit, setsid},
+};
 
 /// Disables core dumps (`RLIMIT_CORE = 0`) and, on Linux, marks the process
 /// non-dumpable (`PR_SET_DUMPABLE = 0`) so same-UID processes cannot attach a
@@ -92,8 +93,11 @@ fn should_bypass_debugger_deny(env_val: Option<&OsStr>, policy: DebugBypass) -> 
     reason = "macOS exposes PT_DENY_ATTACH only through ptrace(2)"
 )]
 fn macos_deny_attach() -> io::Result<()> {
-    use std::ffi::{c_char, c_int};
-    use std::ptr;
+    use std::{
+        ffi::{c_char, c_int},
+        io::Error as IoError,
+        ptr,
+    };
 
     const PT_DENY_ATTACH: c_int = 31;
 
@@ -104,7 +108,7 @@ fn macos_deny_attach() -> io::Result<()> {
     // SAFETY: `PT_DENY_ATTACH` ignores `pid`, `addr`, and `data` and marks the
     // current process non-traceable by debuggers.
     let rc = unsafe { ptrace(PT_DENY_ATTACH, 0, ptr::null_mut(), 0) };
-    if rc == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
+    if rc == 0 { Ok(()) } else { Err(IoError::last_os_error()) }
 }
 
 /// Raises the soft open-file-descriptor limit (`RLIMIT_NOFILE`) and returns
@@ -155,8 +159,10 @@ fn desired_nofile_limit(current: u64, maximum: Option<u64>) -> u64 {
     reason = "macOS exposes kern.maxfilesperproc only via sysctlbyname(3)"
 )]
 fn macos_maxfilesperproc() -> Option<u64> {
-    use std::ffi::{c_char, c_int, c_void};
-    use std::ptr;
+    use std::{
+        ffi::{c_char, c_int, c_void},
+        ptr,
+    };
 
     unsafe extern "C" {
         fn sysctlbyname(

@@ -1,9 +1,15 @@
 //! Key locks, eviction, and pruning behaviour on a real filesystem.
 
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, mpsc};
-use std::time::Duration;
-use std::{fs, thread};
+use std::{
+    fs::{self, File},
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+        mpsc,
+    },
+    thread,
+    time::Duration,
+};
 
 use unixd_cache::{Error, Key, Limits, Lookup, Maintenance, Stored};
 
@@ -107,7 +113,7 @@ fn a_running_prune_defers_the_next() {
     };
     let (cache, _) = open(root.path(), 1, limits);
     store(&cache, &key("a"), "a");
-    let running = fs::File::options()
+    let running = File::options()
         .read(true)
         .write(true)
         .create(true)

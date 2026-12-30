@@ -1,10 +1,12 @@
 //! HTTP/1.1 start-line and header encoding and parsing helpers.
 
-use std::fmt::Write as _;
-use std::io::{self, Write};
-use std::str;
+use std::{
+    fmt::Write as _,
+    io::{ErrorKind, Write},
+    str,
+};
 
-use super::{HttpError, HttpResponse, HttpResponseHead, MessageRole, malformed};
+use super::{HttpError, HttpRequest, HttpResponse, HttpResponseHead, MessageRole, malformed};
 
 pub(super) fn encode_request(
     method: &str,
@@ -100,29 +102,23 @@ pub(super) fn write_all_plain<W: Write>(writer: &mut W, mut buf: &[u8]) -> Resul
     while !buf.is_empty() {
         match writer.write(buf) {
             Ok(0) => return Err(HttpError::Closed),
-            Ok(written) => buf = &buf[written..],
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Ok(written) => buf = buf.get(written..).unwrap_or_default(),
+            Err(error) if error.kind() == ErrorKind::Interrupted => {}
             Err(error) => return Err(HttpError::from_io(error)),
         }
     }
     Ok(())
 }
 
-pub(super) struct ParsedRequestHead {
-    pub(super) method: String,
-    pub(super) target: String,
-    pub(super) headers: Vec<(String, String)>,
-}
-
 pub(super) fn parse_request_head(
     head: &[u8],
     max_header_count: usize,
-) -> Result<ParsedRequestHead, HttpError> {
-    let Ok(text) = str::from_utf8(head) else {
-        return Err(HttpError::MalformedRequest(
+) -> Result<HttpRequest, HttpError> {
+    let text = str::from_utf8(head)
+        .ok()
+        .ok_or(HttpError::MalformedRequest(
             "header block is not valid UTF-8",
-        ));
-    };
+        ))?;
     let mut lines = text.split("\r\n");
     let start_line = lines
         .next()
@@ -143,10 +139,11 @@ pub(super) fn parse_request_head(
         return Err(HttpError::MalformedRequest("unsupported HTTP version"));
     }
     let headers = parse_headers(lines, max_header_count, MessageRole::Request)?;
-    Ok(ParsedRequestHead {
+    Ok(HttpRequest {
         method: method.to_owned(),
         target: target.to_owned(),
         headers,
+        body: Vec::new(),
     })
 }
 
@@ -154,11 +151,11 @@ pub(super) fn parse_response_head(
     head: &[u8],
     max_header_count: usize,
 ) -> Result<HttpResponseHead, HttpError> {
-    let Ok(text) = str::from_utf8(head) else {
-        return Err(HttpError::MalformedResponse(
+    let text = str::from_utf8(head)
+        .ok()
+        .ok_or(HttpError::MalformedResponse(
             "header block is not valid UTF-8",
-        ));
-    };
+        ))?;
     let mut lines = text.split("\r\n");
     let start_line = lines
         .next()
@@ -170,9 +167,10 @@ pub(super) fn parse_response_head(
         return Err(HttpError::MalformedResponse("unsupported HTTP version"));
     }
     let (code_str, reason) = rest.split_once(' ').unwrap_or((rest, ""));
-    let Ok(status) = code_str.parse::<u16>() else {
-        return Err(HttpError::MalformedResponse("invalid HTTP status code"));
-    };
+    let status = code_str
+        .parse::<u16>()
+        .ok()
+        .ok_or(HttpError::MalformedResponse("invalid HTTP status code"))?;
     let headers = parse_headers(lines, max_header_count, MessageRole::Response)?;
     Ok(HttpResponseHead {
         status,
@@ -191,19 +189,18 @@ fn parse_headers<'a>(
         if max_header_count > 0 && headers.len() >= max_header_count {
             return Err(HttpError::TooManyHeaders);
         }
-        let Some((name, raw_value)) = line.split_once(':') else {
-            return Err(malformed(role, "header line missing colon"));
-        };
-        if !is_valid_token(name) {
-            return Err(malformed(role, "invalid header field name"));
-        }
+        let (name, raw_value) = line
+            .split_once(':')
+            .ok_or_else(|| malformed(role, "header line missing colon"))?;
+        let name = is_valid_token(name)
+            .then_some(name)
+            .ok_or_else(|| malformed(role, "invalid header field name"))?;
         let value = raw_value.trim_matches(|ch| ch == ' ' || ch == '\t');
-        if value
+        let value = (!value
             .bytes()
-            .any(|byte| byte == b'\r' || byte == b'\n' || byte == 0)
-        {
-            return Err(malformed(role, "header value contains control byte"));
-        }
+            .any(|byte| byte == b'\r' || byte == b'\n' || byte == 0))
+        .then_some(value)
+        .ok_or_else(|| malformed(role, "header value contains control byte"))?;
         headers.push((name.to_owned(), value.to_owned()));
     }
     Ok(headers)

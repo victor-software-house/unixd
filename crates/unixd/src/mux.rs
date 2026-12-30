@@ -4,23 +4,29 @@
 mod conn;
 mod hub;
 
-use std::collections::HashMap;
-use std::fmt;
-use std::io::{self, ErrorKind, Read as _};
-use std::os::fd::AsFd as _;
-use std::os::unix::net::{UnixListener, UnixStream};
-use std::time::{Duration, Instant};
+use std::{
+    collections::BTreeMap,
+    fmt,
+    io::{self, ErrorKind, Read as _},
+    mem,
+    os::{
+        fd::AsFd as _,
+        unix::net::{UnixListener, UnixStream},
+    },
+    time::{Duration, Instant},
+};
 
 pub use conn::ClientId;
 use conn::{Conn, Phase};
 pub use hub::HubHandle;
 use hub::lock;
-use serde::Serialize;
-use serde::de::DeserializeOwned;
-use unixd_os::events::{Event, EventKind, Interest, KernelSignal, Poller, Readiness, Token};
-use unixd_os::identity::{PeerPolicy, authorize_peer};
-use unixd_os::memory;
-use unixd_os::shutdown::{Shutdown, WakeGuard};
+use serde::{Serialize, de::DeserializeOwned};
+use unixd_os::{
+    events::{Event, EventKind, Interest, KernelSignal, Poller, Readiness, Token},
+    identity::{PeerPolicy, authorize_peer},
+    memory,
+    shutdown::{Shutdown, WakeGuard},
+};
 use unixd_protocol::{
     FrameCodec, Hello, HelloReply, Lifecycle, Limits, NdjsonCodec, Negotiation, Protocol,
     ProtocolRange, Refusal,
@@ -209,7 +215,7 @@ impl<H: SessionHandler, C: FrameCodec> Mux<H, C> {
             let _ = poller.watch_memory_pressure(TOKEN_PRESSURE);
         }
 
-        let mut conns: HashMap<Token, Conn<C>> = HashMap::new();
+        let mut conns: BTreeMap<Token, Conn<C>> = BTreeMap::new();
         let mut next_token = FIRST_CONN_TOKEN;
         let mut events: Vec<Event> = Vec::with_capacity(64);
         let mut idle_since: Option<Instant> = Some(Instant::now());
@@ -243,7 +249,7 @@ impl<H: SessionHandler, C: FrameCodec> Mux<H, C> {
 
             let mut listener_ready = false;
             let mut signal_received = false;
-            for event in events.drain(..) {
+            for &event in &events {
                 match event.kind {
                     EventKind::Signal(_) => signal_received = true,
                     EventKind::Io(readiness) if event.token == TOKEN_LISTENER => {
@@ -262,6 +268,7 @@ impl<H: SessionHandler, C: FrameCodec> Mux<H, C> {
                     | EventKind::MemoryPressure(_) => {}
                 }
             }
+            events.clear();
             if signal_received {
                 break;
             }
@@ -289,7 +296,7 @@ impl<H: SessionHandler, C: FrameCodec> Mux<H, C> {
         &self,
         listener: &UnixListener,
         poller: &mut Poller,
-        conns: &mut HashMap<Token, Conn<C>>,
+        conns: &mut BTreeMap<Token, Conn<C>>,
         next_token: &mut u64,
         idle_since: &mut Option<Instant>,
     ) {
@@ -324,7 +331,7 @@ impl<H: SessionHandler, C: FrameCodec> Mux<H, C> {
         &mut self,
         token: Token,
         readiness: Readiness,
-        conns: &mut HashMap<Token, Conn<C>>,
+        conns: &mut BTreeMap<Token, Conn<C>>,
     ) {
         let Some(conn) = conns.get_mut(&token) else {
             return;
@@ -416,7 +423,7 @@ impl<H: SessionHandler, C: FrameCodec> Mux<H, C> {
         };
     }
 
-    fn expire_transients(&self, conns: &mut HashMap<Token, Conn<C>>) {
+    fn expire_transients(&self, conns: &mut BTreeMap<Token, Conn<C>>) {
         let cap = self.limits.handshake_timeout;
         if cap.is_zero() {
             return;
@@ -442,7 +449,7 @@ impl<H: SessionHandler, C: FrameCodec> Mux<H, C> {
     fn pump_outbound(
         &mut self,
         poller: &mut Poller,
-        conns: &mut HashMap<Token, Conn<C>>,
+        conns: &mut BTreeMap<Token, Conn<C>>,
         idle_since: &mut Option<Instant>,
     ) {
         loop {
@@ -464,7 +471,7 @@ impl<H: SessionHandler, C: FrameCodec> Mux<H, C> {
         }
     }
 
-    fn stage_outbound(&self, conns: &mut HashMap<Token, Conn<C>>) -> (bool, bool) {
+    fn stage_outbound(&self, conns: &mut BTreeMap<Token, Conn<C>>) -> (bool, bool) {
         let mut state = lock(&self.hub.inner.state);
         let mut staged_any = false;
         let mut more = false;
@@ -497,13 +504,14 @@ impl<H: SessionHandler, C: FrameCodec> Mux<H, C> {
                 conn.closed = true;
             }
         }
+        drop(state);
         (staged_any, more)
     }
 
     fn flush_and_prune(
         &self,
         poller: &mut Poller,
-        conns: &mut HashMap<Token, Conn<C>>,
+        conns: &mut BTreeMap<Token, Conn<C>>,
     ) -> (usize, Vec<ClientId>) {
         let mut total_wrote: usize = 0;
         let mut closed_tokens: Vec<Token> = Vec::new();
@@ -541,7 +549,7 @@ impl<H: SessionHandler, C: FrameCodec> Mux<H, C> {
     fn drain_connections(
         &mut self,
         poller: &mut Poller,
-        conns: &mut HashMap<Token, Conn<C>>,
+        conns: &mut BTreeMap<Token, Conn<C>>,
         events: &mut Vec<Event>,
     ) {
         let deadline = Instant::now() + self.lifecycle.drain_timeout;
@@ -561,7 +569,7 @@ impl<H: SessionHandler, C: FrameCodec> Mux<H, C> {
             if poller.wait(events, Some(left)).is_err() {
                 break;
             }
-            for event in events.drain(..) {
+            for &event in &*events {
                 if let EventKind::Io(readiness) = event.kind {
                     if event.token == TOKEN_WAKE {
                         drain_wake(&mut self.wake_rx);
@@ -570,10 +578,11 @@ impl<H: SessionHandler, C: FrameCodec> Mux<H, C> {
                     }
                 }
             }
+            events.clear();
         }
-        let remaining: Vec<ClientId> = conns
-            .drain()
-            .filter_map(|(_, conn)| {
+        let remaining: Vec<ClientId> = mem::take(conns)
+            .into_values()
+            .filter_map(|conn| {
                 let _ = poller.deregister(conn.stream.as_fd());
                 match conn.phase {
                     Phase::Admitted { id } => Some(id),
@@ -589,7 +598,7 @@ impl<H: SessionHandler, C: FrameCodec> Mux<H, C> {
 
     fn next_timeout(
         &self,
-        conns: &HashMap<Token, Conn<C>>,
+        conns: &BTreeMap<Token, Conn<C>>,
         idle_since: Option<Instant>,
     ) -> Option<Duration> {
         let mut soonest: Option<Duration> = None;
@@ -616,7 +625,7 @@ impl<H: SessionHandler, C: FrameCodec> Mux<H, C> {
     }
 }
 
-fn sync_write_interests<C: FrameCodec>(poller: &mut Poller, conns: &mut HashMap<Token, Conn<C>>) {
+fn sync_write_interests<C: FrameCodec>(poller: &mut Poller, conns: &mut BTreeMap<Token, Conn<C>>) {
     for (&token, conn) in conns.iter_mut() {
         let need_write = conn.buffer.has_pending_write();
         if need_write != conn.want_write {

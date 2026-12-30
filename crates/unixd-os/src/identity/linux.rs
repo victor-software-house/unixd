@@ -1,14 +1,18 @@
 //! Linux peer credential extraction (`SO_PEERCRED`, optional `SO_PEERPIDFD`,
 //! and `/proc/<pid>/exe`).
 
-use std::ffi::{c_int, c_void};
-use std::os::fd::{AsFd, AsRawFd as _, FromRawFd as _, OwnedFd};
-use std::os::unix::ffi::OsStrExt as _;
-use std::path::{Path, PathBuf};
-use std::{fs, io};
+use std::{
+    ffi::{c_int, c_void},
+    fs,
+    io::{self, Error as IoError},
+    os::{
+        fd::{AsFd, AsRawFd as _, FromRawFd as _, OwnedFd},
+        unix::ffi::OsStrExt as _,
+    },
+    path::{Path, PathBuf},
+};
 
-use rustix::io::Errno;
-use rustix::net::sockopt;
+use rustix::{io::Errno, net::sockopt};
 
 use super::{BinaryStatus, PeerIdentity};
 
@@ -120,7 +124,7 @@ pub(super) fn peer_pidfd(socket: impl AsFd) -> io::Result<Option<OwnedFd>> {
         let owned = unsafe { OwnedFd::from_raw_fd(raw_fd) };
         return Ok(Some(owned));
     }
-    let error = io::Error::last_os_error();
+    let error = IoError::last_os_error();
     match error.raw_os_error() {
         Some(code)
             if code == Errno::NOPROTOOPT.raw_os_error()

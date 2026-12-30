@@ -1,7 +1,7 @@
 //! Sans-IO framing codecs: newline-delimited JSON ([`NdjsonCodec`]) and
 //! 4-byte length-prefixed binary frames ([`LengthPrefixedCodec`]).
 
-use std::{error, fmt};
+use std::{error::Error, fmt};
 
 use memchr::memchr;
 
@@ -21,7 +21,7 @@ impl fmt::Display for CodecError {
     }
 }
 
-impl error::Error for CodecError {}
+impl Error for CodecError {}
 
 /// Step outcome produced by [`FrameCodec::decode`].
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -90,7 +90,8 @@ impl FrameCodec for NdjsonCodec {
 
     fn decode(&self, buf: &mut Vec<u8>, scan_from: usize, max_frame_bytes: usize) -> DecodeStep {
         let start = scan_from.min(buf.len());
-        if let Some(rel) = memchr(b'\n', &buf[start..]) {
+        let tail = buf.get(start..).unwrap_or_default();
+        if let Some(rel) = memchr(b'\n', tail) {
             let nl = start + rel;
             if nl >= max_frame_bytes {
                 return DecodeStep::Oversize;
@@ -142,23 +143,20 @@ impl FrameCodec for LengthPrefixedCodec {
     }
 
     fn decode(&self, buf: &mut Vec<u8>, _scan_from: usize, max_frame_bytes: usize) -> DecodeStep {
-        if buf.len() < Self::HEADER_BYTES {
+        let Some(&header) = buf.first_chunk::<{ Self::HEADER_BYTES }>() else {
             return DecodeStep::Incomplete;
-        }
-        let header: [u8; Self::HEADER_BYTES] = [buf[0], buf[1], buf[2], buf[3]];
-        let Ok(payload_len) = usize::try_from(u32::from_be_bytes(header)) else {
-            return DecodeStep::Oversize;
         };
-        if payload_len > max_frame_bytes {
-            return DecodeStep::Oversize;
+        match usize::try_from(u32::from_be_bytes(header)) {
+            Ok(payload_len) if payload_len <= max_frame_bytes => {
+                let total = Self::HEADER_BYTES.saturating_add(payload_len);
+                let Some(frame) = buf.get(Self::HEADER_BYTES..total).map(<[u8]>::to_vec) else {
+                    return DecodeStep::Incomplete;
+                };
+                buf.drain(..total);
+                DecodeStep::Frame(frame)
+            }
+            Ok(_) | Err(_) => DecodeStep::Oversize,
         }
-        let total = Self::HEADER_BYTES.saturating_add(payload_len);
-        if buf.len() < total {
-            return DecodeStep::Incomplete;
-        }
-        let frame = buf[Self::HEADER_BYTES..total].to_vec();
-        buf.drain(..total);
-        DecodeStep::Frame(frame)
     }
 
     fn max_wire_bytes(&self, max_frame_bytes: usize) -> usize {

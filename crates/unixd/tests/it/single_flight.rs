@@ -1,11 +1,15 @@
 //! Synchronous `SingleFlight` deduplication, error sharing, and `DropGuard`
 //! cleanup on leader unwind.
 
-use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Barrier};
-use std::thread;
-use std::time::Duration;
+use std::{
+    panic::{AssertUnwindSafe, catch_unwind},
+    sync::{
+        Arc, Barrier,
+        atomic::{AtomicUsize, Ordering},
+    },
+    thread,
+    time::Duration,
+};
 
 use unixd::{FlightError, SingleFlight};
 

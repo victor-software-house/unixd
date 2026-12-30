@@ -2,17 +2,18 @@
 //! iCloud Keychain (`kSecAttrSynchronizable`) modes plus self Developer ID
 //! signature verification.
 
-use std::ffi::c_void;
-use std::ptr;
+use std::{ffi::c_void, ptr};
 
-use secrecy::SecretBox;
-use secrecy::zeroize::Zeroize as _;
+use secrecy::{SecretBox, zeroize::Zeroize as _};
 
-use super::macos_cf::{
-    CFBooleanRef, CFDictionaryRef, CFStringRef, CFTypeRef, CfOwned, build_dict, cf_data,
-    cf_data_bytes, cf_string, dict_u32, kCFBooleanTrue,
+use super::{
+    Keystore, KeystoreError,
+    macos_cf::{
+        CFBooleanRef, CFDictionaryRef, CFStringRef, CFTypeRef, CfOwned, build_dict, cf_data,
+        cf_data_bytes, cf_string, dict_u32, kCFBooleanTrue,
+    },
+    validate_service_account,
 };
-use super::{Keystore, KeystoreError, validate_service_account};
 
 const K_SEC_CS_DEFAULT_FLAGS: u32 = 0;
 const K_SEC_CS_SIGNING_INFORMATION: u32 = 1 << 1;
@@ -340,23 +341,24 @@ fn keychain_symbols() -> KeychainSymbols {
 /// Developer ID code signature with the hardened runtime enabled and without
 /// the ad-hoc flag.
 #[must_use]
+pub fn is_developer_id_signed() -> bool {
+    self_signing_flags().is_some_and(|flags| {
+        (flags & K_SEC_CODE_SIGNATURE_ADHOC) == 0 && (flags & K_SEC_CODE_SIGNATURE_RUNTIME) != 0
+    })
+}
+
 #[expect(
     unsafe_code,
     reason = "checks running process Developer ID code signature via Security.framework"
 )]
-pub fn is_developer_id_signed() -> bool {
+fn self_signing_flags() -> Option<u32> {
     let mut self_code: SecCodeRef = ptr::null();
     // SAFETY: `self_code` is a valid writable out-pointer.
     let status = unsafe { SecCodeCopySelf(K_SEC_CS_DEFAULT_FLAGS, &raw mut self_code) };
-    if status != ERR_SEC_SUCCESS {
-        return false;
-    }
-    let Some(code) = CfOwned::from_non_null(self_code) else {
-        return false;
-    };
-    let Some(req_text) = cf_string(DEVELOPER_ID_REQUIREMENT) else {
-        return false;
-    };
+    let code = (status == ERR_SEC_SUCCESS)
+        .then(|| CfOwned::from_non_null(self_code))
+        .flatten()?;
+    let req_text = cf_string(DEVELOPER_ID_REQUIREMENT)?;
     let mut requirement: SecRequirementRef = ptr::null();
     // SAFETY: `req_text` is a valid CFStringRef and `requirement` is a valid
     // out-pointer.
@@ -367,29 +369,23 @@ pub fn is_developer_id_signed() -> bool {
             &raw mut requirement,
         )
     };
-    let Some(req) = (req_rc == ERR_SEC_SUCCESS)
+    let req = (req_rc == ERR_SEC_SUCCESS)
         .then(|| CfOwned::from_non_null(requirement))
-        .flatten()
-    else {
-        return false;
-    };
+        .flatten()?;
     // SAFETY: `code` and `req` are valid owned Security.framework references.
     if unsafe { SecCodeCheckValidity(code.as_ptr(), K_SEC_CS_DEFAULT_FLAGS, req.as_ptr()) }
         != ERR_SEC_SUCCESS
     {
-        return false;
+        return None;
     }
     let mut static_raw: SecStaticCodeRef = ptr::null();
     // SAFETY: `code` is valid and `static_raw` is a writable out-pointer.
     let sc_rc = unsafe {
         SecCodeCopyStaticCode(code.as_ptr(), K_SEC_CS_DEFAULT_FLAGS, &raw mut static_raw)
     };
-    let Some(static_code) = (sc_rc == ERR_SEC_SUCCESS)
+    let static_code = (sc_rc == ERR_SEC_SUCCESS)
         .then(|| CfOwned::from_non_null(static_raw))
-        .flatten()
-    else {
-        return false;
-    };
+        .flatten()?;
     let mut info_raw: CFDictionaryRef = ptr::null();
     // SAFETY: `static_code` is valid and `info_raw` is a writable out-pointer.
     let info_rc = unsafe {
@@ -399,18 +395,12 @@ pub fn is_developer_id_signed() -> bool {
             &raw mut info_raw,
         )
     };
-    let Some(info) = (info_rc == ERR_SEC_SUCCESS)
+    let info = (info_rc == ERR_SEC_SUCCESS)
         .then(|| CfOwned::from_non_null(info_raw))
-        .flatten()
-    else {
-        return false;
-    };
+        .flatten()?;
     // SAFETY: `kSecCodeInfoFlags` is a constant framework global.
     let flags_key = unsafe { kSecCodeInfoFlags };
-    let Some(flags) = dict_u32(&info, flags_key) else {
-        return false;
-    };
-    (flags & K_SEC_CODE_SIGNATURE_ADHOC) == 0 && (flags & K_SEC_CODE_SIGNATURE_RUNTIME) != 0
+    dict_u32(&info, flags_key)
 }
 
 #[expect(
@@ -458,6 +448,10 @@ fn read_item(
     match String::from_utf8(bytes) {
         Ok(text) => Ok(Some(SecretBox::new(Box::new(text)))),
         Err(err) => {
+            #[expect(
+                clippy::collection_is_never_read,
+                reason = "buffer is zeroized in place before drop to scrub invalid UTF-8 secret bytes"
+            )]
             let mut raw = err.into_bytes();
             raw.zeroize();
             Err(KeystoreError::InvalidUtf8)

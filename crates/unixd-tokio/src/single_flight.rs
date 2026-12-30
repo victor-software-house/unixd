@@ -5,11 +5,14 @@
 //! futures while holding the internal mutex, and remove the flight key via
 //! [`DropGuard`] even if the spawned task panics or is aborted.
 
-use std::collections::HashMap;
-use std::hash::Hash;
-use std::mem::DropGuard;
-use std::sync::{Arc, Mutex, PoisonError};
-use std::{error, fmt};
+use std::{
+    collections::HashMap,
+    error::Error,
+    fmt,
+    hash::Hash,
+    mem::DropGuard,
+    sync::{Arc, Mutex, PoisonError},
+};
 
 use tokio::sync::watch;
 
@@ -41,8 +44,8 @@ impl<E: fmt::Display> fmt::Display for AsyncFlightError<E> {
     }
 }
 
-impl<E: error::Error + 'static> error::Error for AsyncFlightError<E> {
-    fn source(&self) -> Option<&(dyn error::Error + 'static)> {
+impl<E: Error + 'static> Error for AsyncFlightError<E> {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
             Self::Failed(error) => Some(error.as_ref()),
             Self::Panicked => None,
@@ -158,10 +161,12 @@ where
         let leader_tx = {
             let mut flights = self.flights.lock().unwrap_or_else(PoisonError::into_inner);
             if flights.contains_key(&key) {
+                drop(flights);
                 None
             } else {
                 let (tx, rx) = watch::channel(None);
                 flights.insert(key.clone(), rx);
+                drop(flights);
                 Some(tx)
             }
         };

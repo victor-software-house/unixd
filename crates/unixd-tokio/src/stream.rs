@@ -3,10 +3,11 @@
 
 use std::io;
 
-use serde::Serialize;
-use serde::de::DeserializeOwned;
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-use tokio::net::UnixStream;
+use serde::{Serialize, de::DeserializeOwned};
+use tokio::{
+    io::{AsyncReadExt as _, AsyncWriteExt as _},
+    net::UnixStream,
+};
 use unixd_protocol::{DecodeStep, FrameCodec, FrameIoError, NdjsonCodec};
 
 /// Chunk size read per async socket read (64 KiB).
@@ -96,7 +97,11 @@ impl<C: FrameCodec> AsyncFrameStream<C> {
             let start = self.read_buf.len();
             let to_read = READ_CHUNK_BYTES.min(room);
             self.read_buf.resize(start + to_read, 0);
-            match self.stream.read(&mut self.read_buf[start..]).await {
+            let Some(dst) = self.read_buf.get_mut(start..) else {
+                self.read_buf.truncate(start);
+                return Err(FrameIoError::FrameTooLarge);
+            };
+            match self.stream.read(dst).await {
                 Ok(0) => {
                     self.read_buf.truncate(start);
                     return Err(if self.read_buf.is_empty() {
@@ -159,6 +164,10 @@ impl<C: FrameCodec> AsyncFrameStream<C> {
     /// # Errors
     ///
     /// [`FrameIoError::Encode`] or any error from [`Self::write_frame`].
+    #[expect(
+        clippy::future_not_send,
+        reason = "value is serialized before the first await; requiring T: Sync would break semver"
+    )]
     pub async fn write_json<T: Serialize>(&mut self, value: &T) -> Result<(), FrameIoError> {
         #[expect(
             clippy::map_err_ignore,

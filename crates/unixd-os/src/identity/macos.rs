@@ -2,11 +2,17 @@
 //! `LOCAL_PEERPID`, `proc_pidpath`) and atomic Apple Developer ID `SecCode`
 //! verification via Security.framework.
 
-use std::ffi::{OsString, c_int, c_void};
-use std::os::fd::{AsFd, AsRawFd as _};
-use std::os::unix::ffi::OsStringExt as _;
-use std::path::{Path, PathBuf};
-use std::{fs, io, ptr, slice};
+use std::{
+    ffi::{OsString, c_int, c_void},
+    fs,
+    io::{self, Error as IoError},
+    os::{
+        fd::{AsFd, AsRawFd as _},
+        unix::ffi::OsStringExt as _,
+    },
+    path::{Path, PathBuf},
+    ptr, slice,
+};
 
 use super::{
     AuditToken, BinaryStatus, PeerAuthError, PeerIdentity, PeerPolicy, encode_hex,
@@ -165,27 +171,21 @@ pub(super) fn check_process_binary(pid: u32, expected_path: Option<&Path>) -> Bi
     let Some(live_path) = resolve_pid_path(pid) else {
         return BinaryStatus::Unknown;
     };
-    if !live_path.exists() {
-        return BinaryStatus::Stale {
-            reason: "executable was unlinked on disk",
-        };
-    }
-    if let Some(expected) = expected_path {
+    let stale_reason = if !live_path.exists() {
+        Some("executable was unlinked on disk")
+    } else if expected_path.is_some_and(|expected| {
         let expected_canon = fs::canonicalize(expected).unwrap_or_else(|_| expected.to_path_buf());
-        if live_path != expected_canon {
-            return BinaryStatus::Stale {
-                reason: "running executable path does not match expected binary",
-            };
-        }
-    }
-    if let Some(code) = copy_guest_for_pid(pid)
-        && check_static_code_changed(&code)
-    {
-        return BinaryStatus::Stale {
-            reason: "on-disk code signature changed",
-        };
-    }
-    BinaryStatus::Current
+        live_path != expected_canon
+    }) {
+        Some("running executable path does not match expected binary")
+    } else {
+        copy_guest_for_pid(pid)
+            .is_some_and(|code| check_static_code_changed(&code))
+            .then_some("on-disk code signature changed")
+    };
+    stale_reason.map_or(BinaryStatus::Current, |reason| BinaryStatus::Stale {
+        reason,
+    })
 }
 
 #[expect(
@@ -269,7 +269,7 @@ fn peer_euid_egid(socket: impl AsFd) -> io::Result<(u32, u32)> {
             &raw mut group_id,
         )
     };
-    if rc == 0 { Ok((user_id, group_id)) } else { Err(io::Error::last_os_error()) }
+    if rc == 0 { Ok((user_id, group_id)) } else { Err(IoError::last_os_error()) }
 }
 
 pub(super) fn peer_identity(socket: impl AsFd) -> io::Result<PeerIdentity> {
@@ -362,30 +362,29 @@ pub(super) fn verify_signing_policy(
 
     // Evaluate Developer ID chain, Team ID, and signing ID / entitlement /
     // CDHash atomically against the running process's dynamic SecCode.
-    if !check_code_validity(&code, &requirement) {
-        return Err(PeerAuthError::CodeSignatureRejected);
-    }
+    check_code_validity(&code, &requirement)
+        .then_some(())
+        .ok_or(PeerAuthError::CodeSignatureRejected)?;
 
     // Verify hardened runtime and non-ad-hoc flags, then cryptographically pin
     // the inspected static code's CDHash back to the live dynamic SecCode so an
     // on-disk binary swap between calls cannot forge flags.
     let static_code = copy_static_code(&code).ok_or(PeerAuthError::CodeSignatureRejected)?;
     let info = copy_signing_info(&static_code).ok_or(PeerAuthError::CodeSignatureRejected)?;
-    let flags = dict_u32(&info, sec_key_flags()).ok_or(PeerAuthError::CodeSignatureRejected)?;
-    if (flags & K_SEC_CODE_SIGNATURE_ADHOC) != 0 || (flags & K_SEC_CODE_SIGNATURE_RUNTIME) == 0 {
-        return Err(PeerAuthError::CodeSignatureRejected);
-    }
-    let static_cdhash =
-        dict_data_bytes(&info, sec_key_unique()).ok_or(PeerAuthError::CodeSignatureRejected)?;
-    if !matches!(static_cdhash.len(), 20 | 32) {
-        return Err(PeerAuthError::CodeSignatureRejected);
-    }
+    dict_u32(&info, sec_key_flags())
+        .is_some_and(|flags| {
+            (flags & K_SEC_CODE_SIGNATURE_ADHOC) == 0 && (flags & K_SEC_CODE_SIGNATURE_RUNTIME) != 0
+        })
+        .then_some(())
+        .ok_or(PeerAuthError::CodeSignatureRejected)?;
+    let static_cdhash = dict_data_bytes(&info, sec_key_unique())
+        .filter(|digest| matches!(digest.len(), 20 | 32))
+        .ok_or(PeerAuthError::CodeSignatureRejected)?;
     let pin_req_text = format!(r#"cdhash H"{}""#, encode_hex(&static_cdhash));
     let pin_req = create_requirement(&pin_req_text).ok_or(PeerAuthError::CodeSignatureRejected)?;
-    if !check_code_validity(&code, &pin_req) {
-        return Err(PeerAuthError::CodeSignatureRejected);
-    }
-    Ok(())
+    check_code_validity(&code, &pin_req)
+        .then_some(())
+        .ok_or(PeerAuthError::CodeSignatureRejected)
 }
 
 #[expect(
@@ -567,9 +566,7 @@ fn dict_data_bytes(dict: &CfOwned, key: CFStringRef) -> Option<Vec<u8>> {
     let val_type = unsafe { CFGetTypeID(val) };
     // SAFETY: `CFDataGetTypeID` returns a constant type ID.
     let data_type = unsafe { CFDataGetTypeID() };
-    if val_type != data_type {
-        return None;
-    }
+    (val_type == data_type).then_some(())?;
     // SAFETY: `val` is verified to be a CFDataRef.
     let len = unsafe { CFDataGetLength(val) };
     let byte_len = usize::try_from(len).ok()?;
@@ -578,9 +575,9 @@ fn dict_data_bytes(dict: &CfOwned, key: CFStringRef) -> Option<Vec<u8>> {
     }
     // SAFETY: `val` is verified to be a CFDataRef.
     let ptr = unsafe { CFDataGetBytePtr(val) };
-    if ptr.is_null() {
-        return None;
-    }
-    // SAFETY: `ptr` points to `byte_len` readable bytes owned by `val`.
-    Some(unsafe { slice::from_raw_parts(ptr, byte_len) }.to_vec())
+    (!ptr.is_null()).then(|| {
+        // SAFETY: `ptr` is non-null and points to `byte_len` readable bytes
+        // owned by `val`.
+        unsafe { slice::from_raw_parts(ptr, byte_len) }.to_vec()
+    })
 }

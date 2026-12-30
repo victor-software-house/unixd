@@ -69,8 +69,10 @@
 //!   `AsyncRpcClient`, and lock-safe `AsyncSingleFlight`.
 //!
 //! ## Cargo features
-#![doc = document_features::document_features!()]
+#![doc = document_features!()]
 #![cfg_attr(docsrs, feature(doc_cfg))]
+
+use document_features::document_features;
 
 #[cfg(feature = "client")]
 #[cfg_attr(docsrs, doc(cfg(feature = "client")))]

@@ -1,14 +1,18 @@
 //! Event-driven reconnecting client link with interruptible backoff, clean
 //! `PumpEnd` termination, and owned background thread join support.
 
-use std::fmt;
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
-use std::sync::{Arc, Mutex, PoisonError};
-use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
+use std::{
+    fmt,
+    sync::{
+        Arc, Mutex, PoisonError,
+        atomic::{AtomicBool, Ordering},
+        mpsc::{self, Receiver, RecvTimeoutError, Sender},
+    },
+    thread::{self, JoinHandle},
+    time::{Duration, Instant},
+};
 
-use serde::Serialize;
-use serde::de::DeserializeOwned;
+use serde::{Serialize, de::DeserializeOwned};
 use unixd_protocol::{FrameCodec, NdjsonCodec, Protocol};
 
 use super::connector::{ConnectOutcome, Connector, SessionClient};
@@ -171,10 +175,7 @@ impl ReconnectingLink {
         let outbox = Mutex::new(rx);
         let handle = thread::spawn(move || {
             let mut wait = config.initial_backoff;
-            loop {
-                if drain_and_check_closed(&outbox) {
-                    return;
-                }
+            while !drain_and_check_closed(&outbox) {
                 let meta = make_meta();
                 let lost_reason = match connector.connect::<M, W>(&meta, &mut stop_older) {
                     Ok(ConnectOutcome::Welcomed {
@@ -183,11 +184,9 @@ impl ReconnectingLink {
                         welcome,
                     }) => {
                         wait = config.initial_backoff;
-                        if drain_and_check_closed(&outbox) {
-                            client.shutdown();
-                            return;
-                        }
-                        if !deliver(LinkEvent::Connected { protocol, welcome }) {
+                        if drain_and_check_closed(&outbox)
+                            || !deliver(LinkEvent::Connected { protocol, welcome })
+                        {
                             client.shutdown();
                             return;
                         }
@@ -216,10 +215,7 @@ impl ReconnectingLink {
                     }
                     Err(error) => error.to_string(),
                 };
-                if !deliver(LinkEvent::Lost(lost_reason)) {
-                    return;
-                }
-                if sleep_interruptible(&outbox, wait) {
+                if !deliver(LinkEvent::Lost(lost_reason)) || sleep_interruptible(&outbox, wait) {
                     return;
                 }
                 wait = wait.saturating_mul(2).min(config.max_backoff);
@@ -283,7 +279,7 @@ where
     let Ok(mut writer) = reader.clone_writer() else {
         return PumpEnd::Lost("failed to clone socket writer".to_owned());
     };
-    let close_requested = Mutex::new(false);
+    let close_requested = AtomicBool::new(false);
     let reader_end = thread::scope(|scope| {
         scope.spawn(|| {
             let rx = outbox.lock().unwrap_or_else(PoisonError::into_inner);
@@ -298,9 +294,7 @@ where
                     }
                     Outbound::StopPump => break,
                     Outbound::CloseLink => {
-                        *close_requested
-                            .lock()
-                            .unwrap_or_else(PoisonError::into_inner) = true;
+                        close_requested.store(true, Ordering::Release);
                         writer.shutdown_both();
                         break;
                     }
@@ -321,12 +315,5 @@ where
         let _ = stopper.send(Outbound::StopPump);
         end
     });
-    if *close_requested
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-    {
-        PumpEnd::Stop
-    } else {
-        reader_end
-    }
+    if close_requested.load(Ordering::Acquire) { PumpEnd::Stop } else { reader_end }
 }

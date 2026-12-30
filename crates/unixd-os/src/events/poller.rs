@@ -24,11 +24,15 @@ mod macos_ffi;
 #[path = "tests.rs"]
 mod tests;
 
-use std::collections::HashMap;
-use std::os::fd::BorrowedFd;
-use std::path::Path;
-use std::time::{Duration, Instant};
-use std::{fmt, io, mem, ops};
+use std::{
+    collections::BTreeMap,
+    fmt, io, mem, ops,
+    os::fd::BorrowedFd,
+    path::Path,
+    time::{Duration, Instant},
+};
+
+use backend::Backend;
 
 use crate::memory;
 
@@ -191,6 +195,7 @@ impl WatchId {
     }
 }
 
+#[derive(Clone, Copy)]
 pub(super) enum RawEvent {
     Io {
         token: Token,
@@ -224,9 +229,9 @@ type PressureCallback = Box<dyn FnMut(MemoryPressureLevel) + Send>;
 /// Persistent native kernel event loop (`kqueue(2)` on macOS, `epoll(7)` on
 /// Linux).
 pub struct Poller {
-    backend: backend::Backend,
+    backend: Backend,
     next_watch_id: u64,
-    debounces: HashMap<WatchId, DebounceState>,
+    debounces: BTreeMap<WatchId, DebounceState>,
     raw_scratch: Vec<RawEvent>,
     pressure_token: Option<Token>,
     pressure_callback: Option<PressureCallback>,
@@ -253,9 +258,9 @@ impl Poller {
     /// Returns an OS I/O error if `kqueue(2)` or `epoll_create1(2)` fails.
     pub fn new() -> io::Result<Self> {
         Ok(Self {
-            backend: backend::Backend::new()?,
+            backend: Backend::new()?,
             next_watch_id: 1,
-            debounces: HashMap::new(),
+            debounces: BTreeMap::new(),
             raw_scratch: Vec::with_capacity(64),
             pressure_token: None,
             pressure_callback: None,
@@ -445,16 +450,11 @@ impl Poller {
             self.process_raw_events(after, events);
             self.flush_due_debounces(after, events);
 
-            if !events.is_empty() {
-                return Ok(events.len());
-            }
-            if let Some(limit) = deadline
-                && after >= limit
+            if !events.is_empty()
+                || timeout == Some(Duration::ZERO)
+                || deadline.is_some_and(|limit| after >= limit)
             {
-                return Ok(0);
-            }
-            if timeout == Some(Duration::ZERO) {
-                return Ok(0);
+                return Ok(events.len());
             }
         }
     }
@@ -480,7 +480,7 @@ impl Poller {
         mem::swap(&mut raw, &mut self.raw_scratch);
         let mut emitted_watches: Vec<WatchId> = Vec::new();
 
-        for item in raw.drain(..) {
+        for &item in &raw {
             match item {
                 RawEvent::Io { token, readiness } => {
                     out.push(Event {
@@ -521,6 +521,7 @@ impl Poller {
             }
         }
 
+        raw.clear();
         self.raw_scratch = raw;
     }
 

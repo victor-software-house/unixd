@@ -2,26 +2,30 @@
 //! re-entrancy, buffered pipelined handshake, `ProtocolRange` refusals, and
 //! owned `ReconnectingLink` teardown.
 
-use std::io::{Read as _, Write as _};
-use std::os::unix::net::{UnixListener, UnixStream};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, mpsc};
-use std::time::{Duration, Instant};
-use std::{process, thread};
+use std::{
+    io::{Read as _, Write as _},
+    os::unix::net::{UnixListener, UnixStream},
+    process,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+        mpsc,
+    },
+    thread,
+    time::{Duration, Instant},
+};
 
 use rustix::process::{Pid, Signal, kill_process};
 use serde::{Deserialize, Serialize};
+use tempfile::{Builder, TempDir};
 use unixd::{
     ClientId, ConnectError, ConnectOutcome, Connector, HubHandle, Lifecycle, Limits, LinkConfig,
     LinkEvent, LinkHandle, ListenerSource, Mux, Protocol, ProtocolRange, ReconnectingLink, Refusal,
     SessionHandler, Shutdown,
 };
 
-fn short_tempdir() -> tempfile::TempDir {
-    tempfile::Builder::new()
-        .prefix("uxm-")
-        .tempdir_in("/tmp")
-        .unwrap()
+fn short_tempdir() -> TempDir {
+    Builder::new().prefix("uxm-").tempdir_in("/tmp").unwrap()
 }
 
 #[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]

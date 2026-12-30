@@ -1,24 +1,30 @@
 mod blobs;
 
-use std::collections::{HashMap, HashSet};
-use std::fs::{self, Metadata, TryLockError};
-use std::io::ErrorKind;
-use std::path::Path;
+use std::{
+    collections::{BTreeSet, HashMap, HashSet},
+    fs::{self, Metadata, TryLockError},
+    io::ErrorKind,
+    path::Path,
+};
 
-use unixd_os::clock::{duration_to_millis, system_time_from_ms};
-use unixd_os::lock::KeyLockGuard;
-use unixd_os::private::{
-    ensure_private_dir, open_private_lock, regular_or_remove, remove_if_present, sync_dir,
-    validate_private_dir,
+use unixd_os::{
+    clock::{duration_to_millis, system_time_from_ms},
+    lock::KeyLockGuard,
+    private::{
+        ensure_private_dir, open_private_lock, regular_or_remove, remove_if_present, sync_dir,
+        validate_private_dir,
+    },
 };
 
 use self::blobs::{GcScope, gc_blobs};
-use crate::entry::{BLOB_ENTRY_MAX_BYTES, Header, read_header};
-use crate::store::{
-    BLOBS, ENTRIES, Inner, LOCKS, MAINTENANCE, PRUNE_LOCK, TEMPORARY_SUFFIX, blob_path, entry_path,
-    lock_path, modified_ms,
+use crate::{
+    Error, Prune, Usage,
+    entry::{BLOB_ENTRY_MAX_BYTES, Header, read_header},
+    store::{
+        BLOBS, ENTRIES, Inner, LOCKS, MAINTENANCE, PRUNE_LOCK, TEMPORARY_SUFFIX, blob_path,
+        entry_path, lock_path, modified_ms,
+    },
 };
-use crate::{Error, Prune, Usage};
 
 #[derive(Clone, Copy)]
 pub(crate) enum Wait {
@@ -38,7 +44,7 @@ struct ScanState {
     kept: Vec<KeptEntry>,
     live_counts: HashMap<String, usize>,
     locked_live_blobs: HashSet<String>,
-    evicted_blobs: HashSet<String>,
+    evicted_blobs: BTreeSet<String>,
 }
 
 /// Holds the maintenance lock shared, so only [`crate::Cache::clear`] excludes
@@ -124,7 +130,7 @@ fn scan_entries(
         kept: Vec::new(),
         live_counts: HashMap::new(),
         locked_live_blobs: HashSet::new(),
-        evicted_blobs: HashSet::new(),
+        evicted_blobs: BTreeSet::new(),
     };
     for item in fs::read_dir(entries).map_err(|error| Error::io(&error))? {
         let path = item.map_err(|error| Error::io(&error))?.path();
@@ -220,7 +226,7 @@ fn evict_lru(
     left: &mut Usage,
     outcome: &mut Prune,
     live_counts: &mut HashMap<String, usize>,
-    evicted_blobs: &mut HashSet<String>,
+    evicted_blobs: &mut BTreeSet<String>,
 ) -> Result<(), Error> {
     kept.sort_by_key(|entry| entry.used_ms);
     let target_entries = inner.limits.target_entries.min(inner.limits.hard_entries);

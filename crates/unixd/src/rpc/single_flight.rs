@@ -1,11 +1,14 @@
 //! Zero-Tokio synchronous request deduplication (`Mutex` + `Condvar` +
 //! `DropGuard`), without `catch_unwind` control flow.
 
-use std::collections::HashMap;
-use std::hash::Hash;
-use std::mem::DropGuard;
-use std::sync::{Arc, Condvar, Mutex, PoisonError};
-use std::{error, fmt};
+use std::{
+    collections::HashMap,
+    error::Error,
+    fmt,
+    hash::Hash,
+    mem::DropGuard,
+    sync::{Arc, Condvar, Mutex, PoisonError},
+};
 
 /// Why a shared [`SingleFlight::run`] failed. Every caller joining the flight
 /// receives the same error.
@@ -36,8 +39,8 @@ impl<E: fmt::Display> fmt::Display for FlightError<E> {
     }
 }
 
-impl<E: error::Error + 'static> error::Error for FlightError<E> {
-    fn source(&self) -> Option<&(dyn error::Error + 'static)> {
+impl<E: Error + 'static> Error for FlightError<E> {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
             Self::Failed(error) => Some(error.as_ref()),
             Self::Panicked => None,
@@ -61,6 +64,7 @@ impl<T, E> Slot<T, E> {
     fn complete(&self, outcome: Result<T, FlightError<E>>) {
         let mut guard = self.result.lock().unwrap_or_else(PoisonError::into_inner);
         *guard = Some(outcome);
+        drop(guard);
         self.done.notify_all();
     }
 

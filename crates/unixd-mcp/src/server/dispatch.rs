@@ -1,18 +1,19 @@
 //! Per-connection Streamable HTTP MCP method dispatch (`POST`, `GET`, `DELETE`)
 //! and `Mcp-Session-Id` lifecycle handling for [`crate::McpUdsServer`].
 
-use std::os::unix::net::UnixStream;
-use std::time::Duration;
+use std::{os::unix::net::UnixStream, time::Duration};
 
 use serde_json::Value;
 use unixd_os::identity::{PeerIdentity, peer_identity};
 
 use super::{MCP_SESSION_HEADER, McpHandler, McpReply, McpRequestContext, ServerShared};
-use crate::http::{
-    HttpRequest, HttpResponse, read_http_request_timed, write_http_response_timed, write_sse_event,
-    write_sse_response_headers_timed,
+use crate::{
+    http::{
+        HttpRequest, HttpResponse, read_http_request_timed, write_http_response_timed,
+        write_sse_event, write_sse_response_headers_timed,
+    },
+    token::file::generate_random_hex,
 };
-use crate::token::file::generate_random_hex;
 
 const SESSION_ID_BYTES: usize = 16;
 
@@ -107,25 +108,26 @@ fn handle_get<H: McpHandler>(
     request: &HttpRequest,
     shared: &ServerShared<H>,
 ) {
-    let Some(session_id) = request.header(MCP_SESSION_HEADER) else {
-        let resp = HttpResponse::text(400, "missing Mcp-Session-Id header");
-        let _ = write_http_response_timed(stream, &resp, shared.config.limits.write_timeout);
-        return;
+    let write_timeout = shared.config.limits.write_timeout;
+    let session = match request.header(MCP_SESSION_HEADER) {
+        Some(sid) if shared.touch_session(sid) => Ok(sid),
+        Some(_) => Err(HttpResponse::text(404, "unknown MCP session")),
+        None => Err(HttpResponse::text(400, "missing Mcp-Session-Id header")),
     };
-    if !shared.touch_session(session_id) {
-        let resp = HttpResponse::text(404, "unknown MCP session");
-        let _ = write_http_response_timed(stream, &resp, shared.config.limits.write_timeout);
-        return;
-    }
-    let events = shared.handler.open_event_stream(session_id);
-    let extra = vec![(MCP_SESSION_HEADER.to_owned(), session_id.to_owned())];
-    if write_sse_response_headers_timed(stream, &extra, shared.config.limits.write_timeout).is_err()
-    {
-        return;
-    }
-    for event in &events {
-        if write_sse_event(&mut *stream, event).is_err() {
-            return;
+    match session {
+        Err(resp) => {
+            let _ = write_http_response_timed(stream, &resp, write_timeout);
+        }
+        Ok(session_id) => {
+            let events = shared.handler.open_event_stream(session_id);
+            let extra = vec![(MCP_SESSION_HEADER.to_owned(), session_id.to_owned())];
+            if write_sse_response_headers_timed(stream, &extra, write_timeout).is_ok() {
+                for event in &events {
+                    if write_sse_event(&mut *stream, event).is_err() {
+                        break;
+                    }
+                }
+            }
         }
     }
 }

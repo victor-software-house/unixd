@@ -1,20 +1,24 @@
 //! Blocking session connector with peer-UID verification, `ProtocolRange`
 //! handshake, hardened `AutoStart`, and 64 KiB buffered [`SessionClient`].
 
-use std::ffi::OsString;
-use std::io;
-use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::{
+    ffi::OsString,
+    io,
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
 
-use serde::Serialize;
-use serde::de::DeserializeOwned;
-use unixd_os::identity::{peer_uid, trusted_listener};
-use unixd_os::lock::{StartLock, wait_for_release, wait_for_socket_closed};
-use unixd_os::process::{SpawnSpec, spawn_and_wait_ready};
-use unixd_os::socket::connect_with_timeout;
-use unixd_protocol::stream::remaining;
+use bok::With;
+use serde::{Serialize, de::DeserializeOwned};
+use unixd_os::{
+    identity::{peer_uid, trusted_listener},
+    lock::{StartLock, wait_for_release, wait_for_socket_closed},
+    process::{SpawnSpec, spawn_and_wait_ready},
+    socket::connect_with_timeout,
+};
 use unixd_protocol::{
-    FrameCodec, FrameStream, FrameWriter, Hello, HelloReply, Limits, NdjsonCodec, Protocol, Refusal,
+    FrameCodec, FrameStream, FrameWriter, Hello, HelloReply, Limits, NdjsonCodec, Protocol,
+    Refusal, stream::remaining,
 };
 
 use super::error::{ConnectError, map_frame_err};
@@ -138,13 +142,19 @@ pub enum ConnectOutcome<W, C = NdjsonCodec> {
 /// Connects to a persistent session daemon socket, validating peer UID,
 /// performing the [`Hello`]/[`HelloReply`] handshake, and optionally
 /// auto-starting a managed daemon.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, With)]
+#[bok(with(only(limits, deadline, auto_start)))]
 pub struct Connector<C = NdjsonCodec> {
     socket: PathBuf,
     protocol: Protocol,
     codec: C,
+    /// Framing limits.
+    #[bok(with(const))]
     limits: Limits,
+    /// Handshake and connect deadline.
+    #[bok(with(const))]
     deadline: Duration,
+    /// Hardened self-spawn behind `start.lock` when no daemon listens.
     auto_start: Option<AutoStart>,
 }
 
@@ -167,27 +177,6 @@ impl<C: FrameCodec> Connector<C> {
             deadline: Duration::from_secs(5),
             auto_start: None,
         }
-    }
-
-    /// Sets the handshake and connect deadline.
-    #[must_use]
-    pub const fn with_deadline(mut self, deadline: Duration) -> Self {
-        self.deadline = deadline;
-        self
-    }
-
-    /// Sets framing limits.
-    #[must_use]
-    pub const fn with_limits(mut self, limits: Limits) -> Self {
-        self.limits = limits;
-        self
-    }
-
-    /// Enables hardened self-spawn behind `start.lock` when no daemon listens.
-    #[must_use]
-    pub fn with_auto_start(mut self, auto_start: AutoStart) -> Self {
-        self.auto_start = Some(auto_start);
-        self
     }
 
     /// Connects and completes the [`Hello`] handshake.
@@ -214,23 +203,25 @@ impl<C: FrameCodec> Connector<C> {
         if let Some(outcome) = self.try_join(meta, deadline, &mut stop_older)? {
             return Ok(outcome);
         }
-        let Some(auto) = &self.auto_start else {
-            return Err(ConnectError::Unavailable);
-        };
+        let auto = self.auto_start.as_ref().ok_or(ConnectError::Unavailable)?;
         let dir = auto
             .resolve_dir(&self.socket)
             .ok_or(ConnectError::Unavailable)?;
         let _start_lock = StartLock::acquire(dir.join(START_LOCK_NAME))?;
         let lock_deadline = Instant::now() + self.deadline;
-        if let Some(outcome) = self.try_join(meta, lock_deadline, &mut stop_older)? {
-            return Ok(outcome);
-        }
-        let spawn_deadline = Instant::now() + auto.spec.ready_timeout.max(self.deadline);
-        #[cfg(feature = "tracing")]
-        tracing::debug!("unixd.client.autostart");
-        auto.spawn_and_wait(Some(spawn_deadline))?;
-        self.try_join(meta, spawn_deadline, &mut |_, _| false)?
-            .ok_or(ConnectError::Unavailable)
+        self.try_join(meta, lock_deadline, &mut stop_older)?
+            .map_or_else(
+                || {
+                    let spawn_deadline =
+                        Instant::now() + auto.spec.ready_timeout.max(self.deadline);
+                    #[cfg(feature = "tracing")]
+                    tracing::debug!("unixd.client.autostart");
+                    auto.spawn_and_wait(Some(spawn_deadline))?;
+                    self.try_join(meta, spawn_deadline, &mut |_, _| false)?
+                        .ok_or(ConnectError::Unavailable)
+                },
+                Ok,
+            )
     }
 
     fn try_join<M, W>(
@@ -247,36 +238,25 @@ impl<C: FrameCodec> Connector<C> {
             return Ok(None);
         };
         match outcome {
-            RawJoin::Welcomed {
-                protocol,
-                client,
-                welcome,
-            } => Ok(Some(ConnectOutcome::Welcomed {
-                protocol,
-                client,
-                welcome,
-            })),
-            RawJoin::Rejected { code, message } => {
-                Ok(Some(ConnectOutcome::Rejected { code, message }))
-            }
+            RawJoin::Ready(ready) => Ok(Some(ready)),
             RawJoin::ProtocolMismatch {
                 mut client,
                 min,
                 max,
-            } => {
-                if min > self.protocol {
-                    return Ok(Some(ConnectOutcome::DaemonNewer { min, max }));
-                }
-                if max < self.protocol {
-                    if self.auto_start.is_none() || !stop_older(&mut client, max) {
-                        return Ok(Some(ConnectOutcome::DaemonOlder { min, max }));
-                    }
+            } if min <= self.protocol && max < self.protocol => {
+                if self.auto_start.is_some() && stop_older(&mut client, max) {
                     drop(client);
                     self.wait_for_old_daemon_exit(deadline)?;
-                    return Ok(None);
+                    Ok(None)
+                } else {
+                    Ok(Some(ConnectOutcome::DaemonOlder { min, max }))
                 }
-                Ok(Some(ConnectOutcome::DaemonNewer { min, max }))
             }
+            RawJoin::ProtocolMismatch {
+                client: _,
+                min,
+                max,
+            } => Ok(Some(ConnectOutcome::DaemonNewer { min, max })),
         }
     }
 
@@ -326,16 +306,19 @@ impl<C: FrameCodec> Connector<C> {
             HelloReply::Welcome {
                 protocol,
                 meta: welcome,
-            } => Ok(Some(RawJoin::Welcomed {
+            } => Ok(Some(RawJoin::Ready(ConnectOutcome::Welcomed {
                 protocol,
                 client,
                 welcome,
-            })),
+            }))),
             HelloReply::Refused(Refusal::ProtocolMismatch { min, max }) => {
                 Ok(Some(RawJoin::ProtocolMismatch { client, min, max }))
             }
             HelloReply::Refused(Refusal::Rejected { code, message }) => {
-                Ok(Some(RawJoin::Rejected { code, message }))
+                Ok(Some(RawJoin::Ready(ConnectOutcome::Rejected {
+                    code,
+                    message,
+                })))
             }
         }
     }
@@ -363,19 +346,11 @@ impl<C: FrameCodec> Connector<C> {
 }
 
 enum RawJoin<W, C> {
-    Welcomed {
-        protocol: Protocol,
-        client: SessionClient<C>,
-        welcome: W,
-    },
+    Ready(ConnectOutcome<W, C>),
     ProtocolMismatch {
         client: SessionClient<C>,
         min: Protocol,
         max: Protocol,
-    },
-    Rejected {
-        code: String,
-        message: String,
     },
 }
 

@@ -2,23 +2,31 @@
 //! `epoll(7)`) and a bounded worker pool with accept backpressure and clean
 //! condvar drain.
 
-use std::io::{self, ErrorKind, Read as _, Write as _};
-use std::os::fd::AsFd as _;
-use std::os::unix::net::{UnixListener, UnixStream};
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::mpsc::{self, Receiver, SyncSender};
-use std::sync::{Arc, Condvar, Mutex, PoisonError};
-use std::time::{Duration, Instant};
-use std::{fmt, thread};
+use std::{
+    fmt,
+    io::{self, ErrorKind, Read as _, Write as _},
+    os::{
+        fd::AsFd as _,
+        unix::net::{UnixListener, UnixStream},
+    },
+    sync::{
+        Arc, Condvar, Mutex, PoisonError,
+        atomic::{AtomicUsize, Ordering},
+        mpsc::{self, Receiver, SyncSender},
+    },
+    thread,
+    time::{Duration, Instant},
+};
 
-use serde::Serialize;
-use serde::de::DeserializeOwned;
+use serde::{Serialize, de::DeserializeOwned};
 use serde_json::value::RawValue;
-use unixd_os::activity::ActivityTransaction;
-use unixd_os::events::{Event, EventKind, Interest, KernelSignal, Poller, Token};
-use unixd_os::identity::{PeerPolicy, authorize_peer};
-use unixd_os::memory;
-use unixd_os::shutdown::Shutdown;
+use unixd_os::{
+    activity::ActivityTransaction,
+    events::{Event, EventKind, Interest, KernelSignal, Poller, Token},
+    identity::{PeerPolicy, authorize_peer},
+    memory,
+    shutdown::Shutdown,
+};
 use unixd_protocol::{
     Failure, Fault, FrameStream, Lifecycle, Limits, Negotiation, Outcome, Protocol, ProtocolRange,
     RpcRequest, RpcResponse,
@@ -188,7 +196,7 @@ impl<H: RpcHandler + 'static> RpcServer<H> {
     /// Serves one blocking RPC connection directly (single request, single
     /// response, then close).
     pub fn serve_connection(&self, stream: UnixStream) {
-        serve_one(
+        let _ = serve_one(
             stream,
             self.handler.as_ref(),
             self.protocols,
@@ -274,7 +282,7 @@ impl AcceptLoop<'_> {
             }
             let mut listener_ready = false;
             let mut signal_received = false;
-            for event in events.drain(..) {
+            for &event in &events {
                 match event.kind {
                     EventKind::Signal(_) => signal_received = true,
                     EventKind::Io(readiness) if event.token == TOKEN_LISTENER => {
@@ -288,6 +296,7 @@ impl AcceptLoop<'_> {
                     | EventKind::MemoryPressure(_) => {}
                 }
             }
+            events.clear();
             if signal_received {
                 break;
             }
@@ -324,7 +333,9 @@ impl DrainTracker {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         *left = left.saturating_sub(1);
-        if *left == 0 {
+        let done = *left == 0;
+        drop(left);
+        if done {
             self.cond.notify_all();
         }
     }
@@ -336,18 +347,20 @@ impl DrainTracker {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         while *left > 0 {
-            let Some(wait) = deadline.checked_duration_since(Instant::now()) else {
+            let Some(wait) = deadline
+                .checked_duration_since(Instant::now())
+                .filter(|wait| !wait.is_zero())
+            else {
+                drop(left);
                 return false;
             };
-            if wait.is_zero() {
-                return false;
-            }
             let (next, _) = self
                 .cond
                 .wait_timeout(left, wait)
                 .unwrap_or_else(PoisonError::into_inner);
             left = next;
         }
+        drop(left);
         true
     }
 }
@@ -370,7 +383,7 @@ fn spawn_worker<H: RpcHandler + 'static>(ctx: WorkerContext<H>) -> thread::JoinH
             let Ok(stream) = next else {
                 break;
             };
-            serve_one(
+            let _ = serve_one(
                 stream,
                 ctx.handler.as_ref(),
                 ctx.protocols,
@@ -417,22 +430,18 @@ fn serve_one<H: RpcHandler>(
     protocols: ProtocolRange,
     limits: Limits,
     peer_policy: &PeerPolicy,
-) {
+) -> Option<()> {
     let _activity = ActivityTransaction::begin();
     if authorize_peer(&stream, peer_policy).is_err() {
         #[cfg(feature = "tracing")]
         tracing::debug!("unixd.rpc.peer_rejected");
-        return;
+        return None;
     }
     let mut framed = FrameStream::new(stream, limits.max_frame_bytes, limits.retained_buffer_bytes);
     let read_deadline =
         (!limits.read_timeout.is_zero()).then(|| Instant::now() + limits.read_timeout);
-    let Ok(line) = framed.read_frame(read_deadline) else {
-        return;
-    };
-    let Ok(envelope) = serde_json::from_slice::<RpcRequest<&RawValue>>(&line) else {
-        return;
-    };
+    let line = framed.read_frame(read_deadline).ok()?;
+    let envelope = serde_json::from_slice::<RpcRequest<&RawValue>>(&line).ok()?;
     let (reply_protocol, outcome) =
         dispatch(handler, protocols, envelope.protocol, envelope.body.get());
     let response = RpcResponse {
@@ -444,6 +453,7 @@ fn serve_one<H: RpcHandler>(
         (!limits.write_timeout.is_zero()).then(|| Instant::now() + limits.write_timeout);
     let _ = framed.write_json(&response, write_deadline);
     let _ = framed.shutdown_write();
+    Some(())
 }
 
 fn dispatch<H: RpcHandler>(

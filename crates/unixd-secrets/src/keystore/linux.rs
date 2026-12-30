@@ -2,9 +2,11 @@
 //! kernel [`KeyutilsKeystore`].
 
 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
-use std::ffi::{CString, c_char, c_int, c_long, c_void};
-#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
-use std::{io, ptr};
+use std::{
+    ffi::{CString, c_char, c_int, c_long, c_void},
+    io::{Error as IoError, ErrorKind},
+    ptr,
+};
 
 use secrecy::SecretBox;
 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
@@ -176,7 +178,7 @@ fn key_description(service: &str, account: &str) -> Result<CString, KeystoreErro
 }
 
 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
-fn map_keyutils_errno(err: io::Error) -> KeystoreError {
+fn map_keyutils_errno(err: IoError) -> KeystoreError {
     match err.raw_os_error() {
         Some(ENOSYS | EACCES | EPERM) => {
             KeystoreError::Unavailable("Linux kernel keyring syscall denied or unsupported")
@@ -187,8 +189,28 @@ fn map_keyutils_errno(err: io::Error) -> KeystoreError {
 }
 
 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
-fn is_missing_key(err: &io::Error) -> bool {
+fn is_missing_key(err: &IoError) -> bool {
     matches!(err.raw_os_error(), Some(ENOKEY | EKEYEXPIRED | EKEYREVOKED))
+}
+
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+enum KeyctlRead {
+    Missing,
+    Bytes(usize),
+}
+
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+fn decode_read_len(rc: c_long) -> Result<KeyctlRead, KeystoreError> {
+    if rc < 0 {
+        let err = IoError::last_os_error();
+        if is_missing_key(&err) {
+            Ok(KeyctlRead::Missing)
+        } else {
+            Err(map_keyutils_errno(err))
+        }
+    } else {
+        usize::try_from(rc).map_or(Err(KeystoreError::Os(-1)), |len| Ok(KeyctlRead::Bytes(len)))
+    }
 }
 
 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
@@ -210,15 +232,8 @@ fn is_direct_child(target: KeyringTarget, serial: i32) -> Result<bool, KeystoreE
             ZERO_ARG,
         )
     };
-    if len_rc < 0 {
-        let err = io::Error::last_os_error();
-        if is_missing_key(&err) {
-            return Ok(false);
-        }
-        return Err(map_keyutils_errno(err));
-    }
-    let Ok(mut byte_len) = usize::try_from(len_rc) else {
-        return Err(KeystoreError::Os(-1));
+    let KeyctlRead::Bytes(mut byte_len) = decode_read_len(len_rc)? else {
+        return Ok(false);
     };
 
     for _ in 0..MAX_READ_RETRIES {
@@ -237,30 +252,24 @@ fn is_direct_child(target: KeyringTarget, serial: i32) -> Result<bool, KeystoreE
                 ZERO_ARG,
             )
         };
-        if read_rc < 0 {
-            let err = io::Error::last_os_error();
-            if is_missing_key(&err) {
-                return Ok(false);
+        match decode_read_len(read_rc)? {
+            KeyctlRead::Missing => return Ok(false),
+            KeyctlRead::Bytes(actual) if actual > byte_len => {
+                byte_len = actual;
             }
-            return Err(map_keyutils_errno(err));
+            KeyctlRead::Bytes(actual) => {
+                buf.truncate(actual);
+                return Ok(buf
+                    .as_chunks::<{ size_of::<i32>() }>()
+                    .0
+                    .iter()
+                    .any(|&bytes| i32::from_ne_bytes(bytes) == serial));
+            }
         }
-        let Ok(actual) = usize::try_from(read_rc) else {
-            return Err(KeystoreError::Os(-1));
-        };
-        if actual > byte_len {
-            byte_len = actual;
-            continue;
-        }
-        buf.truncate(actual);
-        return Ok(buf
-            .as_chunks::<{ size_of::<i32>() }>()
-            .0
-            .iter()
-            .any(|&bytes| i32::from_ne_bytes(bytes) == serial));
     }
 
-    Err(KeystoreError::Io(io::Error::new(
-        io::ErrorKind::Interrupted,
+    Err(KeystoreError::Io(IoError::new(
+        ErrorKind::Interrupted,
         "kernel keyring grew concurrently across membership read retries",
     )))
 }
@@ -286,19 +295,11 @@ fn lookup_serial(desc: &CString, target: KeyringTarget) -> Result<Option<i32>, K
         )
     };
     if rc < 0 {
-        let err = io::Error::last_os_error();
-        if is_missing_key(&err) {
-            return Ok(None);
-        }
-        return Err(map_keyutils_errno(err));
+        let err = IoError::last_os_error();
+        return if is_missing_key(&err) { Ok(None) } else { Err(map_keyutils_errno(err)) };
     }
-    let Ok(serial) = i32::try_from(rc) else {
-        return Err(KeystoreError::Os(-1));
-    };
-    if !is_direct_child(target, serial)? {
-        return Ok(None);
-    }
-    Ok(Some(serial))
+    let serial = i32::try_from(rc).map_or(Err(KeystoreError::Os(-1)), Ok)?;
+    Ok(is_direct_child(target, serial)?.then_some(serial))
 }
 
 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
@@ -329,66 +330,76 @@ fn get_key(
             ZERO_ARG,
         )
     };
-    if len_rc < 0 {
-        let err = io::Error::last_os_error();
-        if is_missing_key(&err) {
-            return Ok(None);
-        }
-        return Err(map_keyutils_errno(err));
+    match decode_read_len(len_rc)? {
+        KeyctlRead::Missing => Ok(None),
+        KeyctlRead::Bytes(payload_len) => read_key_payload(serial_arg, payload_len, max_bytes),
     }
-    let Ok(mut payload_len) = usize::try_from(len_rc) else {
-        return Err(KeystoreError::Os(-1));
-    };
+}
 
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+#[expect(
+    unsafe_code,
+    reason = "invokes Linux keyctl(KEYCTL_READ) syscall to read a kernel user key payload into a zeroized buffer"
+)]
+fn read_key_payload(
+    serial_arg: c_long,
+    mut payload_len: usize,
+    max_bytes: usize,
+) -> Result<Option<SecretBox<String>>, KeystoreError> {
     for _ in 0..MAX_READ_RETRIES {
-        if max_bytes > 0 && payload_len > max_bytes {
-            return Err(KeystoreError::TooLarge { limit: max_bytes });
-        }
-        if payload_len == 0 {
-            return Ok(Some(SecretBox::new(Box::new(String::new()))));
-        }
-        let mut buf = vec![0_u8; payload_len];
-        // SAFETY: `buf` has `payload_len` writable bytes for `KEYCTL_READ`.
-        let read_rc = unsafe {
-            syscall(
-                SYS_KEYCTL,
-                c_long::from(KEYCTL_READ),
-                serial_arg,
-                buf.as_mut_ptr(),
-                payload_len,
-                ZERO_ARG,
-            )
-        };
-        if read_rc < 0 {
-            buf.zeroize();
-            let err = io::Error::last_os_error();
-            if is_missing_key(&err) {
-                return Ok(None);
+        match payload_len {
+            len if max_bytes > 0 && len > max_bytes => {
+                return Err(KeystoreError::TooLarge { limit: max_bytes });
             }
-            return Err(map_keyutils_errno(err));
-        }
-        let Ok(actual) = usize::try_from(read_rc) else {
-            buf.zeroize();
-            return Err(KeystoreError::Os(-1));
-        };
-        if actual > payload_len {
-            buf.zeroize();
-            payload_len = actual;
-            continue;
-        }
-        buf.truncate(actual);
-        return match String::from_utf8(buf) {
-            Ok(text) => Ok(Some(SecretBox::new(Box::new(text)))),
-            Err(err) => {
-                let mut raw = err.into_bytes();
-                raw.zeroize();
-                Err(KeystoreError::InvalidUtf8)
+            0 => return Ok(Some(SecretBox::new(Box::new(String::new())))),
+            len => {
+                let mut buf = vec![0_u8; len];
+                // SAFETY: `buf` has `len` writable bytes for `KEYCTL_READ`.
+                let read_rc = unsafe {
+                    syscall(
+                        SYS_KEYCTL,
+                        c_long::from(KEYCTL_READ),
+                        serial_arg,
+                        buf.as_mut_ptr(),
+                        len,
+                        ZERO_ARG,
+                    )
+                };
+                match decode_read_len(read_rc) {
+                    Err(err) => {
+                        buf.zeroize();
+                        return Err(err);
+                    }
+                    Ok(KeyctlRead::Missing) => {
+                        buf.zeroize();
+                        return Ok(None);
+                    }
+                    Ok(KeyctlRead::Bytes(actual)) if actual > len => {
+                        buf.zeroize();
+                        payload_len = actual;
+                    }
+                    Ok(KeyctlRead::Bytes(actual)) => {
+                        buf.truncate(actual);
+                        return match String::from_utf8(buf) {
+                            Ok(text) => Ok(Some(SecretBox::new(Box::new(text)))),
+                            Err(err) => {
+                                #[expect(
+                                    clippy::collection_is_never_read,
+                                    reason = "buffer is zeroized in place before drop to scrub invalid UTF-8 secret bytes"
+                                )]
+                                let mut raw = err.into_bytes();
+                                raw.zeroize();
+                                Err(KeystoreError::InvalidUtf8)
+                            }
+                        };
+                    }
+                }
             }
-        };
+        }
     }
 
-    Err(KeystoreError::Io(io::Error::new(
-        io::ErrorKind::Interrupted,
+    Err(KeystoreError::Io(IoError::new(
+        ErrorKind::Interrupted,
         "kernel key payload grew concurrently across read retries",
     )))
 }
@@ -426,7 +437,7 @@ fn set_key(
         )
     };
     if rc < 0 {
-        return Err(map_keyutils_errno(io::Error::last_os_error()));
+        return Err(map_keyutils_errno(IoError::last_os_error()));
     }
     Ok(())
 }
@@ -453,13 +464,15 @@ fn delete_key(service: &str, account: &str, target: KeyringTarget) -> Result<boo
         )
     };
     if rc < 0 {
-        let err = io::Error::last_os_error();
+        let err = IoError::last_os_error();
         if is_missing_key(&err) || err.raw_os_error() == Some(ENOENT) {
-            return Ok(false);
+            Ok(false)
+        } else {
+            Err(map_keyutils_errno(err))
         }
-        return Err(map_keyutils_errno(err));
+    } else {
+        Ok(true)
     }
-    Ok(true)
 }
 
 #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]

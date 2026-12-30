@@ -1,30 +1,39 @@
 //! Linux `epoll(7)`, `signalfd(2)`, `inotify(7)`, and `pidfd_open(2)` backend
 //! for [`super::Poller`].
 
-use std::collections::HashMap;
-use std::ffi::{CStr, OsString};
-use std::io::{self, ErrorKind};
-use std::mem::MaybeUninit;
-use std::os::fd::{AsRawFd, BorrowedFd, OwnedFd, RawFd};
-use std::path::Path;
-use std::time::Duration;
-
-use rustix::buffer::spare_capacity;
-use rustix::event::{Timespec, epoll};
-use rustix::fs::inotify::{
-    CreateFlags as InotifyCreateFlags, Reader as InotifyReader, WatchFlags as InotifyWatchFlags,
-    add_watch, init as inotify_init, remove_watch,
+use std::{
+    collections::HashMap,
+    ffi::{CStr, OsString},
+    io::{self, Error as IoError, ErrorKind},
+    mem::MaybeUninit,
+    os::fd::{AsRawFd, BorrowedFd, OwnedFd, RawFd},
+    path::Path,
+    time::Duration,
 };
-use rustix::io::{Errno, read};
-use rustix::process::{Pid, PidfdFlags, pidfd_open};
 
-use super::linux_ffi::{
-    BIT_INT, BIT_TERM, SIGINT_NUM, SIGTERM_NUM, SigSet, block_thread_signals, broadcast_signal_bit,
-    build_sigset, claim_watcher_slot, create_signalfd, install_global_fallback_handlers,
-    release_watcher_slot, restore_thread_signals, set_watcher_mask, take_watcher_bits,
-    uninstall_global_fallback_handlers, update_signalfd,
+use rustix::{
+    buffer::spare_capacity,
+    event::{
+        Timespec,
+        epoll::{self, CreateFlags as EpollCreateFlags, EventData, EventFlags},
+    },
+    fs::inotify::{
+        CreateFlags as InotifyCreateFlags, Reader as InotifyReader,
+        WatchFlags as InotifyWatchFlags, add_watch, init as inotify_init, remove_watch,
+    },
+    io::{Errno, read},
+    process::{Pid, PidfdFlags, pidfd_open},
 };
-use super::{Interest, KernelSignal, RawEvent, Readiness, Token, WatchId};
+
+use super::{
+    Interest, KernelSignal, RawEvent, Readiness, Token, WatchId,
+    linux_ffi::{
+        BIT_INT, BIT_TERM, SIGINT_NUM, SIGTERM_NUM, SigSet, block_thread_signals,
+        broadcast_signal_bit, build_sigset, claim_watcher_slot, create_signalfd,
+        install_global_fallback_handlers, release_watcher_slot, restore_thread_signals,
+        set_watcher_mask, take_watcher_bits, uninstall_global_fallback_handlers, update_signalfd,
+    },
+};
 
 const MAX_EPOLL_TIMEOUT_MS: u64 = 2_147_483_647;
 
@@ -66,7 +75,7 @@ pub(super) struct Backend {
 
 impl Backend {
     pub(super) fn new() -> io::Result<Self> {
-        let epoll = epoll::create(epoll::CreateFlags::CLOEXEC).map_err(io::Error::from)?;
+        let epoll = epoll::create(EpollCreateFlags::CLOEXEC).map_err(IoError::from)?;
         Ok(Self {
             epoll,
             next_key: 1,
@@ -102,10 +111,10 @@ impl Backend {
         epoll::add(
             &self.epoll,
             fd,
-            epoll::EventData::new_u64(key),
+            EventData::new_u64(key),
             interest_to_epoll(interest),
         )
-        .map_err(io::Error::from)?;
+        .map_err(IoError::from)?;
         self.fds.insert(
             raw,
             FdRecord {
@@ -134,10 +143,10 @@ impl Backend {
         epoll::modify(
             &self.epoll,
             fd,
-            epoll::EventData::new_u64(record.key),
+            EventData::new_u64(record.key),
             interest_to_epoll(interest),
         )
-        .map_err(io::Error::from)?;
+        .map_err(IoError::from)?;
         record.token = token;
         record.interest = interest;
         self.sources.insert(record.key, Source::Fd(token));
@@ -151,7 +160,7 @@ impl Backend {
         }
         match epoll::delete(&self.epoll, fd) {
             Ok(()) | Err(Errno::NOENT | Errno::BADF) => Ok(()),
-            Err(err) => Err(io::Error::from(err)),
+            Err(err) => Err(IoError::from(err)),
         }
     }
 
@@ -189,13 +198,8 @@ impl Backend {
         }
         let sfd = create_signalfd(mask)?;
         let key = self.alloc_key();
-        epoll::add(
-            &self.epoll,
-            &sfd,
-            epoll::EventData::new_u64(key),
-            epoll::EventFlags::IN,
-        )
-        .map_err(io::Error::from)?;
+        epoll::add(&self.epoll, &sfd, EventData::new_u64(key), EventFlags::IN)
+            .map_err(IoError::from)?;
         self.sources.insert(key, Source::SignalFd);
         self.signalfd = Some((sfd, key));
         Ok(())
@@ -207,14 +211,9 @@ impl Backend {
         }
         let (slot_idx, efd) = claim_watcher_slot()?;
         let key = self.alloc_key();
-        if let Err(err) = epoll::add(
-            &self.epoll,
-            efd,
-            epoll::EventData::new_u64(key),
-            epoll::EventFlags::IN,
-        ) {
+        if let Err(err) = epoll::add(&self.epoll, efd, EventData::new_u64(key), EventFlags::IN) {
             let _ = release_watcher_slot(slot_idx);
-            return Err(io::Error::from(err));
+            return Err(IoError::from(err));
         }
         self.sources.insert(key, Source::SignalBroadcast);
         self.watcher_slot = Some((slot_idx, key));
@@ -224,7 +223,7 @@ impl Backend {
     pub(super) fn watch_file(&mut self, id: WatchId, path: &Path) -> io::Result<()> {
         let file_name = path
             .file_name()
-            .ok_or_else(|| io::Error::new(ErrorKind::InvalidInput, "watched path has no name"))?
+            .ok_or_else(|| IoError::new(ErrorKind::InvalidInput, "watched path has no name"))?
             .to_os_string();
         let parent = match path.parent() {
             Some(dir) if !dir.as_os_str().is_empty() => dir,
@@ -233,15 +232,10 @@ impl Backend {
 
         if self.inotify.is_none() {
             let fd = inotify_init(InotifyCreateFlags::NONBLOCK | InotifyCreateFlags::CLOEXEC)
-                .map_err(io::Error::from)?;
+                .map_err(IoError::from)?;
             let key = self.alloc_key();
-            epoll::add(
-                &self.epoll,
-                &fd,
-                epoll::EventData::new_u64(key),
-                epoll::EventFlags::IN,
-            )
-            .map_err(io::Error::from)?;
+            epoll::add(&self.epoll, &fd, EventData::new_u64(key), EventFlags::IN)
+                .map_err(IoError::from)?;
             self.sources.insert(key, Source::Inotify);
             self.inotify = Some(InotifyState {
                 fd,
@@ -252,7 +246,7 @@ impl Backend {
         }
 
         let Some(state) = self.inotify.as_mut() else {
-            return Err(io::Error::other("inotify state unavailable"));
+            return Err(IoError::other("inotify state unavailable"));
         };
         let flags = InotifyWatchFlags::MOVED_TO
             | InotifyWatchFlags::CREATE
@@ -262,7 +256,7 @@ impl Backend {
             | InotifyWatchFlags::DELETE_SELF
             | InotifyWatchFlags::MOVE_SELF
             | InotifyWatchFlags::ATTRIB;
-        let wd = add_watch(&state.fd, parent, flags).map_err(io::Error::from)?;
+        let wd = add_watch(&state.fd, parent, flags).map_err(IoError::from)?;
         state
             .dir_watches
             .entry(wd)
@@ -291,23 +285,18 @@ impl Backend {
 
     pub(super) fn watch_process(&mut self, pid: u32, token: Token) -> io::Result<()> {
         let Ok(raw_pid) = i32::try_from(pid) else {
-            return Err(io::Error::new(ErrorKind::InvalidInput, "pid out of range"));
+            return Err(IoError::new(ErrorKind::InvalidInput, "pid out of range"));
         };
         let Some(typed_pid) = Pid::from_raw(raw_pid) else {
-            return Err(io::Error::new(
+            return Err(IoError::new(
                 ErrorKind::InvalidInput,
                 "pid must be positive",
             ));
         };
-        let fd = pidfd_open(typed_pid, PidfdFlags::NONBLOCK).map_err(io::Error::from)?;
+        let fd = pidfd_open(typed_pid, PidfdFlags::NONBLOCK).map_err(IoError::from)?;
         let key = self.alloc_key();
-        epoll::add(
-            &self.epoll,
-            &fd,
-            epoll::EventData::new_u64(key),
-            epoll::EventFlags::IN,
-        )
-        .map_err(io::Error::from)?;
+        epoll::add(&self.epoll, &fd, EventData::new_u64(key), EventFlags::IN)
+            .map_err(IoError::from)?;
         self.sources.insert(key, Source::PidFd { token, pid });
         self.pidfds.insert(pid, (key, fd));
         Ok(())
@@ -320,11 +309,12 @@ impl Backend {
         self.sources.remove(&key);
         match epoll::delete(&self.epoll, &fd) {
             Ok(()) | Err(Errno::NOENT | Errno::BADF) => Ok(()),
-            Err(err) => Err(io::Error::from(err)),
+            Err(err) => Err(IoError::from(err)),
         }
     }
 
     #[expect(
+        clippy::needless_pass_by_ref_mut,
         clippy::unused_self,
         clippy::unnecessary_wraps,
         reason = "matches macOS Backend signature; Linux has no EVFILT_MEMORYSTATUS"
@@ -347,7 +337,7 @@ impl Backend {
         ) {
             Ok(_) => {}
             Err(Errno::INTR) => return Ok(()),
-            Err(err) => return Err(io::Error::from(err)),
+            Err(err) => return Err(IoError::from(err)),
         }
 
         let mut exited_pids: Vec<u32> = Vec::new();
@@ -363,11 +353,10 @@ impl Backend {
                     out.push(RawEvent::Io {
                         token: *token,
                         readiness: Readiness {
-                            readable: flags.contains(epoll::EventFlags::IN),
-                            writable: flags.contains(epoll::EventFlags::OUT),
-                            hangup: flags
-                                .intersects(epoll::EventFlags::RDHUP | epoll::EventFlags::HUP),
-                            error: flags.contains(epoll::EventFlags::ERR),
+                            readable: flags.contains(EventFlags::IN),
+                            writable: flags.contains(EventFlags::OUT),
+                            hangup: flags.intersects(EventFlags::RDHUP | EventFlags::HUP),
+                            error: flags.contains(EventFlags::ERR),
                         },
                     });
                 }
@@ -480,13 +469,13 @@ impl Drop for Backend {
     }
 }
 
-fn interest_to_epoll(interest: Interest) -> epoll::EventFlags {
-    let mut flags = epoll::EventFlags::RDHUP;
+fn interest_to_epoll(interest: Interest) -> EventFlags {
+    let mut flags = EventFlags::RDHUP;
     if interest.contains_read() {
-        flags |= epoll::EventFlags::IN;
+        flags |= EventFlags::IN;
     }
     if interest.contains_write() {
-        flags |= epoll::EventFlags::OUT;
+        flags |= EventFlags::OUT;
     }
     flags
 }

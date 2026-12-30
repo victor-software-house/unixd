@@ -22,18 +22,14 @@ pub(crate) fn determine_request_framing(
 ) -> Result<BodyFraming, HttpError> {
     let te = parse_transfer_encoding(headers)?;
     let cl = parse_content_length(headers, MessageRole::Request)?;
-    if te && cl.is_some() {
-        return Err(HttpError::MalformedRequest(
+    match (te, cl) {
+        (true, Some(_)) => Err(HttpError::MalformedRequest(
             "conflicting Transfer-Encoding and Content-Length headers",
-        ));
+        )),
+        (true, None) => Ok(BodyFraming::Chunked),
+        (false, Some(0) | None) => Ok(BodyFraming::Empty),
+        (false, Some(len)) => Ok(BodyFraming::ContentLength(len)),
     }
-    if te {
-        return Ok(BodyFraming::Chunked);
-    }
-    Ok(match cl {
-        Some(0) | None => BodyFraming::Empty,
-        Some(len) => BodyFraming::ContentLength(len),
-    })
 }
 
 pub(crate) fn determine_response_framing(
@@ -45,19 +41,15 @@ pub(crate) fn determine_response_framing(
     }
     let te = parse_transfer_encoding(headers)?;
     let cl = parse_content_length(headers, MessageRole::Response)?;
-    if te && cl.is_some() {
-        return Err(HttpError::MalformedResponse(
+    match (te, cl) {
+        (true, Some(_)) => Err(HttpError::MalformedResponse(
             "conflicting Transfer-Encoding and Content-Length headers",
-        ));
+        )),
+        (true, None) => Ok(BodyFraming::Chunked),
+        (false, Some(0)) => Ok(BodyFraming::Empty),
+        (false, Some(len)) => Ok(BodyFraming::ContentLength(len)),
+        (false, None) => Ok(BodyFraming::UntilEof),
     }
-    if te {
-        return Ok(BodyFraming::Chunked);
-    }
-    Ok(match cl {
-        Some(0) => BodyFraming::Empty,
-        Some(len) => BodyFraming::ContentLength(len),
-        None => BodyFraming::UntilEof,
-    })
 }
 
 fn parse_transfer_encoding(headers: &[(String, String)]) -> Result<bool, HttpError> {
@@ -112,31 +104,31 @@ where
     let mut scratch = [0_u8; 4096];
     let mut scan_from = 0_usize;
     loop {
-        if let Some(end) = find_header_end(&buf, scan_from) {
-            let leftover = buf.split_off(end + HEADER_DELIMITER.len());
-            buf.truncate(end);
-            return Ok((buf, leftover));
-        }
-        scan_from = buf.len().saturating_sub(HEADER_DELIMITER.len() - 1);
         if max_header_bytes > 0 && buf.len() >= max_header_bytes {
             return Err(HttpError::HeaderTooLarge);
         }
         let count = read_chunk(&mut scratch)?;
-        if count == 0 {
-            return Err(HttpError::Closed);
-        }
-        buf.extend_from_slice(&scratch[..count]);
-        if max_header_bytes > 0 {
-            if let Some(end) = find_header_end(&buf, scan_from) {
-                if end + HEADER_DELIMITER.len() > max_header_bytes {
-                    return Err(HttpError::HeaderTooLarge);
-                }
+        let chunk = (count > 0)
+            .then(|| scratch.get(..count))
+            .flatten()
+            .ok_or(HttpError::Closed)?;
+        buf.extend_from_slice(chunk);
+        match find_header_end(&buf, scan_from) {
+            Some(end)
+                if max_header_bytes > 0 && end + HEADER_DELIMITER.len() > max_header_bytes =>
+            {
+                return Err(HttpError::HeaderTooLarge);
+            }
+            Some(end) => {
                 let leftover = buf.split_off(end + HEADER_DELIMITER.len());
                 buf.truncate(end);
                 return Ok((buf, leftover));
             }
-            if buf.len() > max_header_bytes {
+            None if max_header_bytes > 0 && buf.len() > max_header_bytes => {
                 return Err(HttpError::HeaderTooLarge);
+            }
+            None => {
+                scan_from = buf.len().saturating_sub(HEADER_DELIMITER.len() - 1);
             }
         }
     }
@@ -166,11 +158,16 @@ where
             let mut scratch = [0_u8; 8192];
             while body.len() < len {
                 let want = (len - body.len()).min(scratch.len());
-                let count = read_chunk(&mut scratch[..want])?;
+                let Some(dst) = scratch.get_mut(..want) else {
+                    break;
+                };
+                let count = read_chunk(dst)?;
                 if count == 0 {
                     return Err(HttpError::Closed);
                 }
-                body.extend_from_slice(&scratch[..count]);
+                if let Some(chunk) = scratch.get(..count) {
+                    body.extend_from_slice(chunk);
+                }
             }
             Ok(body)
         }
@@ -180,7 +177,9 @@ where
             if count == 0 {
                 return Err(HttpError::Closed);
             }
-            buf.extend_from_slice(&scratch[..count]);
+            if let Some(chunk) = scratch.get(..count) {
+                buf.extend_from_slice(chunk);
+            }
             Ok(())
         }),
         BodyFraming::UntilEof => {
@@ -197,10 +196,22 @@ where
                 if max_body_bytes > 0 && body.len().saturating_add(count) > max_body_bytes {
                     return Err(HttpError::BodyTooLarge);
                 }
-                body.extend_from_slice(&scratch[..count]);
+                if let Some(chunk) = scratch.get(..count) {
+                    body.extend_from_slice(chunk);
+                }
             }
         }
     }
+}
+
+fn parse_chunk_len(line_bytes: &[u8]) -> Result<usize, HttpError> {
+    let size_line = str::from_utf8(line_bytes)
+        .ok()
+        .ok_or(HttpError::MalformedRequest("chunk size is not valid UTF-8"))?;
+    let hex = size_line.split(';').next().unwrap_or("").trim();
+    usize::from_str_radix(hex, 16)
+        .ok()
+        .ok_or(HttpError::MalformedRequest("invalid hex chunk size"))
 }
 
 fn decode_chunked<F>(
@@ -215,7 +226,7 @@ where
     let mut cursor = 0_usize;
     loop {
         let line_end = loop {
-            if let Some(pos) = find_crlf(&raw[cursor..]) {
+            if let Some(pos) = raw.get(cursor..).and_then(find_crlf) {
                 break cursor + pos;
             }
             if raw.len() - cursor > 1024 {
@@ -223,16 +234,13 @@ where
             }
             fill(&mut raw)?;
         };
-        let Ok(size_line) = str::from_utf8(&raw[cursor..line_end]) else {
-            return Err(HttpError::MalformedRequest("chunk size is not valid UTF-8"));
-        };
-        let hex = size_line.split(';').next().unwrap_or("").trim();
-        let Ok(chunk_len) = usize::from_str_radix(hex, 16) else {
-            return Err(HttpError::MalformedRequest("invalid hex chunk size"));
-        };
+        let size_bytes = raw
+            .get(cursor..line_end)
+            .ok_or(HttpError::MalformedRequest("chunk size out of bounds"))?;
+        let chunk_len = parse_chunk_len(size_bytes)?;
         cursor = line_end + 2;
         if chunk_len == 0 {
-            return Ok(out);
+            break;
         }
         if max_body_bytes > 0 && out.len().saturating_add(chunk_len) > max_body_bytes {
             return Err(HttpError::BodyTooLarge);
@@ -240,28 +248,32 @@ where
         while raw.len() < cursor.saturating_add(chunk_len).saturating_add(2) {
             fill(&mut raw)?;
         }
-        out.extend_from_slice(&raw[cursor..cursor + chunk_len]);
+        let chunk_data = raw
+            .get(cursor..cursor + chunk_len)
+            .ok_or(HttpError::MalformedRequest("truncated chunk body"))?;
+        out.extend_from_slice(chunk_data);
         cursor += chunk_len;
-        if &raw[cursor..cursor + 2] != b"\r\n" {
-            return Err(HttpError::MalformedRequest("missing CRLF after chunk body"));
-        }
+        (raw.get(cursor..cursor + 2) == Some(b"\r\n".as_slice()))
+            .then_some(())
+            .ok_or(HttpError::MalformedRequest("missing CRLF after chunk body"))?;
         cursor += 2;
         if cursor > 4096 {
             raw.drain(..cursor);
             cursor = 0;
         }
     }
+    Ok(out)
 }
 
 fn find_header_end(buf: &[u8], start: usize) -> Option<usize> {
     let mut index = start;
     while index + HEADER_DELIMITER.len() <= buf.len() {
-        let offset = memchr(b'\r', &buf[index..])?;
+        let offset = memchr(b'\r', buf.get(index..)?)?;
         let candidate = index + offset;
         if candidate + HEADER_DELIMITER.len() > buf.len() {
             return None;
         }
-        if &buf[candidate..candidate + HEADER_DELIMITER.len()] == HEADER_DELIMITER {
+        if buf.get(candidate..candidate + HEADER_DELIMITER.len()) == Some(HEADER_DELIMITER) {
             return Some(candidate);
         }
         index = candidate + 1;
@@ -272,9 +284,9 @@ fn find_header_end(buf: &[u8], start: usize) -> Option<usize> {
 fn find_crlf(slice: &[u8]) -> Option<usize> {
     let mut idx = 0_usize;
     while idx + 2 <= slice.len() {
-        let pos = memchr(b'\r', &slice[idx..])?;
+        let pos = memchr(b'\r', slice.get(idx..)?)?;
         let cand = idx + pos;
-        if cand + 1 < slice.len() && slice[cand + 1] == b'\n' {
+        if slice.get(cand + 1) == Some(&b'\n') {
             return Some(cand);
         }
         idx = cand + 1;

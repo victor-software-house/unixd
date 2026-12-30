@@ -2,6 +2,8 @@
 
 use std::time::Duration;
 
+use bok::With;
+
 /// Default maximum HTTP header block size (16 KiB).
 pub const DEFAULT_MAX_HEADER_BYTES: usize = 16 * 1024;
 /// Default maximum HTTP header lines per request or response (64).
@@ -28,7 +30,8 @@ pub const DEFAULT_MAX_CONCURRENT_CONNECTIONS: usize = 64;
 /// Every limit has a measured default, a public builder override, and an
 /// explicit disable path (`0` for byte/count caps, [`Duration::ZERO`] for
 /// timeouts).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, With)]
+#[bok(const)]
 pub struct HttpLimits {
     /// Maximum bytes allowed in the HTTP start line and header block (`0`
     /// disables the cap).
@@ -77,70 +80,5 @@ impl HttpLimits {
             drain_timeout: DEFAULT_DRAIN_TIMEOUT,
             max_concurrent_connections: DEFAULT_MAX_CONCURRENT_CONNECTIONS,
         }
-    }
-
-    /// Overrides [`Self::max_header_bytes`] (`0` disables the cap).
-    #[must_use]
-    pub const fn with_max_header_bytes(mut self, bytes: usize) -> Self {
-        self.max_header_bytes = bytes;
-        self
-    }
-
-    /// Overrides [`Self::max_header_count`] (`0` disables the cap).
-    #[must_use]
-    pub const fn with_max_header_count(mut self, count: usize) -> Self {
-        self.max_header_count = count;
-        self
-    }
-
-    /// Overrides [`Self::max_body_bytes`] (`0` disables the cap).
-    #[must_use]
-    pub const fn with_max_body_bytes(mut self, bytes: usize) -> Self {
-        self.max_body_bytes = bytes;
-        self
-    }
-
-    /// Overrides [`Self::header_timeout`] ([`Duration::ZERO`] disables).
-    #[must_use]
-    pub const fn with_header_timeout(mut self, timeout: Duration) -> Self {
-        self.header_timeout = timeout;
-        self
-    }
-
-    /// Overrides [`Self::body_timeout`] ([`Duration::ZERO`] disables).
-    #[must_use]
-    pub const fn with_body_timeout(mut self, timeout: Duration) -> Self {
-        self.body_timeout = timeout;
-        self
-    }
-
-    /// Overrides [`Self::write_timeout`] ([`Duration::ZERO`] disables).
-    #[must_use]
-    pub const fn with_write_timeout(mut self, timeout: Duration) -> Self {
-        self.write_timeout = timeout;
-        self
-    }
-
-    /// Overrides [`Self::idle_timeout`] ([`Duration::ZERO`] disables idle
-    /// exit).
-    #[must_use]
-    pub const fn with_idle_timeout(mut self, timeout: Duration) -> Self {
-        self.idle_timeout = timeout;
-        self
-    }
-
-    /// Overrides [`Self::drain_timeout`] ([`Duration::ZERO`] disables waiting
-    /// on drain).
-    #[must_use]
-    pub const fn with_drain_timeout(mut self, timeout: Duration) -> Self {
-        self.drain_timeout = timeout;
-        self
-    }
-
-    /// Overrides [`Self::max_concurrent_connections`] (`0` disables the cap).
-    #[must_use]
-    pub const fn with_max_concurrent_connections(mut self, max: usize) -> Self {
-        self.max_concurrent_connections = max;
-        self
     }
 }

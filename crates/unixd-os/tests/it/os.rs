@@ -1,36 +1,45 @@
-use std::fs::{self, Permissions};
-use std::io::{ErrorKind, Read as _};
-use std::os::unix::fs::{PermissionsExt as _, symlink};
-use std::os::unix::net::{UnixListener, UnixStream};
-use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
-use std::{env, process, thread};
+use std::{
+    env,
+    fs::{self, File, Permissions},
+    io::{Error as IoError, ErrorKind, Read as _},
+    os::unix::{
+        fs::{PermissionsExt as _, symlink},
+        net::{UnixListener, UnixStream},
+    },
+    path::{Path, PathBuf},
+    process,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    thread,
+    time::{Duration, Instant},
+};
 
 use rstest::rstest;
-use unixd_os::clock::{Clock, ManualClock};
-use unixd_os::hardening::{deny_debugger_attach, harden_process, raise_nofile_limit};
-use unixd_os::identity::{
-    PeerAuthError, PeerPolicy, authorize_peer, own_uid, peer_identity, peer_uid,
+use tempfile::{Builder, TempDir};
+use unixd_os::{
+    activation::ActivationError,
+    clock::{Clock, ManualClock},
+    duration,
+    hardening::{deny_debugger_attach, harden_process, raise_nofile_limit},
+    identity::{PeerAuthError, PeerPolicy, authorize_peer, own_uid, peer_identity, peer_uid},
+    lock::{InstanceLock, KeyLockGuard, LockError, wait_for_release, wait_for_socket_closed},
+    memory,
+    private::{PathError, ensure_private_dir, sync_file_barrier},
+    process::{EnvPolicy, SpawnError, SpawnSpec, spawn_and_wait_ready},
+    runtime::{MAX_SOCKET_PATH, RuntimeDir, RuntimeEnv, SocketKey},
+    shutdown::Shutdown,
+    socket::{
+        SocketProbe, bind_private_socket, host_listen_backlog, probe_socket,
+        verify_activated_socket,
+    },
 };
-use unixd_os::lock::{InstanceLock, KeyLockGuard, LockError, wait_for_release};
-use unixd_os::private::{PathError, ensure_private_dir, sync_file_barrier};
-use unixd_os::process::{EnvPolicy, SpawnError, SpawnSpec, spawn_and_wait_ready};
-use unixd_os::runtime::{MAX_SOCKET_PATH, RuntimeDir, RuntimeEnv, SocketKey};
-use unixd_os::shutdown::Shutdown;
-use unixd_os::socket::{
-    SocketProbe, bind_private_socket, host_listen_backlog, probe_socket, verify_activated_socket,
-};
-use unixd_os::{duration, memory};
 
 use crate::common::{create_dir_with_mode, write_bytes};
 
-fn short_tempdir() -> tempfile::TempDir {
-    tempfile::Builder::new()
-        .prefix("uxo-")
-        .tempdir_in("/tmp")
-        .unwrap()
+fn short_tempdir() -> TempDir {
+    Builder::new().prefix("uxo-").tempdir_in("/tmp").unwrap()
 }
 
 #[test]
@@ -528,8 +537,36 @@ fn sync_file_barrier_flushes_written_file() {
 
     let dir = short_tempdir();
     let path = dir.path().join("barrier.bin");
-    let mut file = fs::File::create(&path).unwrap();
+    let mut file = File::create(&path).unwrap();
     file.write_all(b"barrier payload").unwrap();
     sync_file_barrier(&file).unwrap();
     assert_eq!(fs::read(&path).unwrap(), b"barrier payload");
+}
+
+#[test]
+fn wait_helpers_and_error_sources_cover_missing_and_open_paths() {
+    use std::error::Error as _;
+
+    let dir = short_tempdir();
+    let priv_dir = dir.path().join("priv");
+    ensure_private_dir(&priv_dir).unwrap();
+    let missing_lock = priv_dir.join("missing.lock");
+    assert!(wait_for_release(&missing_lock, Instant::now() + Duration::from_millis(50)).unwrap());
+
+    let sock_path = priv_dir.join("wait.sock");
+    let listener = bind_private_socket(&sock_path).unwrap();
+    assert!(!wait_for_socket_closed(
+        &sock_path,
+        Instant::now() + Duration::from_millis(15)
+    ));
+    drop(listener);
+    assert!(wait_for_socket_closed(
+        &sock_path,
+        Instant::now() + Duration::from_millis(50)
+    ));
+
+    let lock_io = LockError::Io(IoError::new(ErrorKind::PermissionDenied, "denied"));
+    assert!(lock_io.source().is_some());
+    let act_io = ActivationError::Io(IoError::new(ErrorKind::InvalidInput, "bad"));
+    assert!(act_io.source().is_some());
 }

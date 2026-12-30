@@ -1,33 +1,38 @@
 mod io;
 mod revalidate;
 
-use std::fs::{self, File};
-use std::io::Read;
-use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::{fmt, path};
+use std::{
+    fmt,
+    fs::{self, File},
+    io::Read,
+    path::{self, Path, PathBuf},
+    sync::Arc,
+};
 
-use serde::Serialize;
-use serde::de::DeserializeOwned;
-use unixd_os::clock::{Clock, SystemClock, duration_to_millis, system_time_from_ms};
-use unixd_os::lock::KeyLockGuard;
-use unixd_os::private::{
-    create_private_file_noclobber, ensure_private_dir, open_private_lock, touch_nofollow,
-    validate_private_dir,
+use serde::{Serialize, de::DeserializeOwned};
+use unixd_os::{
+    clock::{Clock, SystemClock, system_time_from_ms},
+    lock::KeyLockGuard,
+    private::{
+        create_private_file_noclobber, ensure_private_dir, open_private_lock, touch_nofollow,
+        validate_private_dir,
+    },
 };
 
 pub(crate) use self::io::{
     ReadMode, blob_path, discard, entry_path, lock_path, modified_ms, write_atomic,
 };
-use self::io::{clear_dir, read, read_validated};
-use crate::assets::CACHEDIR_TAG_TEXT;
-use crate::blob::{read_blob, store_blob_reader};
-use crate::entry::Written;
-use crate::key::FORMAT;
-use crate::prune::{Wait, prune, sweep_due, usage};
+use self::{
+    io::{clear_dir, read, read_validated},
+    revalidate::revalidate_entry,
+};
 use crate::{
     Blob, BlobOptions, Error, Key, Limits, Lookup, Maintenance, Policy, Prune, Stored, Usage,
     Validated, Validator,
+    assets::CACHEDIR_TAG_TEXT,
+    blob::{read_blob, store_blob_reader},
+    entry::{Written, WrittenMeta},
+    prune::{Wait, prune, sweep_due, usage},
 };
 
 pub(crate) const BLOBS: &str = "blobs";
@@ -377,7 +382,7 @@ impl KeyLock {
     /// backing blob exists, [`Error::Encode`] on JSON failure, and
     /// [`Error::Io`] / [`Error::UnsafeRoot`] on filesystem failure.
     pub fn revalidate(self, policy: Policy, validator: Option<Validator>) -> Result<Stored, Error> {
-        revalidate::revalidate_entry(self, policy, validator)
+        revalidate_entry(self, policy, validator)
     }
 }
 
@@ -388,17 +393,8 @@ fn store_json<T: Serialize + ?Sized>(
     validator: Option<Validator>,
 ) -> Result<Stored, Error> {
     let now = lock.inner.clock.now_ms();
-    let fresh_until_ms = now.saturating_add(duration_to_millis(policy.fresh));
     let entry = Written {
-        format: FORMAT,
-        schema: lock.inner.schema,
-        namespace: lock.key.namespace(),
-        digest: lock.key.digest(),
-        stored_at_ms: now,
-        fresh_until_ms,
-        stale_until_ms: fresh_until_ms.saturating_add(duration_to_millis(policy.stale_if_error)),
-        source: policy.source,
-        validator,
+        meta: WrittenMeta::new(lock.inner.schema, &lock.key, now, policy, validator),
         value,
     };
     #[expect(
