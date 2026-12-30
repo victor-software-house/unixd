@@ -246,6 +246,7 @@ fn blob_put_rejects_entries_over_max_bytes(#[case] max_bytes: u64, #[case] body_
     assert!(matches!(outcome, Stored::TooLarge { bytes: _ }));
 }
 
+#[cfg(feature = "lz4")]
 #[test]
 fn blob_put_rejects_lz4_entry_when_framed_size_exceeds_limit() {
     let root = temp_root();

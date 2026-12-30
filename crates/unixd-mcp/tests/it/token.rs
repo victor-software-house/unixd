@@ -221,6 +221,9 @@ fn export_token_from_socket_rejects_malformed_payloads(#[case] payload: Vec<u8>)
     let dir = short_private_dir();
     let sock = dir.path().join("bad-export.sock");
     let listener = bind_private_socket(&sock).expect("bind bad export socket");
+    listener
+        .set_nonblocking(false)
+        .expect("blocking bad export listener");
     thread::scope(|scope| {
         let handle = scope.spawn(move || {
             let (mut stream, _) = listener.accept().expect("accept client");

@@ -46,8 +46,8 @@ impl AuditToken {
     #[must_use]
     pub fn to_ne_bytes(self) -> [u8; 32] {
         let mut bytes = [0_u8; 32];
-        for (chunk, word) in bytes.chunks_exact_mut(4).zip(self.words) {
-            chunk.copy_from_slice(&word.to_ne_bytes());
+        for (chunk, word) in bytes.as_chunks_mut::<4>().0.iter_mut().zip(self.words) {
+            *chunk = word.to_ne_bytes();
         }
         bytes
     }
